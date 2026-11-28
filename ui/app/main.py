@@ -87,11 +87,43 @@ def bot_configs(name: str) -> dict:
     return {"used": configs.used(db, name), "limit": configs.limit(db, name), "items": items}
 
 
-def bot_remove_config(name: str, kind: str, key: str) -> None:
+def bot_remove_config(name: str, kind: str, key: str) -> bool:
+    """True when the device or key was there and is gone now."""
     if kind == "relay":
-        relay_devices.revoke(db, name, key)
-    elif kind == "xray":
-        xray.remove_key(db, name, name if key == "-" else f"{name}~{key}")
+        return relay_devices.revoke(db, name, key) > 0
+    if kind == "xray":
+        email = name if key == "-" else f"{name}~{key}"
+        if not any(k["id"] == email for k in xray.keys(db, name)):
+            return False
+        xray.remove_key(db, name, email)
+        return True
+    return False
+
+
+def bot_add_client(name: str, username: str) -> str:
+    """/add in the admin chat: a client made as POST /api/clients makes it, with this Telegram username."""
+    taken = db.one("SELECT name FROM clients WHERE telegram = ?", (username,))
+    if taken:       # asked before the client is made: a refusal leaves no certificate behind
+        raise telegram_bot.AddRefused("username_taken", taken["name"])
+    try:
+        body = NewClientBody(name=name)
+        name = pki.validate_name(body.name.strip())
+    except (ValueError, PkiError):          # pydantic's ValidationError is a ValueError
+        raise telegram_bot.AddRefused("name") from None
+    try:
+        with pki.lock:
+            _create_client(body, {"username": "telegram"})
+    except HTTPException as exc:
+        if exc.status_code == 409:
+            raise telegram_bot.AddRefused("name_taken") from None
+        raise
+    try:
+        db.execute("UPDATE clients SET telegram = ? WHERE name = ?", (username, name))
+    except psycopg.errors.UniqueViolation:  # the same username saved for another client at the same moment
+        other = db.one("SELECT name FROM clients WHERE telegram = ?", (username,))
+        raise telegram_bot.AddRefused("username_taken", other["name"] if other else "?") from None
+    db.add_event("telegram_set", name, "telegram", f"@{username}")
+    return name
 
 
 def telegram_config() -> dict:
@@ -103,8 +135,8 @@ def telegram_config() -> dict:
 
 _tg = telegram_config()
 bot = telegram_bot.Bot(telegram_bot.Api(_tg["token"]) if _tg["token"] else None, db, link=bot_link,
-                       password=lambda name: issue_portal_password(name), info=bot_info, admin_chat=_tg["admin_chat_id"],
-                       configs=bot_configs, remove=bot_remove_config)
+                       password=lambda name: portal_password(name), info=bot_info, admin_chat=_tg["admin_chat_id"],
+                       configs=bot_configs, remove=bot_remove_config, add_client=bot_add_client)
 relay_collector = relay_history.RelayCollector(db, collector.set_relay)
 section_collector = sections.SectionCollector(db)
 limiter = auth.LoginLimiter()
@@ -736,11 +768,22 @@ def portal_account(name: str, user: dict[str, Any] = Authed):
 def issue_portal_password(name: str) -> tuple[str, str]:
     """(username, password): a new generated portal password for a valid client, creating its login
     (username = client name) if it has none. Its earlier sign-ins end."""
+    return portal_password(name)[2]()
+
+
+def portal_password(name: str) -> tuple[str, str, Any]:
+    """(username, password, save) for a valid client: save() makes the password the valid one. The bot
+    sends it first and saves it then, so a message that never arrives leaves the old password working."""
     cert = relay.eligible(name)
     if not cert:
         raise HTTPException(400, "Portal access requires a valid client certificate")
     alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
     password = "-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(4))
+    row = db.one("SELECT username FROM users WHERE client_name = ?", (name,))
+    return (row["username"] if row else name), password, lambda: _save_portal_password(name, cert, password)
+
+
+def _save_portal_password(name: str, cert: dict[str, Any], password: str) -> tuple[str, str]:
     password_hash = auth.hash_password(password)
     with db.tx() as conn:
         row = conn.execute("SELECT id, username FROM users WHERE client_name = ?", (name,)).fetchone()
@@ -1196,7 +1239,7 @@ def set_telegram_settings(body: TelegramSettingsBody, user: dict[str, Any] = Aut
     effective = token or settings.telegram_token
     if effective:
         try:        # a wrong token is refused here, not found out by the poller later
-            username = telegram_bot.Api(effective).call("getMe")["username"]
+            username = telegram_bot.Api(effective).call("getMe").get("username")
         except telegram_bot.ApiError as exc:
             raise HTTPException(400, f"Telegram refused this token ({exc})")
     db.set_setting("telegram", json.dumps({"token": token, "admin_chat_id": body.admin_chat_id}))

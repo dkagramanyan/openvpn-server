@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -1452,16 +1454,28 @@ def test_share_links_use_the_public_website_hostname(client, monkeypatch):
 
 class FakeTelegram:
     def __init__(self):
-        self.sent = []
-        self.answered = []
+        self.sent, self.edits, self.deleted, self.calls = [], [], [], []
+        self.answered, self.notes = [], []
 
     def call(self, method, http_timeout=15, **params):
+        self.calls.append(method)
         if method == "answerCallbackQuery":
             self.answered.append(params["callback_query_id"])
+            self.notes.append(params.get("text"))
+            return True
+        if method == "editMessageText":
+            self.edits.append(params)
+            return True
+        if method == "deleteMessage":
+            self.deleted.append((params["chat_id"], params["message_id"]))
+            return True
+        if method == "getMe":
+            return {"id": 1, "is_bot": True, "username": "access_bot"}
+        if method == "setMyCommands":
             return True
         assert method == "sendMessage"
         self.sent.append(params)
-        return {}
+        return {"message_id": len(self.sent)}
 
     @property
     def text(self):
@@ -1479,8 +1493,8 @@ def telegram(client, monkeypatch):
     from app.main import limiter
     monkeypatch.setattr(main.settings, "profile_base_url", "https://vpn.example.test")
     api = FakeTelegram()
-    bot = telegram_bot.Bot(api, db, link=main.bot_link, password=main.issue_portal_password, info=main.bot_info,
-                           configs=main.bot_configs, remove=main.bot_remove_config)
+    bot = telegram_bot.Bot(api, db, link=main.bot_link, password=main.portal_password, info=main.bot_info,
+                           configs=main.bot_configs, remove=main.bot_remove_config, add_client=main.bot_add_client)
     bot.username = "access_bot"
     monkeypatch.setattr(main, "bot", bot)
     yield bot, api
@@ -1714,9 +1728,9 @@ def test_unknown_telegram_accounts_learn_their_id_and_the_admin_hears_once(clien
     assert notice["chat_id"] == 4242 and "@stranger" in notice["text"] and "5555" in notice["text"]
     sent = len(api.sent)
     bot.handle(tg("hello", sender=5555, username="stranger"))
-    assert len(api.sent) == sent + 1                  # only the reply: the admin heard within the hour
+    assert len(api.sent) == sent                      # one answer an hour: a flood gets no flood back
     bot.handle(tg("/start", sender=4242, username="the_admin"))
-    assert api.sent[-1]["chat_id"] == 4242 and "4242" in api.text and len(api.sent) == sent + 2   # the admin learns their own ID
+    assert api.sent[-1]["chat_id"] == 4242 and "4242" in api.text and len(api.sent) == sent + 1   # the admin learns their own ID
     assert client.put("/api/clients/alice/telegram", json={"username": "stranger"}, headers=H).status_code == 200
     bot.handle(tg("/start", sender=5555, username="stranger"))
     assert any(m["chat_id"] == 4242 and "привязан к клиенту alice" in m["text"] for m in api.sent[-2:])
@@ -1757,7 +1771,7 @@ def test_telegram_bot_polls_and_answers_over_real_http():
             if method == "getMe":
                 result = {"username": "access_bot"}
             elif method == "getUpdates":
-                result = [{"update_id": 7, "message": {"chat": {"id": 5, "type": "private"}, "text": "/start",
+                result = [{"update_id": 7, "message": {"chat": {"id": 5, "type": "private"}, "text": "/start", "date": int(time.time()),
                                                        "from": {"id": 5, "username": "stranger"}}}] if first[0] else []
                 first[0] = False
             else:
@@ -1777,9 +1791,18 @@ def test_telegram_bot_polls_and_answers_over_real_http():
     import contextlib
     import types
 
-    class NoClients:           # no client has this Telegram account or username
+    class NoClients:           # no client has this Telegram account or username, no setting is saved
         def one(self, *args):
             return None
+
+        def query(self, *args):
+            return []
+
+        def get_setting(self, key, default=None):
+            return default
+
+        def set_setting(self, key, value):
+            pass
 
         @contextlib.contextmanager
         def tx(self):
@@ -1789,14 +1812,15 @@ def test_telegram_bot_polls_and_answers_over_real_http():
     bot.start()
     try:
         for _ in range(50):
-            if any(method == "sendMessage" for method, _ in seen):
+            if any(method == "sendMessage" for method, _ in seen) and \
+                    any(method == "getUpdates" and body["timeout"] == 50 for method, body in seen):
                 break
             time.sleep(0.1)
     finally:
         bot.stop()
         server.shutdown()
     polls = [body for method, body in seen if method == "getUpdates"]
-    assert polls and polls[0]["timeout"] == 50
+    assert polls and polls[0]["timeout"] == 0 and polls[-1]["timeout"] == 50     # the backlog first, then the long poll
     replies = [body for method, body in seen if method == "sendMessage"]
     assert replies and replies[0]["chat_id"] == 5 and "Ваш Telegram ID: 5" in replies[0]["text"]
     assert any(method == "setMyCommands" for method, _ in seen)              # the "/" menu with Russian descriptions
@@ -2145,9 +2169,9 @@ def test_bot_says_when_the_number_is_used_up(client, panel, telegram):
     assert "сколько разрешено" in api.text and "/p/" not in api.text
 
 
-def press(data, sender=1001, username="Alice_TG"):
+def press(data, sender=1001, username="Alice_TG", date=None):
     return {"id": "cb-" + data, "data": data, "from": {"id": sender, "username": username, "first_name": "Alice"},
-            "message": {"chat": {"id": sender, "type": "private"}}}
+            "message": {"message_id": 7, "date": date or int(time.time()), "chat": {"id": sender, "type": "private"}}}
 
 
 def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram, tmp_path, monkeypatch):
@@ -2158,7 +2182,15 @@ def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram,
     bot.handle(tg("/start"))
     assert "Мои подключения" in [b["text"] for row in api.sent[-1]["reply_markup"]["keyboard"] for b in row]
     _, code, device = bound_download(client)
+    db.set_setting("telegram_enrolled", str(int(time.time()) - 100))
     assert Phone(client, tmp_path / "phone").enrol(code, "relay-device-" + device)[0].status_code == 200
+    # The bot says when the profile got installed, once.
+    db.execute("UPDATE relay_devices SET enrolled_at = enrolled_at - 10 WHERE id = ?", (device,))
+    bot.notice_enrolments()
+    assert api.sent[-1]["chat_id"] == 1001 and "Apple Relay установлен" in api.text
+    sent = len(api.sent)
+    bot.notice_enrolments()
+    assert len(api.sent) == sent
     client.post("/api/clients/alice/xray-keys", json={}, headers=H)
     bot.handle(tg("Мои подключения"))
     message = api.sent[-1]
@@ -2166,24 +2198,30 @@ def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram,
     buttons = [b for row in message["reply_markup"]["inline_keyboard"] for b in row]
     assert [b["text"] for b in buttons] == ["Удалить 1", "Удалить 2"]
     assert all(len(b["callback_data"].encode()) <= 64 for b in buttons)
-    # The bot asks first; "Нет" keeps everything.
-    bot.handle_button(press(buttons[1]["callback_data"]))
-    confirm = [b for row in api.sent[-1]["reply_markup"]["inline_keyboard"] for b in row]
-    assert "Удалить Xray" in api.sent[-1]["text"] and [b["text"] for b in confirm] == ["Да, удалить", "Нет"]
+    sent = len(api.sent)
+    # The bot asks first, in the same message; "Нет" keeps everything and takes the buttons away.
+    bot.handle_button(press(buttons[1]["callback_data"], date=int(time.time()) - 600))     # a list of 10 minutes ago
+    edit = api.edits[-1]
+    confirm = [b for row in edit["reply_markup"]["inline_keyboard"] for b in row]
+    assert edit["message_id"] == 7 and "Удалить Xray" in edit["text"] and [b["text"] for b in confirm] == ["Да, удалить", "Нет"]
+    assert confirm[0]["style"] == "danger" and api.notes[-1] == "Подтвердите удаление"
     bot.handle_button(press("keep"))
-    assert "ничего не удалено" in api.text and len(panel.clients) == 1
+    assert "ничего не удалено" in api.edits[-1]["text"] and "reply_markup" not in api.edits[-1] and len(panel.clients) == 1
     # Someone else's button data cannot remove alice's config.
     bot.handle_button(press(confirm[0]["callback_data"], sender=2002, username="mallory_tg"))
-    assert len(panel.clients) == 1
+    assert len(panel.clients) == 1 and api.notes[-1] == "У вас нет доступа"
     bot.handle_button(press(confirm[0]["callback_data"]))
-    assert panel.clients == {} and "1 из 2" in api.text
+    assert panel.clients == {} and "1 из 2" in api.edits[-1]["text"] and "reply_markup" not in api.edits[-1]
+    assert api.notes[-1] == "Удалено"
     assert client.post("/api/clients/alice/xray-keys", json={}, headers=H).status_code == 200      # room again
     # The relay device too: removed, it stops working.
     bot.handle_button(press(f"rm:relay:{device}"))
     assert client.get("/api/clients/alice/relay-devices").json()["devices"][0]["state"] == "revoked"
+    # An old button pressed again changes nothing: the message shows what is left.
+    edits = len(api.edits)
     bot.handle_button(press(f"rm:relay:{device}"))
-    assert "Этого подключения уже нет" in "".join(m["text"] for m in api.sent[-2:])
-    assert api.answered
+    assert api.notes[-1] == "Уже удалено" and len(api.edits) == edits + 1 and "1 из 2" in api.edits[-1]["text"]
+    assert len(api.sent) == sent and len(api.answered) == len(api.notes) == 6     # no new messages; every press answered
 
 
 def test_bot_hides_configs_when_nothing_is_counted(client, configured, telegram):
@@ -2219,3 +2257,233 @@ def test_a_failed_download_leaves_the_link_usable(client, panel, monkeypatch):
     assert client.get(urlsplit_path(link) + "/download").status_code == 400
     monkeypatch.setattr(xray, "link", real)
     assert client.get(urlsplit_path(link) + "/download").status_code == 200 and len(panel.clients) == 1
+
+
+# -- the bot's poller, workers and the steps of 2.13 ------------------------------
+class PolledTelegram(FakeTelegram):
+    """getUpdates hands out the batches in turn (an exception is raised), then stops the bot."""
+    def __init__(self, batches=()):
+        super().__init__()
+        self.bot, self.batches, self.polls = None, list(batches), []
+
+    def call(self, method, http_timeout=15, **params):
+        if method == "getUpdates":
+            self.polls.append(params)
+            if not self.batches:
+                self.bot._stop.set()
+                return []
+            batch = self.batches.pop(0)
+            if isinstance(batch, Exception):
+                raise batch
+            return batch
+        return super().call(method, http_timeout, **params)
+
+
+def tg_update(update_id, text, sender=1001, age=0):
+    return {"update_id": update_id, "message": {**tg(text, sender=sender), "message_id": update_id, "date": int(time.time()) - age}}
+
+
+def new_bot(api):
+    from app import main, telegram_bot
+    bot = telegram_bot.Bot(api, db, link=main.bot_link, password=main.portal_password, info=main.bot_info,
+                           configs=main.bot_configs, remove=main.bot_remove_config, add_client=main.bot_add_client)
+    api.bot = bot
+    return bot
+
+
+def run_bot(bot):
+    bot.run()
+    bot._pool.shutdown(wait=True)
+
+
+def test_bot_poller_keeps_its_place_across_a_restart_and_drops_old_messages(client, telegram):
+    client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H)
+    db.execute("DELETE FROM settings WHERE key = 'telegram_offset'")
+    first = PolledTelegram([[tg_update(10, "OpenVPN")]])
+    run_bot(new_bot(first))
+    assert first.calls[:2] == ["getMe", "setMyCommands"]
+    assert first.polls[0]["timeout"] == 0 and "offset" not in first.polls[0] and first.polls[1]["timeout"] == 50
+    assert "/p/" in first.text and first.sent[-1]["protect_content"] is True
+    assert json.loads(db.get_setting("telegram_offset")) == {"bot": 1, "offset": 11}
+    # A restart: the same update handed out again, and a press made while the bot was down.
+    again = PolledTelegram([[tg_update(10, "OpenVPN"), tg_update(11, "OpenVPN", age=600), tg_update(12, "Мой доступ")]])
+    run_bot(new_bot(again))
+    assert again.polls[0]["offset"] == 11
+    assert [m["text"].split("\n")[0] for m in again.sent] == ["Учётная запись: alice"]
+    assert json.loads(db.get_setting("telegram_offset"))["offset"] == 13
+
+
+def test_bot_poller_survives_errors_and_waits_as_telegram_asks(client, telegram, monkeypatch):
+    from app import telegram_bot
+    client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H)
+    db.execute("DELETE FROM settings WHERE key = 'telegram_offset'")
+    api = PolledTelegram([RuntimeError("unforeseen"), telegram_bot.ApiError("getUpdates: Too Many Requests", retry_after=30),
+                          [tg_update(20, "Мой доступ"), tg_update(21, "Мой доступ")]])
+    bot = new_bot(api)
+    waits, real, asked = [], bot.info, []
+    def info(name):
+        asked.append(name)
+        if len(asked) == 1:
+            raise RuntimeError("one bad update")
+        return real(name)
+    bot.info = info
+    monkeypatch.setattr(bot._stop, "wait", waits.append)
+    run_bot(bot)
+    assert waits == [5, 30]
+    assert [m["text"].split("\n")[0] for m in api.sent] == ["Не получилось выполнить запрос. Попробуйте ещё раз через минуту.",
+                                                           "Учётная запись: alice"]
+
+
+def test_bot_waits_out_a_429_and_then_sends(client, telegram, monkeypatch):
+    import io
+    import urllib.error
+    from app import telegram_bot
+    client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H)
+    def urlopen(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", {}, io.BytesIO(
+            b'{"ok": false, "error_code": 429, "description": "Too Many Requests: retry after 7", "parameters": {"retry_after": 7}}'))
+    monkeypatch.setattr(telegram_bot.urllib.request, "urlopen", urlopen)
+    with pytest.raises(telegram_bot.ApiError) as error:
+        telegram_bot.Api("1:SECRET").call("sendMessage", chat_id=1, text="x")
+    assert error.value.retry_after == 7 and "SECRET" not in str(error.value)
+
+    class Throttled(FakeTelegram):
+        refused = 1
+        def call(self, method, http_timeout=15, **params):
+            if method == "sendMessage" and self.refused:
+                self.refused -= 1
+                raise telegram_bot.ApiError("sendMessage: Too Many Requests", retry_after=2)
+            return super().call(method, http_timeout, **params)
+    api = Throttled()
+    bot = new_bot(api)
+    waits = []
+    monkeypatch.setattr(bot._stop, "wait", waits.append)
+    bot.process(api, tg_update(30, "Мой доступ"))
+    assert waits == [2] and [m["text"].split("\n")[0] for m in api.sent] == ["Учётная запись: alice"]
+
+
+def test_bot_answers_through_the_bot_that_got_the_message(client, telegram):
+    bot, old = telegram
+    client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H)
+    new = FakeTelegram()
+    bot.configure(new, None, "new_bot")
+    bot.process(old, tg_update(40, "Мой доступ"))
+    assert "Учётная запись: alice" in old.text and new.sent == []
+    bot.configure(None, None)                  # the token removed while the update was in hand
+    bot.process(old, tg_update(41, "Мой доступ"))
+    assert len(old.sent) == 2
+    # A token saved at runtime: the poller asks who it is and sets its command menu.
+    polled = PolledTelegram()
+    polled.bot = bot
+    bot.configure(polled, None, "from_settings")
+    bot.run()
+    assert polled.calls[:2] == ["getMe", "setMyCommands"] and bot.username == "access_bot"
+
+
+def test_bot_password_once_per_press_and_valid_only_once_delivered(client, telegram, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import telegram_bot
+    bot, api = telegram
+    client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H)
+    def login(password):
+        browser = TestClient(app)
+        try:
+            return browser.post("/api/portal/login", json={"username": "alice", "password": password}, headers=H).status_code == 200
+        finally:
+            browser.close()
+    bot.handle(tg("Пароль от сайта"))
+    message, message_id = api.sent[-1], len(api.sent)
+    first = re.search(r"Пароль: (\S+)", message["text"]).group(1)
+    assert message["protect_content"] is True and "удалится через 10 минут" in message["text"]
+    assert message["reply_markup"]["inline_keyboard"][0][0]["copy_text"] == {"text": first}
+    # A second press, or the same update again, within a minute makes no other password.
+    bot.handle(tg("Пароль от сайта"))
+    assert "уже отправлен" in api.text and login(first)
+    # A message Telegram does not take leaves the old password working.
+    bot._passwords.clear()
+    def refuse(method, http_timeout=15, **params):
+        if params.get("protect_content"):
+            raise telegram_bot.ApiError("sendMessage: Bad Gateway")
+        return FakeTelegram.call(api, method, http_timeout, **params)
+    monkeypatch.setattr(api, "call", refuse)
+    bot.process(api, tg_update(50, "Пароль от сайта"))
+    assert "Не получилось" in api.text and login(first)
+    # The message with the password is deleted after 10 minutes, also by the bot after a restart.
+    assert [1001, message_id] in [p[1:3] for p in json.loads(db.get_setting("telegram_delete"))]
+    later = FakeTelegram()
+    new_bot(later).delete_due(now=time.time() + 300)
+    assert (1001, message_id) not in later.deleted
+    new_bot(later).delete_due(now=time.time() + 601)
+    assert (1001, message_id) in later.deleted and json.loads(db.get_setting("telegram_delete")) == []
+
+
+def test_admin_adds_a_client_from_the_bot_and_its_start_link_binds_once(client, telegram, monkeypatch):
+    from app import main
+    bot, api = telegram
+    bot.admin_chat = 4242
+    for stub in ("create_client", "set_guest", "set_static_ip"):
+        monkeypatch.setattr(main.pki, stub, lambda *args, **kwargs: None)
+    monkeypatch.setattr(main, "find_client", lambda name: {"name": name})     # the stubbed PKI issues no certificate
+    def admin(text):
+        bot.handle(tg(text, sender=4242, username="the_admin"))
+        assert api.sent[-1]["chat_id"] == 4242
+        return api.text
+    try:
+        bot.handle(tg("/add frank @frank_tg"))          # not from the admin chat: the usual answer, nothing made
+        assert "нет доступа" in api.sent[-2]["text"] and db.one("SELECT 1 FROM clients WHERE name = 'frank'") is None
+        reply = admin("/add erin @Erin_TG")
+        link = re.search(r"https://t\.me/access_bot\?start=(\S+)", reply)
+        assert "Клиент erin создан" in reply and "@erin_tg" in reply and link
+        assert db.one("SELECT telegram, telegram_id FROM clients WHERE name = 'erin'") == {"telegram": "erin_tg", "telegram_id": None}
+        assert "Клиент alice уже есть" in admin("/add alice @alice_two")
+        assert "Имя клиента не подходит" in admin("/add -bad @gina_tg")
+        assert "Имя в Telegram не подходит" in admin("/add gina @ab")
+        assert "@erin_tg уже указан у клиента erin" in admin("/add gina @erin_tg")
+        assert "/add имя @имя_в_telegram" in admin("/add gina")
+        assert db.one("SELECT 1 FROM clients WHERE name = 'gina'") is None
+        # The link binds whoever opens it, whatever their username; then it is dead.
+        bot.handle(tg("/start " + link.group(1), sender=6006, username="someone"))
+        assert db.one("SELECT telegram_id FROM clients WHERE name = 'erin'")["telegram_id"] == 6006
+        assert api.sent[-2]["chat_id"] == 4242 and "привязан к клиенту erin" in api.sent[-2]["text"]
+        assert api.sent[-1]["chat_id"] == 6006 and "Привет" in api.text
+        bot.handle(tg("/start " + link.group(1), sender=7007, username="another"))
+        assert api.sent[-2]["chat_id"] == 7007 and "уже использована" in api.sent[-2]["text"]     # then the admin hears of it
+    finally:
+        db.execute("DELETE FROM clients WHERE name IN ('erin', 'gina', 'frank')")
+
+
+def test_bot_handles_chats_side_by_side_and_each_chat_in_order(monkeypatch):
+    from app import telegram_bot
+    bot = telegram_bot.Bot(FakeTelegram(), None, link=None, password=None, info=None)
+    seen, gate = [], threading.Event()
+    def handle(message):
+        if message["text"] == "a1":
+            assert gate.wait(10)
+        seen.append(message["text"])
+    monkeypatch.setattr(bot, "handle", handle)
+    for i, (chat, text) in enumerate(((1, "a1"), (1, "a2"), (2, "b1"))):
+        bot.dispatch(bot.api, {"update_id": i, "message": {"chat": {"id": chat}, "text": text}})
+    deadline = time.monotonic() + 10
+    while "b1" not in seen and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert seen == ["b1"]                   # a slow chat does not hold up another
+    gate.set()
+    bot._pool.shutdown(wait=True)
+    assert seen == ["b1", "a1", "a2"]
+
+
+def test_bot_notify_client_never_raises(client, telegram):
+    from app import telegram_bot
+    bot, api = telegram
+    client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H)
+    assert bot.notify_client("alice", "x") is False            # not bound yet
+    db.execute("UPDATE clients SET telegram_id = 9009 WHERE name = 'alice'")
+    try:
+        assert bot.notify_client("alice", "Готово.") is True and api.sent[-1] == {
+            "chat_id": 9009, "text": "Готово.", "link_preview_options": {"is_disabled": True}}
+        def down(*args, **kwargs):
+            raise telegram_bot.ApiError("sendMessage: Forbidden: bot was blocked by the user")
+        api.call = down
+        assert bot.notify_client("alice", "x") is False and bot.notify_client("nobody", "x") is False
+    finally:
+        db.execute("UPDATE clients SET telegram_id = NULL WHERE name = 'alice'")
