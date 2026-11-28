@@ -1081,13 +1081,18 @@ More checks:
 
 ```shell
 cd relay && GODEBUG=http2xconnect=1 go test -race ./...   # relay; TRAEFIK_BIN=<traefik> adds TLS-termination tests
-python tests/relay-stack.py           # UI + policy + relay + signer + Traefik containers, guest portal routing
+python tests/relay-stack.py           # UI + policy + relay + signer + Traefik containers, guest portal routing, device certificates
 python tests/browser-settings.py      # Settings and portal pages in Chrome with a mocked API (Playwright)
 bash tests/guest-portal-network.sh    # the guest firewall rules in throwaway network namespaces
+tests/relay-speed/run.sh              # relay throughput and first-byte time, HTTP/2 vs HTTP/3, at 0 / 0.1 / 1 % loss (manual)
 ```
 
 `relay-stack.py` creates Docker networks; run it inside Docker-in-Docker on a
-machine whose own networks must stay untouched.
+machine whose own networks must stay untouched. It needs the test client image
+too: `docker build -t openvpn-relay-client:relay-test tests/relay-client`.
+`relay-speed/run.sh` starts its own Docker-in-Docker container and shapes the
+links only there; `RELAY_VARIANTS="old:<checkout> new:<checkout>"` compares
+two relay builds run by run.
 
 GitHub Actions runs both on every push (`.github/workflows/ci.yml`). A weekly
 job (`upstream.yml`) compares the OpenVPN, easy-rsa and Alpine versions

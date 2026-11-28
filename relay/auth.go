@@ -88,12 +88,18 @@ func (s *relayServer) authorizeBackend(ctx context.Context, token string) (polic
 	defer s.metrics.observe("authorization_checks", started)
 	var p policy
 	if s.authSlots != nil {
+		// A burst of checks (many distinct credentials, a slow policy service)
+		// waits briefly for a slot instead of failing a phone's request at once.
+		wait := time.NewTimer(time.Second)
+		defer wait.Stop()
 		select {
 		case s.authSlots <- struct{}{}:
 			defer func() { <-s.authSlots }()
-		default:
+		case <-wait.C:
 			s.metrics.observe("authorization_capacity_errors", time.Time{})
 			return p, errAuthUnavailable
+		case <-ctx.Done():
+			return p, ctx.Err()
 		}
 	}
 	header, device, _ := strings.Cut(token, "\x00")

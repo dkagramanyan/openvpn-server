@@ -13,6 +13,11 @@ import (
 
 // RFC 9209 fields contain fixed tokens only, never network errors/credentials.
 func reject(w http.ResponseWriter, r *http.Request, status int, reason, message, proxyError string) {
+	// The client left first (reset its request, closed the connection): whatever
+	// step that interrupted, it is not a relay failure, and nobody reads the answer.
+	if r.Context().Err() != nil {
+		status, reason = 499, "client_cancelled"
+	}
 	f := flowFrom(r.Context())
 	f.reason(reason)
 	if f != nil {

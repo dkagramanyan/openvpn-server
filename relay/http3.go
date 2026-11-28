@@ -172,9 +172,13 @@ const udpIdle = 2 * time.Minute
 func (s *relayServer) proxyHTTP3UDP(ctx context.Context, w http.ResponseWriter, conn *net.UDPConn,
 	token string, addr netip.Addr, origin string) {
 	flow := flowFrom(ctx)
-	// Before HTTPStream: taking the stream sends the response headers.
+	// The response header goes out before the stream is taken (quic-go 0.66
+	// no longer sends it in HTTPStream).
 	w.Header().Set(http3.CapsuleProtocolHeader, "?1")
 	w.WriteHeader(http.StatusOK)
+	if http.NewResponseController(w).Flush() != nil {
+		return
+	}
 	stream := w.(http3.HTTPStreamer).HTTPStream()
 	var once sync.Once
 	closeFlow := func() {

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Exercise built UI, relay, signer and real Traefik containers in an isolated network.
 
-Run with UI test dependencies installed after building the three :relay-test images.
+Run with UI test dependencies installed after building the three :relay-test images and
+openvpn-relay-client:relay-test (docker build -t openvpn-relay-client:relay-test tests/relay-client).
 Every identity and credential is temporary; no production keys or Docker ports are used.
 """
+import hashlib
 import http.cookiejar
 import ipaddress
 import json
@@ -12,6 +14,7 @@ from pathlib import Path
 import plistlib
 import secrets
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -95,6 +98,75 @@ def check_browser(api_url, portal_url, admin_password, folder):
         assert not errors, errors
         browser.close()
     print("PASS: browser shows relay activity and signing; admin creates portal login; user downloads both configs; disabling access invalidates session")
+
+
+def check_devices(fixture, folder, prefix, network, relay, address, origin, containers):
+    """A device-bound credential ("device:<id>") with the real policy service: its own client
+    certificate passes over the relay's own TLS (HTTP/2 and HTTP/3); none, another one or a
+    revoked device is refused; through the gateway no certificate reaches the relay (README,
+    One device per profile), so it is refused there too."""
+    tls_dir, device_dir = folder / "relay-tls", folder / "device"
+    tls_dir.mkdir(); device_dir.mkdir()
+    for source, name in (("fullchain.pem", "fullchain.pem"), ("key.pem", "privkey.pem")):
+        shutil.copy(folder / "identity" / source, tls_dir / name)
+        (tls_dir / name).chmod(0o644)   # test certificate, read by the relay's UID
+    # A second relay in the first one's network namespace, on its own ports, with its own
+    # TLS; it shares the policy service on 127.0.0.1:8447.
+    direct = prefix + "-relay-direct"
+    command("docker", "run", "-d", "--name", direct, "--network", "container:" + relay, "-v", f"{tls_dir}:/tls:ro",
+            "-e", "RELAY_TRANSPORT=http2+http3", "-e", "RELAY_BIND=:8453", "-e", "RELAY_HTTP2_TLS_BIND=:8453",
+            "-e", "RELAY_HTTP2_BIND=127.0.0.1:8454", "-e", "RELAY_ADMIN_BIND=127.0.0.1:8456", "openvpn-apple-relay:relay-test")
+    containers.append(direct)
+    for _ in range(30):
+        ready = subprocess.run(["docker", "exec", relay, "wget", "-qO-", "http://127.0.0.1:8456/readyz"], capture_output=True)
+        if ready.returncode == 0: break
+        time.sleep(1)
+    else: raise RuntimeError("Direct TLS relay did not become ready")
+    fingerprints = {}
+    for name in ("phone", "other"):
+        command("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "1",
+                "-subj", "/CN=relay-device-" + name, "-addext", "extendedKeyUsage=clientAuth",
+                "-keyout", str(device_dir / f"{name}.key"), "-out", str(device_dir / f"{name}.pem"))
+        (device_dir / f"{name}.key").chmod(0o644)
+        der = ssl.PEM_cert_to_DER_cert((device_dir / f"{name}.pem").read_text())
+        fingerprints[name] = hashlib.sha256(der).hexdigest()
+    device = "dev" + secrets.token_hex(6)
+    now = int(time.time())
+    with fixture.db.tx() as conn:   # as the ACME finalize leaves an enrolled device
+        conn.execute("INSERT INTO relay_devices (id, client_name, code_hash, created_at, expires_at, validated_at, enrolled_at, "
+                     "serial, fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     (device, "alice", secrets.token_hex(32), now, now + 3600, now, now, "01", fingerprints["phone"]))
+
+    def connect(via, cert=None, gateway=False):
+        dial = "traefik:8443" if gateway else address + ":8453"
+        args = ["docker", "run", "--rm", "--network", network, "-v", f"{folder}:/fixture:ro", "openvpn-relay-client:relay-test",
+                "connect", "-via", via, "-proxy", "https://localhost:" + (origin.rsplit(":", 1)[1] if gateway else "8453"),
+                "-dial", dial, "-servername", "localhost", "-ca", "/fixture/identity/ca.pem", "-target", address + ":8080",
+                "-token", "Bearer device:" + device, "-get"]
+        if cert:
+            args += ["-cert", f"/fixture/device/{cert}.pem", "-key", f"/fixture/device/{cert}.key"]
+        result = subprocess.run(args, capture_output=True, text=True, timeout=60)
+        status, _, page = result.stdout.partition("\n")
+        return int(status or 0), page
+
+    for via in ("h2", "h3"):
+        status, page = connect(via, "phone")
+        assert status == 200 and "Access server" in page, (via, status, page[:200])
+        for cert in (None, "other"):
+            assert connect(via, cert)[0] == 403, (via, cert)
+    assert connect("h2", "phone", gateway=True)[0] == 403   # TLS ends at Traefik: no device
+    with fixture.db.tx() as conn:
+        conn.execute("UPDATE relay_devices SET revoked_at = ? WHERE id = ?", (int(time.time()), device))
+    time.sleep(1.5)   # the relay's policy cache lives one second
+    for via in ("h2", "h3"):
+        assert connect(via, "phone")[0] == 403, via
+    state = json.loads(command("docker", "exec", relay, "wget", "-qO-", "http://127.0.0.1:8456/status"))
+    assert state["transports"] == {"http2": True, "http2_direct": True, "http3": True}, state["transports"]
+    assert {e["transport"] for e in state["events"] if e["reason"] == "authorization_denied"} == {"http2", "http3"}
+    command("docker", "rm", "-f", direct)
+    containers.remove(direct)
+    print("PASS: a device-bound credential works with its own certificate over HTTP/2 and HTTP/3 (relay TLS), "
+          "not without it, with another one, after revocation, or through the gateway")
 
 
 def main():
@@ -294,6 +366,7 @@ tls:
         page = command(*curl, "http://" + address + ":8080/")
         assert "Access server" in page
         print("PASS: signed profile verified; real HTTP/2 CONNECT through Docker Traefik reaches LAN")
+        check_devices(fixture, folder, prefix, network, relay, address, origin, containers)
         def saved_session(minimum):
             for _ in range(30):
                 rows = json.loads(api('/api/relay/status'))['sessions']
