@@ -1090,6 +1090,7 @@ python tests/relay-stack.py           # UI + policy + relay + signer + Traefik c
 python tests/browser-settings.py      # Settings and portal pages in Chrome with a mocked API (Playwright)
 bash tests/guest-portal-network.sh    # the guest firewall rules in throwaway network namespaces
 tests/relay-speed/run.sh              # relay throughput and first-byte time, HTTP/2 vs HTTP/3, at 0 / 0.1 / 1 % loss (manual)
+tests/parity/run.sh                   # the relay reaches what OpenVPN reaches, per role (needs Docker)
 ```
 
 `relay-stack.py` creates Docker networks; run it inside Docker-in-Docker on a
@@ -1098,6 +1099,16 @@ too: `docker build -t openvpn-relay-client:relay-test tests/relay-client`.
 `relay-speed/run.sh` starts its own Docker-in-Docker container and shapes the
 links only there; `RELAY_VARIANTS="old:<checkout> new:<checkout>"` compares
 two relay builds run by run.
+
+`tests/parity/run.sh` sends one list of destinations (`tests/parity/cases.json`:
+names and addresses, TCP ports, UDP, IPv6, the FakeIP range, the LAN, the server
+itself, an idle flow, 20 MB each way, 150 flows at once) through a real OpenVPN
+client, the relay over HTTP/2 and the relay over HTTP/3, as a full-access client
+and as a guest, inside its own Docker-in-Docker container. It prints the table
+and fails when the relay and OpenVPN differ for a role (the intended differences
+are listed, with reasons, in `tests/parity/report.py`), when the relay takes more
+than a second to refuse, or when a guest reaches anything local. `PARITY_KEEP=1`
+keeps the container, so the next run skips the image builds.
 
 GitHub Actions runs both on every push (`.github/workflows/ci.yml`). A weekly
 job (`upstream.yml`) compares the OpenVPN, easy-rsa and Alpine versions

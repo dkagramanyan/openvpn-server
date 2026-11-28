@@ -6,9 +6,12 @@
 //	relay-client bench   -proxy URL -via h2|h3 -target host:port [-udp] [-seconds N]
 //	relay-client serve   -tcp :9000 -udp :9001
 //	relay-client policy  -listen 127.0.0.1:8447 -url https://relay:8443
+//	relay-client target  -tcp-ports 443,80 -udp-ports 443 [-udp-silent 443] [-records name=ip,...]
+//	relay-client probe   -via direct|h2|h3 -cases FILE [-proxy URL -dial ADDR] [-dns ADDR]
 //
 // connect prints the CONNECT status (and, with -get, the start of an HTTP/1.0
-// answer through the tunnel); bench prints one JSON line per run.
+// answer through the tunnel); bench prints one JSON line per run. target and
+// probe are tests/parity's (parity.go).
 package main
 
 import (
@@ -54,8 +57,9 @@ func main() {
 	flags := flag.NewFlagSet(mode, flag.ExitOnError)
 	var o options
 	var tcpBind, udpBind, listen, origin string
+	var timeout float64
 	flags.StringVar(&o.proxy, "proxy", "", "relay origin, https://host:port")
-	flags.StringVar(&o.via, "via", "h2", "h2 or h3")
+	flags.StringVar(&o.via, "via", "h2", "h2 or h3 (probe: also direct)")
 	flags.StringVar(&o.dial, "dial", "", "address to connect to instead of the origin's (a gateway)")
 	flags.StringVar(&o.target, "target", "", "destination host:port")
 	flags.StringVar(&o.token, "token", os.Getenv("RELAY_TOKEN"), "Authorization header value (or RELAY_TOKEN)")
@@ -70,6 +74,14 @@ func main() {
 	flags.StringVar(&udpBind, "udp-listen", ":9001", "serve: UDP address")
 	flags.StringVar(&listen, "listen", "127.0.0.1:8447", "policy: address")
 	flags.StringVar(&origin, "url", "", "policy: the relay origin in the policy")
+	var tcpPorts, udpPorts, silentPorts, records, cases, dns string
+	flags.StringVar(&tcpPorts, "tcp-ports", "", "target: TCP ports")
+	flags.StringVar(&udpPorts, "udp-ports", "", "target: UDP echo ports")
+	flags.StringVar(&silentPorts, "udp-silent", "", "target: UDP ports that never answer")
+	flags.StringVar(&records, "records", "", "target: DNS records name=address,... (served on port 53)")
+	flags.StringVar(&cases, "cases", "", "probe: JSON file of cases")
+	flags.StringVar(&dns, "dns", "", "probe -via direct: DNS server address:port")
+	flags.Float64Var(&timeout, "timeout", 6, "probe: seconds to wait for each step")
 	flags.Parse(os.Args[2:])
 	switch mode {
 	case "connect":
@@ -94,6 +106,10 @@ func main() {
 		serve(tcpBind, udpBind)
 	case "policy":
 		stubPolicy(listen, origin)
+	case "target":
+		target(tcpPorts, udpPorts, silentPorts, records)
+	case "probe":
+		probe(o, cases, dns, time.Duration(timeout*float64(time.Second)))
 	default:
 		log.Fatalf("unknown mode %q", mode)
 	}

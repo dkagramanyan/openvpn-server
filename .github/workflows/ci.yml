@@ -48,6 +48,12 @@ jobs:
       - run: sudo unshare --net env GUEST_PORTAL_NETNS_TEST=1 bash tests/guest-portal-network.sh
       - run: tests/e2e/run.sh
 
+  parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: tests/parity/run.sh
+
   relay-stack:
     runs-on: ubuntu-latest
     steps:
