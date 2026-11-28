@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -184,7 +185,12 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, addresses, err := s.resolveDestination(ctx, target, p, udpReq == nil)
 	r = r.WithContext(ctx)
 	s.metrics.observe("dns_lookups", resolved)
-	if err != nil {
+	// TCP to an IPv6 literal that cannot be used goes by its TLS server name (sni.go);
+	// unusable is the refusal that is logged when there is no such name.
+	byName, unusable := false, "ipv6_unavailable"
+	if errors.Is(err, errNoIPv6) && udpReq == nil && ipv6Literal(target) {
+		byName = true
+	} else if err != nil {
 		switch {
 		case errors.Is(err, errInvalidTarget):
 			reject(w, r, 400, "invalid_target", "Invalid target", "http_request_error")
@@ -231,27 +237,75 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.proxyHTTP3UDP(ctx, w, conn, token, addr.Addr(), p.URL)
 		return
 	}
-	dialStarted := time.Now()
-	conn, addr, err := s.connectTCP(ctx, addresses)
-	s.metrics.observe("tcp_dials", dialStarted)
-	if err != nil {
-		reject(w, r, 502, "destination_unreachable", "Destination unavailable", connectionError(err))
-		return
+	var conn net.Conn
+	var addr netip.AddrPort
+	if !byName {
+		dialStarted := time.Now()
+		conn, addr, err = s.connectTCP(ctx, addresses)
+		s.metrics.observe("tcp_dials", dialStarted)
+		if err != nil && connectionError(err) == "destination_ip_unroutable" && ipv6Literal(target) {
+			byName, unusable = true, "destination_unreachable"
+		} else if err != nil {
+			reject(w, r, 502, "destination_unreachable", "Destination unavailable", connectionError(err))
+			return
+		}
+	}
+	var stream *http3.Stream
+	var hello []byte
+	var name string
+	if byName {
+		w.WriteHeader(http.StatusOK)
+		rc := http.NewResponseController(w)
+		if rc.Flush() != nil {
+			return
+		}
+		var first io.Reader = r.Body
+		readDeadline := rc.SetReadDeadline
+		if r.ProtoMajor != 2 {
+			stream = w.(http3.HTTPStreamer).HTTPStream()
+			first, readDeadline = stream, stream.SetReadDeadline
+		}
+		_ = readDeadline(time.Now().Add(helloWait))
+		name, hello = clientHello(first)
+		_, port, _ := net.SplitHostPort(target)
+		ctx, conn, addr, err = s.connectByName(ctx, name, port, p)
+		if err != nil {
+			// The answer was 200 already; the log keeps what a refusal would have said.
+			flow.reason(unusable)
+			if flow != nil {
+				flow.event.Status, flow.event.UpstreamError = 502, "destination_ip_unroutable"
+			}
+			if stream != nil {
+				stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeConnectError))
+				stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeConnectError))
+			} else {
+				_ = rc.SetWriteDeadline(time.Now()) // resets the stream
+			}
+			return
+		}
+		_ = readDeadline(time.Time{})
+		r = r.WithContext(ctx)
+		s.metrics.observe("sni_fallbacks", time.Time{})
 	}
 	defer conn.Close()
 	flow.dialled(addr)
 	flow.connected()
+	if byName && flow != nil {
+		flow.event.UpstreamError = "sni=" + name // shown and saved with the flow
+	}
 	if r.ProtoMajor == 2 {
-		s.proxyHTTP2TCP(w, r, conn.(*net.TCPConn), token, addr.Addr(), p.URL)
+		s.proxyHTTP2TCP(w, r, conn.(*net.TCPConn), token, addr.Addr(), p.URL, hello, byName)
 		return
 	}
-	// The response header goes out before the stream is taken: quic-go 0.66
-	// no longer sends it in HTTPStream.
-	w.WriteHeader(http.StatusOK)
-	if http.NewResponseController(w).Flush() != nil {
-		return
+	if stream == nil {
+		// The response header goes out before the stream is taken: quic-go 0.66
+		// no longer sends it in HTTPStream.
+		w.WriteHeader(http.StatusOK)
+		if http.NewResponseController(w).Flush() != nil {
+			return
+		}
+		stream = w.(http3.HTTPStreamer).HTTPStream()
 	}
-	stream := w.(http3.HTTPStreamer).HTTPStream()
 	var outputComplete atomic.Bool
 	closeFlow := func() {
 		conn.Close()
@@ -267,7 +321,7 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, err := io.Copy(trafficWriter{conn, flow, true}, stream)
+		_, err := io.Copy(trafficWriter{conn, flow, true}, io.MultiReader(bytes.NewReader(hello), stream))
 		_ = conn.(*net.TCPConn).CloseWrite()
 		if err != nil && !outputComplete.Load() {
 			closeFlow()

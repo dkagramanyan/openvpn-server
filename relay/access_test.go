@@ -294,8 +294,8 @@ func TestDestinationsPerRole(t *testing.T) {
 		}
 	}
 	// Through the relay, on each transport: the LAN echo servers (the host's own
-	// network) for both roles, UDP to the FakeIP range, and IPv6 for policies
-	// that carry none.
+	// network) for both roles, UDP to the FakeIP range, and UDP to IPv6 for
+	// policies that carry none.
 	fx := newRelayFixture(t, func(s *relayServer) { s.udpRefused = []netip.Prefix{netip.MustParsePrefix("198.18.0.0/15")} })
 	fx.setPolicy(func(r *http.Request) (int, policy) {
 		name, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -311,7 +311,7 @@ func TestDestinationsPerRole(t *testing.T) {
 			}{
 				{fx.tcp, false, 200, 403}, {fx.udp, true, 200, 403},
 				{"198.18.0.1:53", true, 502, 502}, {"192.168.255.1:53", true, 502, 403},
-				{"[2001:db8::1]:443", false, 502, 502}, {"[2001:db8::1]:443", true, 502, 502}, {"[fd00::1]:443", false, 502, 502},
+				{"[2001:db8::1]:443", true, 502, 502}, {"[fd00::1]:443", true, 502, 502}, // TCP: sni_test.go
 			} {
 				want := c.full
 				if role == "guest" {
