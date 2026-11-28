@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -213,6 +214,9 @@ func resolveAll(ctx context.Context, target string, p policy) ([]netip.AddrPort,
 	if err != nil || port < 1 || port > 65535 {
 		return nil, errInvalidTarget
 	}
+	if !p.compiled && p.compile() != nil {
+		return nil, errDestinationDenied
+	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	addrs, err := lookup.resolve(ctx, host)
@@ -229,6 +233,14 @@ func resolveAll(ctx context.Context, target string, p policy) ([]netip.AddrPort,
 		}
 	}
 	if len(allowed) == 0 {
+		// A policy without IPv6 (a guest's: OpenVPN carries none either) has no
+		// route to an IPv6 destination. "No route" is what OpenVPN's block-ipv6
+		// tells an app, which then uses IPv4 at once; "forbidden" is for
+		// destinations this client may not reach.
+		if !slices.ContainsFunc(addrs, func(a netip.Addr) bool { return a.Unmap().Is4() }) &&
+			!slices.ContainsFunc(p.allowedPrefixes, func(prefix netip.Prefix) bool { return prefix.Addr().Is6() }) {
+			return nil, errNoIPv6
+		}
 		return nil, errDestinationDenied
 	}
 	return allowed, nil

@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -323,7 +324,7 @@ func (fx *relayFixture) connect(path, target string, udp bool, token string, cer
 	}
 	if udp {
 		host, port, _ := net.SplitHostPort(target)
-		url += "/.well-known/masque/udp/" + host + "/" + port + "/"
+		url += "/.well-known/masque/udp/" + strings.ReplaceAll(host, ":", "%3A") + "/" + port + "/"
 	}
 	input, output := io.Pipe()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodConnect, url, input)

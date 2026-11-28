@@ -357,6 +357,7 @@ def authorize(db, authorization: str, *, device: str = "", strict_state: bool = 
     # the personal portal, which the relay pins to the gateway's portal listener.
     return {"client": name, "credential_id": credential,
             "guest": guest, "url": config["url"],
-            # OpenVPN carries no IPv6 for anyone and the guest rules are IPv4: a guest gets none here either.
+            # OpenVPN carries no IPv6 for anyone and the guest rules are IPv4: a guest gets none here either
+            # (the relay answers a guest's IPv6 with "no route", as block-ipv6 does).
             "allowed_cidrs": ["0.0.0.0/0"] if guest else ["0.0.0.0/0", "::/0"],
             "blocked_cidrs": routes, "portal": portal}

@@ -190,6 +190,8 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reject(w, r, 400, "invalid_target", "Invalid target", "http_request_error")
 		case errors.Is(err, errDNSFailed):
 			reject(w, r, 502, "dns_failed", "Destination DNS unavailable", "dns_error")
+		case errors.Is(err, errNoIPv6):
+			reject(w, r, 502, "ipv6_unavailable", "IPv6 unavailable for this client", "destination_ip_unroutable")
 		default:
 			reject(w, r, 403, "destination_denied", "Destination denied", "destination_ip_prohibited")
 		}

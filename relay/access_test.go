@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -277,8 +278,24 @@ func TestDestinationsPerRole(t *testing.T) {
 			t.Errorf("%s: full %v guest %v, want %v %v", c.addr, full.allows(addr), guest.allows(addr), c.full, c.guest)
 		}
 	}
+	// IPv6 without an IPv6 policy (a guest) is "no route", whatever the address;
+	// an IPv4 destination a guest may not reach, in any spelling, is "denied".
+	for _, c := range []struct {
+		p      policy
+		target string
+		want   error
+	}{
+		{guest, "[2001:4860:4860::8888]:443", errNoIPv6}, {guest, "[fd00::1]:443", errNoIPv6}, {guest, "[::1]:443", errNoIPv6},
+		{guest, "192.168.1.1:443", errDestinationDenied}, {guest, "[::ffff:192.168.1.1]:443", errDestinationDenied},
+		{full, "[::1]:443", errDestinationDenied}, {full, "[fe80::1]:443", errDestinationDenied},
+	} {
+		if _, err := resolveAll(context.Background(), c.target, c.p); !errors.Is(err, c.want) {
+			t.Errorf("%s (guest %v): %v, want %v", c.target, c.p.Guest, err, c.want)
+		}
+	}
 	// Through the relay, on each transport: the LAN echo servers (the host's own
-	// network) for both roles, and UDP to the FakeIP range.
+	// network) for both roles, UDP to the FakeIP range, and IPv6 for policies
+	// that carry none.
 	fx := newRelayFixture(t, func(s *relayServer) { s.udpRefused = []netip.Prefix{netip.MustParsePrefix("198.18.0.0/15")} })
 	fx.setPolicy(func(r *http.Request) (int, policy) {
 		name, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -294,6 +311,7 @@ func TestDestinationsPerRole(t *testing.T) {
 			}{
 				{fx.tcp, false, 200, 403}, {fx.udp, true, 200, 403},
 				{"198.18.0.1:53", true, 502, 502}, {"192.168.255.1:53", true, 502, 403},
+				{"[2001:db8::1]:443", false, 502, 502}, {"[2001:db8::1]:443", true, 502, 502}, {"[fd00::1]:443", false, 502, 502},
 			} {
 				want := c.full
 				if role == "guest" {
@@ -316,7 +334,7 @@ func TestDestinationsPerRole(t *testing.T) {
 		}
 	}
 	for _, e := range readActivity(t, fx.s.activity, "/status").Events {
-		if e.Status == 502 && e.Reason != "udp_unavailable" || e.Status == 403 && e.Reason != "destination_denied" {
+		if e.Status == 502 && e.Reason != "udp_unavailable" && e.Reason != "ipv6_unavailable" || e.Status == 403 && e.Reason != "destination_denied" {
 			t.Errorf("event %+v", e)
 		}
 	}
