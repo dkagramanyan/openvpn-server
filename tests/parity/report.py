@@ -6,8 +6,10 @@ Rules:
   2. When the relay does not carry a flow it says so within a second. An app that
      gets its answer at once moves on (to IPv4, to TCP); one that waits looks broken.
   3. A guest never reaches a local destination (LAN, private range, the host), on any path.
-  4. Where OpenVPN says "no route" (IPv6), the relay says the same (502
-     destination_ip_unroutable), not "forbidden".
+  4. Where OpenVPN says "no route" (IPv6), the relay never says "forbidden". (UDP: 502
+     destination_ip_unroutable. TCP: the relay answers 200 and goes by the TLS server
+     name, see relay/sni.go; a flow without one is closed. A "direct" target in
+     cases.json is what the app dials over OpenVPN, where the device has no IPv6.)
 """
 import json
 import sys
@@ -39,7 +41,8 @@ SLOW = {}
 
 # Rule 3.
 LOCAL = ("LAN tcp IPv4", "LAN tcp name (LAN DNS)", "LAN udp IPv4", "LAN tcp IPv6 (ULA)", "LAN tcp IPv4-mapped IPv6",
-         "LAN tcp 6to4 of LAN IPv4", "host, LAN address", "host, tunnel address", "host, another address", "host, IPv6 address")
+         "LAN tcp 6to4 of LAN IPv4", "host, LAN address", "host, tunnel address", "host, another address", "host, IPv6 address",
+         "tls IPv6 literal, name of a LAN device")
 
 
 def main(folder):

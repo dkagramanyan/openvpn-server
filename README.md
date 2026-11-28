@@ -227,6 +227,12 @@ How it behaves:
   pings an idle connection after 10 s and drops it 5 s later without an answer.
 * **Names** are resolved by the relay with this server's DNS; one answer is
   shared by the connections that ask for it at once and reused for 20 seconds.
+* **IPv6 addresses**: a guest has no IPv6, and this server may have no IPv6
+  route. A TCP connection to an IPv6 address the relay cannot use (apps that
+  resolve names themselves open these) is carried to the server name in its TLS
+  hello instead, by the rules of a connection to that name; the Relay page shows
+  it with `sni=<name>`. Without such a name it is closed. UDP to such an address
+  is refused at once ("no route").
 * **The relay is a proxy, not an IP VPN**: TCP and UDP to named destinations,
   no ping, no Bonjour, no VPN address.
 

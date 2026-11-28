@@ -57,9 +57,9 @@ target() {
         --entrypoint sh openvpn-relay-client:parity -c \
         'for a in $0; do ip addr add $a dev eth0; done; sleep 2; exec relay-client target "$@"' "$extra" "$@" >/dev/null
 }
-target inet 11 "198.51.100.10/32 2001:db8:51::10/128" -tcp-ports 443,80,5222,8080,25 -udp-ports 443,3478,50000
+target inet 11 "198.51.100.10/32 2001:db8:51::10/128" -tcp-ports 443,80,5222,8080,25 -tls-ports 8443 -udp-ports 443,3478,50000
 target fakeip 12 "198.18.0.5/32" -tcp-ports 443,5222 -udp-silent 443
-target lan 10 "" -tcp-ports 443 -udp-ports 3478
+target lan 10 "" -tcp-ports 443 -tls-ports 8443 -udp-ports 3478
 target dns 53 "" -records "inet.test=198.51.100.10,dual.test=198.51.100.10,dual.test=2001:db8:51::10,\
 halfdead.test=198.51.100.10,halfdead.test=2001:db8:dead::10,v6only.test=2001:db8:51::10,\
 fake.test=198.18.0.5,nas.home.test=$LAN.10"

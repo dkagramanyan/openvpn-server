@@ -8,13 +8,17 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -36,10 +40,26 @@ import (
 
 // target serves, on every port of the lists: TCP "echo\n" (bytes back until the
 // client's end of stream) and "xfer UP DOWN\n" (reads UP bytes, then sends DOWN);
+// TLS handshakes (a throwaway certificate);
 // a UDP echo; UDP ports that never answer (silent, like a proxy that takes TCP
 // only); and a DNS server for records "name=address,...". UDP sockets are bound
 // per local address, so an answer leaves from the address that was asked.
-func target(tcpPorts, udpPorts, silentPorts, records string) {
+func target(tcpPorts, tlsPorts, udpPorts, silentPorts, records string) {
+	for _, port := range strings.Fields(strings.ReplaceAll(tlsPorts, ",", " ")) {
+		listener, err := tls.Listen("tcp", ":"+port, &tls.Config{Certificates: []tls.Certificate{selfSigned()}})
+		if err != nil {
+			log.Fatal(err)
+		}
+		go func() {
+			for {
+				c, err := listener.Accept()
+				if err != nil {
+					log.Fatal(err)
+				}
+				go func() { c.(*tls.Conn).Handshake(); c.Close() }()
+			}
+		}()
+	}
 	for _, port := range strings.Fields(strings.ReplaceAll(tcpPorts, ",", " ")) {
 		listener, err := net.Listen("tcp", ":"+port)
 		if err != nil {
@@ -95,6 +115,16 @@ func target(tcpPorts, udpPorts, silentPorts, records string) {
 		each("53", func(b []byte) []byte { return answerDNS(zone, b) })
 	}
 	select {}
+}
+
+func selfSigned() tls.Certificate {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(48 * time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		log.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
 }
 
 func serveTarget(c net.Conn) {
@@ -158,8 +188,10 @@ func answerDNS(zone map[string][]net.IP, request []byte) []byte {
 
 type probeCase struct {
 	Name    string  `json:"name"`
-	Kind    string  `json:"kind"`    // connect, tcp, halfclose, udp, idle, bulk, many
+	Kind    string  `json:"kind"`    // connect, tcp, tls, halfclose, udp, idle, bulk, many
 	Target  string  `json:"target"`  // host:port
+	SNI     string  `json:"sni"`     // tls: the server name
+	Direct  string  `json:"direct"`  // what an app dials on a device without IPv6 (the OpenVPN path), if not the target
 	Size    int     `json:"size"`    // udp: payload bytes; bulk: bytes each way
 	Seconds float64 `json:"seconds"` // idle: the pause
 	Count   int     `json:"count"`   // many: parallel flows
@@ -479,7 +511,23 @@ func openEcho(s session, target string, timeout time.Duration) (stream, error) {
 	return f, nil
 }
 
+// streamConn lets crypto/tls run over a flow.
+type streamConn struct {
+	net.Conn
+	stream
+}
+
+func (c streamConn) Read(b []byte) (int, error)       { return c.stream.Read(b) }
+func (c streamConn) Write(b []byte) (int, error)      { return c.stream.Write(b) }
+func (c streamConn) Close() error                     { return c.stream.Close() }
+func (c streamConn) SetDeadline(time.Time) error      { return nil }
+func (c streamConn) SetReadDeadline(time.Time) error  { return nil }
+func (c streamConn) SetWriteDeadline(time.Time) error { return nil }
+
 func runCase(s session, c probeCase, timeout time.Duration) (string, error) {
+	if _, direct := s.(directSession); direct && c.Direct != "" {
+		c.Target = c.Direct
+	}
 	switch c.Kind {
 	case "connect":
 		f, err := s.tcp(c.Target, timeout)
@@ -493,6 +541,15 @@ func runCase(s session, c probeCase, timeout time.Duration) (string, error) {
 			f.Close()
 		}
 		return "", err
+	case "tls": // a TLS handshake: the relay may have to find the destination in it
+		f, err := s.tcp(c.Target, timeout)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		return "", within(timeout, func() { f.Close() }, func() error {
+			return tls.Client(streamConn{stream: f}, &tls.Config{ServerName: c.SNI, InsecureSkipVerify: true}).Handshake()
+		})
 	case "halfclose": // the answer still arrives after the client has finished sending
 		f, err := openEcho(s, c.Target, timeout)
 		if err != nil {
