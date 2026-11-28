@@ -8,7 +8,6 @@ from .db import RELAY_FLOW_RETENTION
 
 IDLE_SECONDS = 300
 POLL_SECONDS = 5
-RETENTION = 365 * 86400
 FINAL_KINDS = ('closed', 'denied', 'failed')
 log = logging.getLogger(__name__)
 
@@ -65,7 +64,6 @@ def record(db, status, now=None):
             stored = existing or {'client_name': row['client'], 'bytes_up': 0, 'bytes_down': 0}
             db.add_traffic(conn, minute, stored['client_name'], row['bytes_up'] - stored['bytes_up'],
                            row['bytes_down'] - stored['bytes_down'], source='relay')
-        conn.execute('DELETE FROM relay_sessions WHERE last_seen < ?', (now - RETENTION,))
 
 
 def record_flows(db, instance, events, default_transport=None, now=None):
@@ -77,13 +75,14 @@ def record_flows(db, instance, events, default_transport=None, now=None):
         return 0
     saved = 0
     with db.tx() as conn:
+        # The session row knows the name the history is kept under (an archived earlier certificate).
+        owners = {r['id']: r['client_name'] for r in conn.execute(
+            'SELECT id, client_name FROM relay_sessions WHERE id = ANY(?)', ([e.get('session_id') or '' for e in rows],))}
         for e in rows:
-            # The session row knows the name the history is kept under (an archived earlier certificate).
-            owner = conn.execute('SELECT client_name FROM relay_sessions WHERE id = ?', (e.get('session_id') or '',)).fetchone()
             saved += conn.execute('''INSERT INTO relay_flows (instance, id, session_id, client_name, ts, kind, protocol,
                 transport, target, reason, upstream_error, status, duration_ms, bytes_up, bytes_down, address)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (instance, id) DO NOTHING''',
-                (instance, int(e['id']), e.get('session_id') or None, owner['client_name'] if owner else e['client'],
+                (instance, int(e['id']), e.get('session_id') or None, owners.get(e.get('session_id') or '', e['client']),
                  int(e.get('ts') or now), e['kind'], e.get('protocol') or None,
                  e.get('transport') or default_transport, (e.get('target') or '')[:300] or None, e.get('reason') or None,
                  e.get('upstream_error') or None, e.get('status') or None, int(e.get('duration_ms') or 0),
@@ -139,9 +138,11 @@ def visits(db, *, client=None, active=False, limit=100, offset=0, now=None):
     return (int(total['n']) if total else 0), _finish(rows, now)
 
 
-def stats_by_client(db):
-    rows = db.query('''SELECT client_name, COUNT(DISTINCT grp) AS n, MAX(last_seen) AS last_seen, MIN(started_at) AS first_seen,
-        SUM(bytes_up) AS bu, SUM(bytes_down) AS bd FROM relay_sessions GROUP BY client_name''')
+def stats_by_client(db, client=None):
+    where = 'WHERE client_name = ? ' if client is not None else ''
+    rows = db.query(f'''SELECT client_name, COUNT(DISTINCT grp) AS n, MAX(last_seen) AS last_seen, MIN(started_at) AS first_seen,
+        SUM(bytes_up) AS bu, SUM(bytes_down) AS bd FROM relay_sessions {where}GROUP BY client_name''',
+                    (client,) if client is not None else ())
     return {r['client_name']: {'sessions': int(r['n']), 'last_seen': int(r['last_seen']), 'first_seen': int(r['first_seen']),
                                'bytes_in': int(r['bu'] or 0), 'bytes_out': int(r['bd'] or 0)} for r in rows}
 
@@ -183,7 +184,8 @@ class RelayCollector(threading.Thread):
             self._live([], False)
             return
         instance = status.get('instance')
-        if instance != self._instance:
+        fresh = instance != self._instance
+        if fresh:
             # Another relay process: its event log starts again, so read it from the beginning.
             stale = self._cursor
             self._instance, self._cursor, self._seen, self._rates = instance, 0, {}, {}
@@ -193,7 +195,8 @@ class RelayCollector(threading.Thread):
                     return
         snapshots = {row['id']: row for row in status.get('sessions', [])}
         changed = [row for key, row in snapshots.items() if self._seen.get(key) != row]
-        record(self.db, {**status, 'sessions': changed})
+        if changed or fresh:        # nothing to write otherwise (the UI's write lock stays free)
+            record(self.db, {**status, 'sessions': changed})
         self._seen = snapshots
         events = status.get('events', [])
         transport = status.get('transport') if status.get('transport') in ('http2', 'http3') else None

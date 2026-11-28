@@ -36,6 +36,9 @@ class RelaySettings(BaseModel):
     # 2.11: configs per client by default, device-bound relay profiles and Xray keys together
     # (configs.py; a client can have its own number).
     device_limit: int = Field(default=2, ge=1, le=100)
+    # 2.13: a device-bound profile not used for this many days is removed (iOS reports nothing when
+    # a profile is deleted). 0 = never.
+    inactive_days: int = Field(default=30, ge=0, le=365)
 
 
 def get_settings(db) -> dict:
@@ -145,7 +148,12 @@ def profile(db, name: str) -> bytes:
     if not cert:
         raise PkiError("Relay profiles require a valid client certificate")
     if config["devices"]:
-        return sign_profile(bound_profile(db, name, config), urlsplit(config["url"]).hostname, db=db)
+        device, code = relay_devices.create(db, name)
+        try:
+            return sign_profile(bound_profile(db, name, config, device=device, code=code), urlsplit(config["url"]).hostname, db=db)
+        except BaseException:
+            relay_devices.revoke(db, name, device)     # a profile nobody received holds no slot
+            raise
     guest = is_guest(name)
     # Unexpected certificate replacement cannot inherit an earlier credential.
     # An explicit UI renewal updates this binding without changing the secret.
@@ -236,14 +244,12 @@ def relay_urls(config) -> dict:
     return {"HTTP2RelayURL": template}
 
 
-def bound_profile(db, name: str, config: dict, *, device: str | None = None, code: str | None = None) -> bytes:
+def bound_profile(db, name: str, config: dict, *, device: str, code: str) -> bytes:
     """A profile for one device: the phone makes its own key (Secure Enclave) and fetches a
     certificate with the one-time code; the relay accepts "device:<id>" only with it."""
     base = acme_base(db)
     if not base:
         raise PkiError("Device-bound relay profiles need the website hostname (Settings → Network)")
-    if device is None:
-        device, code = relay_devices.create(db, name)
     guest = is_guest(name)
     instance = instance_id(db)
     # The same identifier per client (as unbound profiles), so a new profile on the same phone

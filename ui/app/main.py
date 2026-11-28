@@ -56,7 +56,8 @@ _mgmt_host, _mgmt_port, _ = settings.management_endpoint()
 mgmt = Management(_mgmt_host, _mgmt_port, settings.management_password)
 collector = Collector(db, mgmt, settings.poll_interval, settings.status_file,
                       (settings.log_dir / "openvpn.log", settings.log_dir / "oath.log"))
-maintenance = Maintenance(db, [lambda: pki.ensure_crl_fresh(), backup.ensure_recent, lambda: xray.reconcile(db)])
+maintenance = Maintenance(db, [lambda: pki.ensure_crl_fresh(), backup.ensure_recent, lambda: xray.reconcile(db),
+                                 lambda: expire_relay_devices()])
 
 
 def bot_info(name: str) -> dict:
@@ -560,12 +561,15 @@ def client_top_sections(start: int, end: int) -> dict[str, dict[str, Any]]:
     return out
 
 
-def clients_payload(period: Period | None = None, extras: bool = False) -> list[dict[str, Any]]:
-    """extras: the list page's sparkline and top section for the period (two more queries)."""
+def clients_payload(period: Period | None = None, extras: bool = False, name: str | None = None) -> list[dict[str, Any]]:
+    """extras: the list page's sparkline and top section for the period (two more queries).
+    name: only that client, with its own totals (a client's page or an action on it)."""
     period = period or Period("today", 0, None, None)
     sparks = client_sparks(period.start, period.end) if extras else {}
     top_sections = client_top_sections(period.start, period.end) if extras else {}
     certs = pki.list_clients(hidden_serials())
+    if name is not None:
+        certs = {name: certs[name]} if name in certs else {}
     statics = pki.static_ips()
     guests = pki.guests()
     relay_enabled = relay.get_settings(db)["enabled"]
@@ -576,9 +580,9 @@ def clients_payload(period: Period | None = None, extras: bool = False) -> list[
     for c in live["clients"]:
         online.setdefault(c["cn"], []).append(c)
     relay_live = {c["client"]: c for c in live.get("relay", [])}
-    traffic = db.traffic_by_client(period.start, period.end)
-    totals = db.session_stats_by_client()
-    relay_totals = relay_history.stats_by_client(db)
+    traffic = db.traffic_by_client(period.start, period.end, name)
+    totals = db.session_stats_by_client(name)
+    relay_totals = relay_history.stats_by_client(db, name)
     notes = {r["name"]: r["note"] for r in db.query("SELECT name, note FROM clients")}
     now = int(time.time())
     rows = []
@@ -627,10 +631,10 @@ def clients_payload(period: Period | None = None, extras: bool = False) -> list[
 
 def find_client(name: str) -> dict[str, Any]:
     pki.validate_name(name)
-    for row in clients_payload():
-        if row["name"] == name:
-            return row
-    raise HTTPException(404, "Client not found")
+    rows = clients_payload(name=name)
+    if not rows:
+        raise HTTPException(404, "Client not found")
+    return rows[0]
 
 
 def drop_share_links(name: str) -> None:
@@ -1003,13 +1007,16 @@ def _create_client(body: NewClientBody, user: dict[str, Any]) -> dict[str, Any]:
     db.archive_client_history(name)
     drop_share_links(name)
     xray.forget(db, name)
+    # Also relay devices of an earlier client revoked outside the UI (bin/revoke.sh), which
+    # would otherwise log in for the new certificate.
+    relay_devices.forget(db, name)
     pki.set_guest(name, body.guest)
     if not static_ip:
         pki.set_static_ip(name, None)
     db.execute("INSERT INTO clients (name, note, created_at) VALUES (?, ?, ?) "
-               # A reused name is a new person: the old Telegram binding must not carry over.
+               # A reused name is a new person: the old Telegram binding and number of configs must not carry over.
                "ON CONFLICT(name) DO UPDATE SET note = excluded.note, created_at = excluded.created_at, "
-               "telegram = NULL, telegram_id = NULL, telegram_name = NULL",
+               "telegram = NULL, telegram_id = NULL, telegram_name = NULL, config_limit = NULL",
                (name, body.note.strip(), int(time.time())))
     tfa_uri = None
     if body.tfa:
@@ -1346,6 +1353,23 @@ def revoke_relay_device(name: str, device: str, user: dict[str, Any] = Authed):
     return {"ok": True}
 
 
+def expire_relay_devices() -> None:
+    """Hourly: device-bound relay profiles not used for the days set in Settings → Apple relay are
+    removed as on the client page (iOS reports nothing when a profile is deleted)."""
+    config = relay.get_settings(db)
+    if not config["enabled"]:
+        return      # no device can connect now: not seeing one says nothing
+    removed = relay_devices.expire_inactive(db, config["inactive_days"])
+    for name, device, seen in removed:
+        log.info("relay device %s of %s removed: not seen since %s", device, name,
+                 time.strftime("%Y-%m-%d", time.gmtime(seen)))
+        db.add_event("relay_device_revoked", name, None, f"{device}: not seen for {config['inactive_days']} days")
+        # Telegram notice to the client (2.13 merge): bot.notify_client(name, text) goes here.
+    if removed and bot.configured:
+        bot.notify_admin(f"Удалены Apple Relay устройства, не подключавшиеся {config['inactive_days']} дн.: "
+                         + ", ".join(sorted({name for name, _, _ in removed})) + ".")
+
+
 @app.delete("/api/clients/{name}/relay-shared", dependencies=[Csrf])
 def revoke_relay_shared(name: str, user: dict[str, Any] = Authed):
     """Profiles without device binding stop working; device-bound ones keep working."""
@@ -1358,6 +1382,10 @@ def revoke_relay_shared(name: str, user: dict[str, Any] = Authed):
 # -- ACME for device-bound relay profiles (public, like /p/) ------------------------------------
 acme = relay_devices.Acme(db, lambda: relay.acme_base(db))
 ACME_BODY = 64 * 1024
+# Signed requests run openssl. Those that name no real profile (accounts, wrong codes, bad
+# signatures) count per address, and one that does clears the count: a phone's enrolment makes
+# three such requests before its order.
+acme_limiter = auth.LoginLimiter(threshold=30, max_delay=60)
 
 
 def acme_reply(body, status=200, location=None, link=None, content_type="application/json"):
@@ -1400,17 +1428,26 @@ def acme_new_nonce(request: Request):
 @app.post("/acme/{resource:path}")
 async def acme_post(resource: str, request: Request):
     acme_ready()
+    key = "acme|" + client_ip(request)
+    wait = acme_limiter.attempt(key)
+    if wait:
+        response = acme_problem(relay_devices.AcmeError(429, "rateLimited", f"Too many requests, try again in {wait}s"))
+        response.headers["Retry-After"] = str(wait)
+        return response
     if int(request.headers.get("content-length") or 0) > ACME_BODY:
         return acme_problem(relay_devices.AcmeError(413, "malformed", "Request too large"))
     body = await request.body()
     if len(body) > ACME_BODY:
         return acme_problem(relay_devices.AcmeError(413, "malformed", "Request too large"))
     try:
-        return await run_in_threadpool(acme_handle, resource, body)
+        response = await run_in_threadpool(acme_handle, resource, body)
     except relay_devices.AcmeError as exc:
         return acme_problem(exc)
     except PkiError:
         return acme_problem(relay_devices.AcmeError(500, "serverInternal", "Enrolment failed; try again"))
+    if not resource.startswith(("new-account", "acct/")):
+        acme_limiter.success(key)       # it named a real profile
+    return response
 
 
 def acme_handle(resource: str, body: bytes):
@@ -1617,6 +1654,9 @@ def share_base(request: Request | None = None) -> tuple[str, bool]:
 # A spent link keeps handing out the same file for a few minutes: iOS fetches a relay profile twice
 # (Safari, then the profile installer), and a page closed by mistake can be opened again.
 SHARE_GRACE = 600
+# A request that spent a link but never finished its file (the UI stopped) gives the link back
+# after this long; making the file takes seconds.
+SHARE_CLAIM = 120
 
 
 def shared_link(token: str, request: Request) -> tuple[str, str]:
@@ -1628,7 +1668,8 @@ def shared_link(token: str, request: Request) -> tuple[str, str]:
         raise HTTPException(429, f"Too many attempts, try again in {wait}s", headers={"Retry-After": str(wait)})
     now = int(time.time())
     row = db.one("SELECT client_name, kind FROM share_tokens WHERE token_hash = ? AND "
-                 "((used_at IS NULL AND expires_at > ?) OR served_until >= ?)", (auth.token_hash(token), now, now))
+                 "((expires_at > ? AND (used_at IS NULL OR claimed_at < ?)) OR served_until >= ?)",
+                 (auth.token_hash(token), now, now - SHARE_CLAIM, now))
     if row is None or not (settings.pki_dir / "issued" / f"{row['client_name']}.crt").exists():
         raise HTTPException(404, "This link is invalid, expired or already used")
     limiter.success(key)
@@ -1637,24 +1678,32 @@ def shared_link(token: str, request: Request) -> tuple[str, str]:
 
 def share_content(token: str, name: str, kind: str, request: Request) -> bytes:
     """The file behind a link: made once, by the request that spends the link; the same bytes to
-    every request within SHARE_GRACE. A failure leaves the link unused."""
+    every request within SHARE_GRACE. A failure leaves the link unused: a request waiting for the
+    first one then makes the file itself, as it does when the first never finishes."""
     token_hash = auth.token_hash(token)
-    now = int(time.time())
-    with db.tx() as conn:
-        claimed = conn.execute("UPDATE share_tokens SET used_at = ?, served_until = ? WHERE token_hash = ? "
-                               "AND used_at IS NULL AND expires_at > ?", (now, now + SHARE_GRACE, token_hash, now)).rowcount
-        if claimed:         # in the same transaction: a link is never spent without a trace
-            db.add_event("profile_link_used", name, None, client_ip(request), conn=conn)
-    if not claimed:         # spent already: wait for what the first request made (it may still be signing)
-        for _ in range(60):
-            row = db.one("SELECT content FROM share_tokens WHERE token_hash = ? AND served_until >= ?",
-                         (token_hash, int(time.time())))
-            if row is None:
-                break
-            if row["content"] is not None:
-                return bytes(row["content"])
-            time.sleep(0.5)
-        raise HTTPException(404, "This link is invalid, expired or already used")
+    deadline = time.monotonic() + 30
+    while True:
+        now = int(time.time())
+        with db.tx() as conn:
+            claimed = conn.execute("UPDATE share_tokens SET used_at = ?, claimed_at = ?, served_until = ? WHERE token_hash = ? "
+                                   "AND expires_at > ? AND (used_at IS NULL OR claimed_at < ?)",
+                                   (now, now, now + SHARE_GRACE, token_hash, now, now - SHARE_CLAIM)).rowcount
+            if claimed:         # in the same transaction: a link is never spent without a trace
+                db.add_event("profile_link_used", name, None, client_ip(request), conn=conn)
+        if claimed:
+            break
+        # Spent already: wait for what the first request makes (it may still be signing).
+        row = db.one("SELECT content, used_at FROM share_tokens WHERE token_hash = ? AND "
+                     "((used_at IS NULL AND expires_at > ?) OR served_until >= ?)", (token_hash, now, now))
+        if row is None:
+            raise HTTPException(404, "This link is invalid, expired or already used")
+        if row["content"] is not None:
+            return bytes(row["content"])
+        if row["used_at"] is None:
+            continue        # the first request failed and gave the link back: claim it
+        if time.monotonic() > deadline:
+            raise HTTPException(503, "The file is not ready yet, try again in a minute")
+        time.sleep(0.5)
     try:
         if kind == "xray":
             content = xray.link(db, name).encode()      # a new key: one slot of the client's configs
@@ -1670,9 +1719,12 @@ def share_content(token: str, name: str, kind: str, request: Request) -> bytes:
         else:
             content = pki.build_profile(name).encode()
     except BaseException:
-        db.execute("UPDATE share_tokens SET used_at = NULL, served_until = NULL WHERE token_hash = ?", (token_hash,))
+        # Only this request's claim: a later one may have taken over the link meanwhile.
+        db.execute("UPDATE share_tokens SET used_at = NULL, served_until = NULL, claimed_at = NULL "
+                   "WHERE token_hash = ? AND claimed_at = ?", (token_hash, now))
         raise
-    db.execute("UPDATE share_tokens SET content = ? WHERE token_hash = ?", (content, token_hash))
+    db.execute("UPDATE share_tokens SET content = ?, claimed_at = NULL WHERE token_hash = ? AND claimed_at = ?",
+               (content, token_hash, now))
     return content
 
 

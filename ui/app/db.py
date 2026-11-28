@@ -227,6 +227,11 @@ CREATE TABLE IF NOT EXISTS xray_keys (
     created_at  BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS xray_keys_client ON xray_keys (client_name);
+-- Clients whose 3x-ui keys could not be removed when they were revoked (2.13): removed at the
+-- next check, and never counted for a new client of the name.
+CREATE TABLE IF NOT EXISTS xray_removals (
+    client_name TEXT PRIMARY KEY
+);
 """
 
 # Columns added to vpn_sessions after 1.4: an existing database gets them on start.
@@ -242,6 +247,7 @@ SOURCES = ("vpn", "relay")
 MINUTE_RETENTION = 2 * 86400      # minute buckets are kept for two days
 HOUR_RETENTION = 90 * 86400       # hourly buckets for 90 days, daily forever
 EVENT_RETENTION = 365 * 86400     # the audit log
+RELAY_SESSION_RETENTION = 365 * 86400   # relay sessions (visits, last seen of devices)
 RELAY_FLOW_RETENTION = 7 * 86400  # relay connections with their destinations
 SECTION_DOMAIN_RETENTION = 7 * 86400   # per-domain detail of the traffic by section
 # A phone drops the tunnel whenever it sleeps and reconnects on wake, hundreds of times a day.
@@ -333,6 +339,9 @@ class Database:
             # 2.12.1: what a spent link handed out, kept for a few minutes: phones fetch a profile twice.
             conn.execute("ALTER TABLE share_tokens ADD COLUMN IF NOT EXISTS content BYTEA")
             conn.execute("ALTER TABLE share_tokens ADD COLUMN IF NOT EXISTS served_until BIGINT")
+            # 2.13: when the request now making a link's file claimed it (NULL once the file is
+            # saved): a claim whose request died can be taken again.
+            conn.execute("ALTER TABLE share_tokens ADD COLUMN IF NOT EXISTS claimed_at BIGINT")
             # 2.7: the client's Telegram username (lower case, no "@"), and the account that claimed it.
             for column, kind in (("telegram", "TEXT"), ("telegram_id", "BIGINT"), ("telegram_name", "TEXT")):
                 conn.execute(f"ALTER TABLE clients ADD COLUMN IF NOT EXISTS {column} {kind}")
@@ -346,6 +355,8 @@ class Database:
                 conn.execute("ALTER TABLE relay_flows ALTER COLUMN sectioned SET DEFAULT false")
             conn.execute("CREATE INDEX IF NOT EXISTS relay_flows_unsectioned ON relay_flows (ts) WHERE NOT sectioned")
             conn.execute("CREATE INDEX IF NOT EXISTS vpn_sessions_grp ON vpn_sessions (grp)")
+            # 2.13: the hourly retention of relay sessions and the count of a period by last_seen.
+            conn.execute("CREATE INDEX IF NOT EXISTS relay_sessions_last_seen ON relay_sessions (last_seen)")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_client ON users(client_name) WHERE client_name IS NOT NULL")
             conn.execute("CREATE OR REPLACE VIEW relay_policy_settings AS SELECT key, value FROM settings "
                          "WHERE key = 'apple_relay' OR starts_with(key, 'relay_client:')")
@@ -441,11 +452,12 @@ class Database:
             (ts_minute, client_name, source, max(d_in, 0), max(d_out, 0)),
         )
 
-    def traffic_by_client(self, start: int, end: int) -> dict[str, dict[str, tuple[int, int]]]:
-        """{client: {"vpn": (in, out), "relay": (in, out)}} for [start, end)."""
+    def traffic_by_client(self, start: int, end: int, client: str | None = None) -> dict[str, dict[str, tuple[int, int]]]:
+        """{client: {"vpn": (in, out), "relay": (in, out)}} for [start, end); client: that one only."""
+        where = "WHERE client_name = ? " if client is not None else ""
         rows = self.query(
             f"SELECT client_name, source, SUM(bytes_in) AS bi, SUM(bytes_out) AS bo FROM ({_TRAFFIC_UNION}) "
-            "GROUP BY client_name, source", (start, end) * 3)
+            f"{where}GROUP BY client_name, source", (start, end) * 3 + ((client,) if client is not None else ()))
         out: dict[str, dict[str, tuple[int, int]]] = {}
         for r in rows:
             out.setdefault(r["client_name"], {})[r["source"]] = (int(r["bi"] or 0), int(r["bo"] or 0))
@@ -528,6 +540,7 @@ class Database:
             conn.execute("UPDATE share_tokens SET content = NULL WHERE content IS NOT NULL AND served_until < ?", (now,))
             conn.execute("DELETE FROM events WHERE ts < ?", (now - EVENT_RETENTION,))
             conn.execute("DELETE FROM relay_flows WHERE ts < ?", (now - RELAY_FLOW_RETENTION,))
+            conn.execute("DELETE FROM relay_sessions WHERE last_seen < ?", (now - RELAY_SESSION_RETENTION,))
             conn.execute("DELETE FROM section_domains WHERE ts < ?", (now - SECTION_DOMAIN_RETENTION,))
             # Hours older than HOUR_RETENTION become their UTC day, kept forever.
             cutoff = now - HOUR_RETENTION
@@ -710,13 +723,14 @@ class Database:
             s["median_seconds"] = d[(len(d) - 1) // 2] if d else None
         return sorted(stats.values(), key=lambda s: -s["sessions"])
 
-    def session_stats_by_client(self) -> dict[str, dict[str, int]]:
+    def session_stats_by_client(self, client: str | None = None) -> dict[str, dict[str, int]]:
+        where = "WHERE client_name = ? " if client is not None else ""
         rows = self.query(
-            """SELECT client_name, COUNT(*) AS n, COUNT(DISTINCT grp) AS visits, MAX(last_seen) AS last_seen,
+            f"""SELECT client_name, COUNT(*) AS n, COUNT(DISTINCT grp) AS visits, MAX(last_seen) AS last_seen,
                       MIN(connected_at) AS first_seen,
                       SUM(bytes_in) AS bi, SUM(bytes_out) AS bo,
                       SUM(COALESCE(disconnected_at, last_seen) - connected_at) AS online_seconds
-               FROM vpn_sessions GROUP BY client_name"""
+               FROM vpn_sessions {where}GROUP BY client_name""", (client,) if client is not None else ()
         )
         return {
             r["client_name"]: {

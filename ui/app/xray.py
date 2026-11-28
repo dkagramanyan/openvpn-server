@@ -13,6 +13,7 @@ import logging
 import secrets
 import socket
 import struct
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -30,6 +31,9 @@ RULE_TAG = "openvpn-ui-no-lan"      # ruleTag of our routing rule in the Xray te
 KEPT = ("subId", "limitIp", "limitHwid", "totalGB", "tgId", "group", "reset", "resetDay", "resetWeekday",
         "resetMax", "trafficReset", "trafficResetDay")
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # the panel is local: never a proxy
+# Held while the key list changes: checking a client's room, issuing, removing, and following
+# 3x-ui's list. No database transaction stays open across a 3x-ui call.
+_lock = threading.RLock()
 
 
 def get_settings(db) -> dict:
@@ -155,17 +159,33 @@ def _target(db, name: str) -> tuple[dict, dict, int]:
     return config, inbound(config["inbound_id"]), int(cert["not_after"]) * 1000
 
 
+def _drop_forgotten(db, managed: dict[str, dict]) -> None:
+    """Remove the 3x-ui keys of clients whose keys forget() could not remove (Xray off or 3x-ui
+    down at the time): of those names, only keys listed here belong to a current client."""
+    pending = [row["client_name"] for row in db.query("SELECT client_name FROM xray_removals")]
+    if not pending:
+        return
+    known = {row["email"] for row in db.query("SELECT email FROM xray_keys")}
+    for email in [email for email in managed if owner(email) in pending and email not in known]:
+        call("POST", f"panel/api/clients/del/{urllib.parse.quote(email)}")
+        del managed[email]
+        log.info("xray: removed %s (its client was revoked or replaced)", email)
+    db.execute("DELETE FROM xray_removals WHERE client_name = ANY(?)", (pending,))
+
+
 def sync(db, managed: dict[str, dict] | None = None) -> dict[str, dict]:
     """The key list follows 3x-ui: keys made before 2.11 are listed, keys deleted in the panel are
     dropped. Returns 3x-ui's managed clients."""
-    managed = managed_clients() if managed is None else managed
-    with db.tx() as conn:
-        known = {row["email"] for row in conn.execute("SELECT email FROM xray_keys").fetchall()}
-        for email in managed.keys() - known:
-            conn.execute("INSERT INTO xray_keys (email, client_name, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-                         (email, owner(email), int(time.time())))
-        for email in known - managed.keys():
-            conn.execute("DELETE FROM xray_keys WHERE email = ?", (email,))
+    with _lock:
+        managed = managed_clients() if managed is None else managed
+        _drop_forgotten(db, managed)
+        with db.tx() as conn:
+            known = {row["email"] for row in conn.execute("SELECT email FROM xray_keys").fetchall()}
+            for email in managed.keys() - known:
+                conn.execute("INSERT INTO xray_keys (email, client_name, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                             (email, owner(email), int(time.time())))
+            for email in known - managed.keys():
+                conn.execute("DELETE FROM xray_keys WHERE email = ?", (email,))
     return managed
 
 
@@ -199,12 +219,20 @@ def key_link(db, name: str, email: str) -> str:
 def link(db, name: str) -> str:
     """A new key for the client (one slot of its configs) and its share link."""
     config, target, expiry = _target(db, name)
-    sync(db)
-    configs.check(db, name)
     email = f"{name}~{secrets.token_hex(3)}"
-    client = {**_fields(email, expiry, target), "limitIp": 0, "totalGB": 0}
-    call("POST", "panel/api/clients/add", body={"client": client, "inboundIds": [config["inbound_id"]]})
-    db.execute("INSERT INTO xray_keys (email, client_name, created_at) VALUES (?, ?, ?)", (email, name, int(time.time())))
+    with _lock:
+        sync(db)
+        # The place is taken before 3x-ui makes the key: two requests at once never both get it,
+        # also against a relay download (which checks in a transaction of its own).
+        with db.tx() as conn:
+            configs.check(db, name, conn=conn)
+            conn.execute("INSERT INTO xray_keys (email, client_name, created_at) VALUES (?, ?, ?)", (email, name, int(time.time())))
+        try:
+            client = {**_fields(email, expiry, target), "limitIp": 0, "totalGB": 0}
+            call("POST", "panel/api/clients/add", body={"client": client, "inboundIds": [config["inbound_id"]]})
+        except BaseException:
+            db.execute("DELETE FROM xray_keys WHERE email = ?", (email,))
+            raise
     try:
         return key_link(db, name, email)
     except PkiError:
@@ -215,23 +243,26 @@ def link(db, name: str) -> str:
 def remove_key(db, name: str, email: str) -> None:
     if owner(email) != name:
         raise PkiError("No such Xray key")
-    if email in managed_clients():
-        call("POST", f"panel/api/clients/del/{urllib.parse.quote(email)}")
-    db.execute("DELETE FROM xray_keys WHERE email = ? AND client_name = ?", (email, name))
+    with _lock:
+        if email in managed_clients():
+            call("POST", f"panel/api/clients/del/{urllib.parse.quote(email)}")
+        db.execute("DELETE FROM xray_keys WHERE email = ? AND client_name = ?", (email, name))
 
 
 def forget(db, name: str) -> None:
-    """Remove every key of the client (revocation, deletion, a reused name). Best effort: the
-    hourly check removes what is left."""
-    db.execute("DELETE FROM xray_keys WHERE client_name = ?", (name,))
-    if not enabled(db):
-        return
-    try:
-        for email in managed_clients():
-            if owner(email) == name:
-                call("POST", f"panel/api/clients/del/{urllib.parse.quote(email)}")
-    except PkiError as exc:
-        log.warning("xray: could not remove %s now (%s); the next check removes it", name, exc)
+    """Remove every key of the client (revocation, deletion, a reused name), also while Xray is
+    off. What 3x-ui cannot remove now stays listed in xray_removals: the next check, or the next
+    key issued, removes it, and no key of it is ever counted for a new client of the name."""
+    with _lock:
+        with db.tx() as conn:
+            conn.execute("DELETE FROM xray_keys WHERE client_name = ?", (name,))
+            if conn.execute("SELECT 1 FROM settings WHERE key = 'xray'").fetchone() is None:
+                return          # Xray was never set up: 3x-ui has no key of ours
+            conn.execute("INSERT INTO xray_removals (client_name) VALUES (?) ON CONFLICT DO NOTHING", (name,))
+        try:
+            _drop_forgotten(db, managed_clients())
+        except PkiError as exc:
+            log.warning("xray: could not remove the keys of %s now (%s); the next check removes them", name, exc)
 
 
 # -- the routing rule and the periodic check ------------------------------------------
@@ -287,21 +318,28 @@ def reconcile(db) -> None:
     """Every hour and after settings change: the rule is in place, and clients whose certificate
     ended lose their Xray access; renewed ones get the new end date."""
     config = get_settings(db)
+    if db.one("SELECT 1 AS x FROM xray_removals LIMIT 1"):
+        try:
+            sync(db)        # keys of revoked clients go first, also while Xray is off
+        except PkiError as exc:
+            log.warning("xray: keys of revoked clients not removed yet: %s", exc)
     if not config["enabled"]:
         return
     try:
         target = inbound(config["inbound_id"])
         ensure_rule(target["tag"])
-        managed = managed_clients()
-        for email, client in list(managed.items()):
-            name = owner(email)
-            cert = relay.eligible(name) if pki.NAME_RE.match(name) else None
-            if not cert:
-                call("POST", f"panel/api/clients/del/{urllib.parse.quote(email)}")
-                del managed[email]
-                log.info("xray: removed %s (certificate no longer valid)", email)
-            elif client.get("expiryTime") != int(cert["not_after"]) * 1000:
-                _update(email, int(cert["not_after"]) * 1000, target)
-        sync(db, managed)
+        with _lock:
+            managed = managed_clients()
+            _drop_forgotten(db, managed)
+            for email, client in list(managed.items()):
+                name = owner(email)
+                cert = relay.eligible(name) if pki.NAME_RE.match(name) else None
+                if not cert:
+                    call("POST", f"panel/api/clients/del/{urllib.parse.quote(email)}")
+                    del managed[email]
+                    log.info("xray: removed %s (certificate no longer valid)", email)
+                elif client.get("expiryTime") != int(cert["not_after"]) * 1000:
+                    _update(email, int(cert["not_after"]) * 1000, target)
+            sync(db, managed)
     except PkiError as exc:
         log.warning("xray: check skipped: %s", exc)

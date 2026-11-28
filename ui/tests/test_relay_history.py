@@ -62,3 +62,33 @@ def test_archiving_reused_name_preserves_separate_relay_identity():
     assert relay_history.sessions(db, client=archive, now=1011)[0]['accepted'] == 3
     relay_history.record(db, sample('boot:2', 1020, 1030, credential_id='replacement'), now=1030)
     assert relay_history.sessions(db, client='alice', now=1030)[0]['accepted'] == 3
+
+
+def test_an_unchanged_relay_status_is_not_written_again(monkeypatch):
+    from app import relay_services
+    db = Database()
+    status = sample()
+    monkeypatch.setattr(relay_services, 'runtime_status', lambda since=0: {**status, 'events': [], 'clients': []})
+    writes, record = [], relay_history.record
+    monkeypatch.setattr(relay_history, 'record', lambda db, status, now=None: writes.append(status) or record(db, status, now))
+    collector = relay_history.RelayCollector(db)
+    collector.poll()
+    collector.poll()
+    assert len(writes) == 1
+    status = sample('reboot:1', 1020, 1030)     # a new relay process: its predecessor's sessions end
+    collector.poll()
+    collector.poll()
+    assert len(writes) == 2
+    assert {r['id']: r['active'] for r in db.query('SELECT id, active FROM relay_sessions')} == {'boot:1': 0, 'reboot:1': 1}
+
+
+def test_old_relay_sessions_go_with_the_hourly_rollup():
+    retention = 365 * 86400
+    db = Database()
+    relay_history.record(db, sample(active=0), now=1010)
+    later = 1010 + retention + 100
+    relay_history.record(db, sample('boot2:1', later, later), now=later)
+    assert len(relay_history.sessions(db, now=later)) == 2      # recording a status never deletes
+    db.rollup(later)
+    assert [r['id'] for r in relay_history.sessions(db, now=later)] == ['boot2:1']
+    assert db.one("SELECT 1 AS x FROM pg_indexes WHERE schemaname = ? AND indexname = 'relay_sessions_last_seen'", (db.schema,))

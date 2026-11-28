@@ -321,6 +321,11 @@ bot) is a new *device*, and a copy of the file works nowhere else:
   each was last seen; **Remove** stops one. Installing a new profile on the
   same phone takes a new slot: remove the old device. **Revoke relay access**
   stops all of them.
+* **Remove devices not seen for N days** (default 30, 0 = never): a device that
+  has not used the relay for that long (never seen: since its install) is removed
+  as with **Remove**, hourly. iOS tells the server nothing when a profile is
+  deleted, so not being seen is the only sign; a phone switched off that long is
+  removed too and can download a new profile.
 * Profiles installed earlier (one shared credential) keep working until you
   **Revoke** them in the same list. A device-bound profile has the same
   identifier as the client's earlier profile, so installing it replaces that
