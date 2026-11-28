@@ -1,6 +1,37 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 2.13.1 - 2026-11-29
+
+Relay: open flows ride out short policy outages, cancelled requests are no
+longer counted as failures, quic-go 0.66.0, and tests for device-bound
+profiles and speed.
+
+* **Open relay flows survive a short policy outage.** A flow is still closed at
+  once when its access is revoked or changed; while the policy service is
+  unavailable (or the relay is short of check slots) it stays open for up to
+  60 seconds instead of being cut at the next 5-second check. New flows still
+  fail closed.
+* **A request the phone cancels is no longer an "authorization unavailable"
+  failure.** The 1 % of 503s in the relay log (0 ms, no client) match phones
+  resetting a request while it is checked; they are now logged as
+  `client_cancelled` (499) and not counted as failures. If
+  `relay_authorization_capacity_errors_total` on `/metrics` is above 0, check
+  slots ran out too.
+* Authorization checks wait up to a second for a free slot instead of failing
+  at once under a burst of credentials.
+* Closed-flow log lines are capped at 50 per second (the rest is counted as
+  suppressed); the Relay page and saved history keep every flow.
+* **quic-go 0.66.0**: DATAGRAM frames no longer starve ACKs, a new connection
+  ID after NAT rebinding, no send-queue stall, no abort after a loss burst, no
+  duplicate DATAGRAM delivery. The HTTP/3 response header is now sent
+  explicitly. Speed at 0 / 0.1 / 1 % loss is within noise of 0.64.1.
+* Tests: device-bound profiles with the real policy service over HTTP/2,
+  HTTP/3 and the gateway (`tests/relay-stack.py`), revocation at production
+  intervals, destinations per role, certificate reload and restart with open
+  flows; `tests/relay-speed/run.sh` measures throughput and first-byte time at
+  0 / 0.1 / 1 % loss.
+
 ## 2.13.0 - 2026-11-29
 
 Telegram bot reworked, `/add` for the admin, access fixes found by a code
