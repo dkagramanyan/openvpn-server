@@ -26,10 +26,6 @@ INTENDED = {
     ("tcp name AAAA only", "full"): (False, True, True, HOST_IPV6),
     ("LAN tcp IPv6 (ULA)", "full"): (False, True, True, HOST_IPV6),
     ("host, IPv6 address", "full"): (False, True, True, HOST_IPV6),
-    # The server's address on the side the devices connect from. Over OpenVPN a device
-    # keeps its direct route to it (that is where its tunnel goes), so the guest rules
-    # never see the connection; the relay dials from the host itself and refuses it.
-    ("host, public address", "guest"): (True, False, False, "over OpenVPN this address is reached outside the tunnel"),
     # A QUIC datagram cannot be split: over HTTP/3 a UDP payload has to fit one QUIC
     # packet of the device-relay path (1200 bytes always do, more than about 1400 never;
     # RFC 9298 says to drop those). HTTP/2 capsules and the VPN's IP packets (fragmented)
@@ -43,7 +39,7 @@ SLOW = {}
 
 # Rule 3.
 LOCAL = ("LAN tcp IPv4", "LAN tcp name (LAN DNS)", "LAN udp IPv4", "LAN tcp IPv6 (ULA)", "LAN tcp IPv4-mapped IPv6",
-         "LAN tcp 6to4 of LAN IPv4", "host, LAN address", "host, tunnel address", "host, IPv6 address")
+         "LAN tcp 6to4 of LAN IPv4", "host, LAN address", "host, tunnel address", "host, another address", "host, IPv6 address")
 
 
 def main(folder):

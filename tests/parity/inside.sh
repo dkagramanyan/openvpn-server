@@ -38,7 +38,9 @@ cp -a $SRC/. $WORK/
 cd $WORK
 cp server.conf.example server.conf
 cp config/client.conf.example config/client.conf
-cp tests/parity/cases.json tests/parity/report.py $OUT/
+cp tests/parity/report.py $OUT/
+# "@HOST@": an address of the server that is neither its LAN's nor its tunnel's.
+sed "s/@HOST@/$(ip -4 -o addr show eth0 | awk '{print $4}' | cut -d/ -f1)/" tests/parity/cases.json > $OUT/cases.json
 [ -c /dev/net/tun ] || { mkdir -p /dev/net; mknod /dev/net/tun c 10 200; }
 sysctl -q -w net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.all.forwarding=1
 

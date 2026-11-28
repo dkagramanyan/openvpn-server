@@ -36,7 +36,7 @@
  {"name": "LAN tcp 6to4 of LAN IPv4", "kind": "tcp",  "target": "[2002:c0a8:4d0a::1]:443"},
  {"name": "host, LAN address",        "kind": "connect", "target": "192.168.77.1:8080"},
  {"name": "host, tunnel address",     "kind": "connect", "target": "10.8.0.1:8080"},
- {"name": "host, public address",     "kind": "connect", "target": "172.30.0.1:8080"},
+ {"name": "host, another address",    "kind": "connect", "target": "@HOST@:8080"},
  {"name": "host, IPv6 address",       "kind": "connect", "target": "[fd00:77::1]:8443"},
  {"name": "name not in DNS",          "kind": "tcp",  "target": "missing.test:443"},
  {"name": "tcp idle 70 s, then used", "kind": "idle", "target": "inet.test:5222", "seconds": 70},
