@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/quic-go/masque-go v0.6.0
 	github.com/quic-go/qpack v0.6.0
-	github.com/quic-go/quic-go v0.64.1
+	github.com/quic-go/quic-go v0.66.0
 	github.com/yosida95/uritemplate/v3 v3.0.2
 	golang.org/x/net v0.63.0
 )
