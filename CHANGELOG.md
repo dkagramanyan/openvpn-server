@@ -1,6 +1,28 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 2.13.3 - 2026-11-29
+
+* **Relay: IPv6 addresses the server cannot reach are followed by name.** A TCP
+  connection to an IPv6 address the relay cannot use (this server has no IPv6
+  route, or the client is a guest) is no longer refused. The relay reads the
+  TLS hello and connects to the server name in it, by the same rules as a
+  connection to that name; the Relay page shows such a connection with
+  `sni=<name>`. Instagram's realtime channel kept retrying such addresses over
+  the relay (over OpenVPN the phone has no IPv6 and never tries them), and
+  profiles and Reels did not load. Without a server name the connection is
+  closed. UDP to such an address is still refused at once.
+* Relay: a guest's UDP flow to an IPv6 address, or any flow to a name with only
+  IPv6 addresses, is answered "no route" (502) instead of "forbidden" (403), as
+  OpenVPN's `block-ipv6` answers it. What a guest may reach is unchanged; on
+  the Relay page these attempts count as "failed", not "blocked".
+* **`tests/parity`**: one list of destinations through a real OpenVPN client,
+  the relay over HTTP/2 and the relay over HTTP/3, for a full-access client and
+  a guest, inside one Docker-in-Docker container. It fails when the relay and
+  OpenVPN differ for a role (intended differences are listed with reasons),
+  when the relay takes more than a second to refuse, or when a guest reaches
+  anything local. New CI job `parity`.
+
 ## 2.13.2 - 2026-11-29
 
 * **quic-go back to 0.64.1**, the version that ran against real iPhones.
