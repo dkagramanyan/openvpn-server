@@ -1,6 +1,55 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 2.13.0 - 2026-11-29
+
+Telegram bot reworked, `/add` for the admin, access fixes found by a code
+audit, and relay profiles of phones no longer used are removed.
+
+* **Bot: no repeats after a restart or an outage.** The bot keeps its place in
+  the update queue in the database and drops a backlog older than a minute, so
+  presses made while it was down do not hand out links or passwords later. It
+  waits as long as Telegram asks after a 429, keeps polling after any error and
+  answers through the bot that received the message after a token change; a
+  token saved in Settings gets its command menu. Several people are served at
+  once (one slow 3x-ui call no longer holds up the rest), each chat in order.
+  Unknown accounts get one answer an hour.
+* **Bot: «Мои подключения» in one message.** The list, the question (with a red
+  *Да, удалить*) and the result replace each other in place, and the buttons go
+  at the end. Every press gets a short answer; an old button changes nothing.
+* **Bot: safer portal passwords.** A new password counts only once Telegram has
+  taken the message, so a failed send leaves the old one working; a second
+  press within a minute makes no other. The message cannot be forwarded, has a
+  *Скопировать пароль* button and is deleted after 10 minutes (also after a
+  restart). One-time links cannot be forwarded either.
+* **Bot: installed relay profiles.** After a relay profile bound to one device is
+  installed, the bot tells its owner.
+* **Bot: `/add <name> <@username>` in the admin chat** makes a client as the
+  client list does and answers with a one-time start link (7 days): whoever
+  opens it is bound to the client, whatever their username. The username works
+  as before.
+* **Removed relay devices are found by inactivity.** Settings → Apple relay →
+  *Remove devices not seen for N days* (default 30, 0 = never): a device-bound
+  profile not used for that long (never used: since its install) is removed
+  hourly, as with **Remove**, its place is free and the owner is told in the
+  bot. iOS tells the server nothing when a profile is deleted; a phone switched
+  off that long can download a new profile. Nothing is removed while the relay
+  has reported no connection at all for a day.
+* **A revoked client's Xray key no longer survives.** Keys 3x-ui could not
+  remove at revocation (Xray off, 3x-ui down) are removed at the next check or
+  key, and a client created again under the name never inherits them.
+* **Configs per client hold under load.** Two downloads, keys or one-time
+  links at once no longer pass the number; a relay profile that cannot be
+  signed no longer holds a place for a week.
+* **One-time links:** a second fetch while the first one fails now gets the
+  file instead of "link used"; a link whose first fetch never finished works
+  again after two minutes.
+* **A name created again starts clean:** the default number of configs, and no
+  relay devices of the earlier client (also one revoked with `bin/revoke.sh`).
+* `/acme/` is rate limited per address; phones enrolling are not affected.
+* Less database work: the relay history writes only what changed and prunes
+  hourly; client actions read one client instead of all.
+
 ## 2.12.2 - 2026-11-27
 
 * **ACME account answer per RFC 8555**: the account object now carries its
