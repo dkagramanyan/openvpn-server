@@ -186,11 +186,10 @@ class Bot:
                 wait = 5
                 if self.api is not api:     # replaced during the poll: these belong to the old bot
                     continue
-                fresh = [u for u in updates if offset is None or u["update_id"] >= offset]
                 if updates:                 # saved before handling: a restart never hands out a link twice
                     offset = max(u["update_id"] for u in updates) + 1
                     self.db.set_setting("telegram_offset", json.dumps({"bot": api.bot_id, "offset": offset}))
-                for update in fresh:
+                for update in updates:
                     if catching_up and self.stale(update):
                         log.info("Telegram: update %s is too old, dropped", update["update_id"])
                     else:
@@ -443,8 +442,9 @@ class Bot:
             data = json.loads(row["value"]) if row else None
             if not data or data["expires_at"] < time.time():
                 return None
+            # Not a client bound already (by its username since the link was made): the link cannot take it over.
             bound = conn.execute("UPDATE clients SET telegram_id = ?, telegram_name = ? WHERE name = ? AND created_at = ? "
-                                 "RETURNING name", (sender["id"], display, data["client"], data["created_at"])).fetchone()
+                                 "AND telegram_id IS NULL RETURNING name", (sender["id"], display, data["client"], data["created_at"])).fetchone()
             if bound:
                 self.db.add_event("telegram_linked", bound["name"], "telegram", f"start link ({sender['id']})", conn=conn)
         if not bound:

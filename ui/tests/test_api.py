@@ -2275,7 +2275,7 @@ class PolledTelegram(FakeTelegram):
             batch = self.batches.pop(0)
             if isinstance(batch, Exception):
                 raise batch
-            return batch
+            return [u for u in batch if u["update_id"] >= params.get("offset", 0)]      # as Telegram does
         return super().call(method, http_timeout, **params)
 
 
@@ -2305,7 +2305,7 @@ def test_bot_poller_keeps_its_place_across_a_restart_and_drops_old_messages(clie
     assert first.polls[0]["timeout"] == 0 and "offset" not in first.polls[0] and first.polls[1]["timeout"] == 50
     assert "/p/" in first.text and first.sent[-1]["protect_content"] is True
     assert json.loads(db.get_setting("telegram_offset")) == {"bot": 1, "offset": 11}
-    # A restart: the same update handed out again, and a press made while the bot was down.
+    # A restart: no update handed out again, and a press made while the bot was down is dropped.
     again = PolledTelegram([[tg_update(10, "OpenVPN"), tg_update(11, "OpenVPN", age=600), tg_update(12, "Мой доступ")]])
     run_bot(new_bot(again))
     assert again.polls[0]["offset"] == 11
@@ -2448,8 +2448,15 @@ def test_admin_adds_a_client_from_the_bot_and_its_start_link_binds_once(client, 
         assert api.sent[-1]["chat_id"] == 6006 and "Привет" in api.text
         bot.handle(tg("/start " + link.group(1), sender=7007, username="another"))
         assert api.sent[-2]["chat_id"] == 7007 and "уже использована" in api.sent[-2]["text"]     # then the admin hears of it
+        # A client bound by its username first cannot be taken over with its link.
+        reply = admin("/add hana @hana_tg")
+        token = re.search(r"\?start=(\S+)", reply).group(1)
+        bot.handle(tg("/start", sender=8008, username="hana_tg"))
+        bot.handle(tg("/start " + token, sender=9009, username="mallory_tg"))
+        assert db.one("SELECT telegram_id FROM clients WHERE name = 'hana'")["telegram_id"] == 8008
+        assert any(m["chat_id"] == 9009 and "уже использована" in m["text"] for m in api.sent[-2:])
     finally:
-        db.execute("DELETE FROM clients WHERE name IN ('erin', 'gina', 'frank')")
+        db.execute("DELETE FROM clients WHERE name IN ('erin', 'gina', 'frank', 'hana')")
 
 
 def test_bot_handles_chats_side_by_side_and_each_chat_in_order(monkeypatch):

@@ -102,8 +102,10 @@ def bot_remove_config(name: str, kind: str, key: str) -> bool:
 
 def bot_add_client(name: str, username: str) -> str:
     """/add in the admin chat: a client made as POST /api/clients makes it, with this Telegram username."""
-    taken = db.one("SELECT name FROM clients WHERE telegram = ?", (username,))
-    if taken:       # asked before the client is made: a refusal leaves no certificate behind
+    # Asked before the client is made: a refusal leaves no certificate behind. A revoked client of
+    # this name keeps its row and username until it is made again: that is no conflict.
+    taken = db.one("SELECT name FROM clients WHERE telegram = ? AND name != ?", (username, name.strip()))
+    if taken:
         raise telegram_bot.AddRefused("username_taken", taken["name"])
     try:
         body = NewClientBody(name=name)
