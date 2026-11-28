@@ -62,6 +62,16 @@ func TestCancelledRequestIsNotAnAuthorizationOutage(t *testing.T) {
 				clientTLS.NextProtos = []string{"h2"}
 				tr := &http2.Transport{TLSClientConfig: clientTLS}
 				defer tr.CloseIdleConnections()
+				// Open the connection first (a request without a credential is refused
+				// before the policy service), so that the deadline covers only the request.
+				warm, _ := http.NewRequestWithContext(ctx, http.MethodConnect, fx.origin, nil)
+				warm.Host = fx.tcp
+				if resp, err := tr.RoundTrip(warm); err != nil || resp.StatusCode != 403 {
+					t.Fatalf("warm-up: %v %v", resp, err)
+				} else {
+					resp.Body.Close()
+				}
+				before = lastEventID(t, fx.s.activity)
 				requestCtx, abandon := context.WithTimeout(ctx, 30*time.Millisecond)
 				defer abandon()
 				req, _ := http.NewRequestWithContext(requestCtx, http.MethodConnect, fx.origin, nil)

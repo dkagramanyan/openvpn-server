@@ -11,7 +11,7 @@
 # the client's link there. The host's networks are never touched. Variants are
 # repository roots whose relay/Dockerfile is built; runs are interleaved.
 # Environment: REPEAT (3), SECONDS_PER_RUN (5), LOSSES ("0 0.1 1"), DELAY_MS (25),
-# CPUSET (12-19), MEMORY (8g). Prints a markdown table; raw JSON lines go to
+# CPUSET (cores for the container, e.g. 0-3; default all), MEMORY (8g). Prints a markdown table; raw JSON lines go to
 # $OUT (default ${TMPDIR:-/tmp}/relay-speed-<time>.jsonl).
 set -eu
 REPEAT=${REPEAT:-3} SECONDS_PER_RUN=${SECONDS_PER_RUN:-5} LOSSES=${LOSSES:-"0 0.1 1"} DELAY_MS=${DELAY_MS:-25}
@@ -30,7 +30,7 @@ if [ -z "${RELAY_SPEED_INSIDE:-}" ]; then
     out=${OUT:-${TMPDIR:-/tmp}/relay-speed-$(date -u +%Y%m%dT%H%M%S).jsonl}
     name=relay-speed-$$
     # shellcheck disable=SC2086
-    docker run -d --privileged --name "$name" --cpuset-cpus="${CPUSET:-12-19}" --memory="${MEMORY:-8g}" $mounts docker:dind >/dev/null
+    docker run -d --privileged --name "$name" ${CPUSET:+--cpuset-cpus="$CPUSET"} --memory="${MEMORY:-8g}" $mounts docker:dind >/dev/null
     trap 'docker rm -f "$name" >/dev/null 2>&1' EXIT
     for _ in $(seq 60); do docker exec "$name" docker info >/dev/null 2>&1 && break; sleep 1; done
     # Base images from this host when present (Docker Hub drops out at times).
