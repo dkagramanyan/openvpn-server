@@ -28,6 +28,9 @@ jobs:
       - run: go test -race ./...
       - run: go vet ./...
       - run: docker build -f Dockerfile -t openvpn-apple-relay:ci ..
+      - name: Test client (tests/relay-client) builds
+        working-directory: tests/relay-client
+        run: go vet ./... && go build -o /dev/null .
 
   unit:
     runs-on: ubuntu-latest
@@ -58,4 +61,5 @@ jobs:
       - run: docker build -f signer/Dockerfile -t openvpn-profile-signer:relay-test .
       - run: docker build -f relay/Dockerfile -t openvpn-apple-relay:relay-test .
       - run: docker build -f ui/Dockerfile -t openvpn-ui:relay-test .
+      - run: docker build -t openvpn-relay-client:relay-test tests/relay-client
       - run: python tests/relay-stack.py

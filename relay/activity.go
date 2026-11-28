@@ -44,6 +44,7 @@ type activityLog struct {
 	failed          uint64
 	logSecond       int64
 	logCount        int
+	closedLogCount  int
 	logsSuppressed  uint64
 }
 
@@ -84,6 +85,9 @@ type flowLog struct {
 // The UI saves finished flows from this ring every few seconds (?since=<id>);
 // the page itself shows the latest statusEvents.
 const eventRing, statusEvents = 4096, 500
+
+// Log lines per second: failures and denials, and, on their own budget, closed flows.
+const failureLogLines, closedLogLines = 20, 50
 
 type flowKey struct{}
 
@@ -180,18 +184,23 @@ func (a *activityLog) record(e flowEvent) {
 		a.events[a.next] = e
 		a.next = (a.next + 1) % eventRing
 	}
-	// Keep every event in the bounded UI ring, but cap repeated failure logs.
+	// Keep every event in the bounded UI ring, but cap the log lines: a burst
+	// of closed flows must not stall the relay on its log, nor crowd out failures.
 	second := time.Now().Unix()
 	if a.logSecond != second {
-		a.logSecond, a.logCount = second, 0
+		a.logSecond, a.logCount, a.closedLogCount = second, 0, 0
 	}
 	emit := e.Kind != "connected"
-	if emit && e.Kind != "closed" && a.logCount >= 20 {
+	count, limit := &a.logCount, failureLogLines
+	if e.Kind == "closed" {
+		count, limit = &a.closedLogCount, closedLogLines
+	}
+	if emit && *count >= limit {
 		a.logsSuppressed++
 		emit = false
 	}
-	if emit && e.Kind != "closed" {
-		a.logCount++
+	if emit {
+		*count++
 	}
 	a.mu.Unlock()
 	if !emit {
@@ -215,7 +224,7 @@ func (f *flowLog) finish() {
 	kind := "closed"
 	f.log.mu.Lock()
 	delete(f.log.active, f.event.ID)
-	if !f.opened {
+	if !f.opened && f.event.Reason != "client_cancelled" {
 		if f.event.Status >= 500 {
 			kind = "failed"
 			f.log.failed++
@@ -246,7 +255,7 @@ func (f *flowLog) finish() {
 	} else if f.opened {
 		client.Uncounted++
 	}
-	if kind != "closed" || f.event.Reason != "connection_closed" {
+	if kind != "closed" || (f.event.Reason != "connection_closed" && f.event.Reason != "client_cancelled") {
 		client.LastError, client.LastErrorAt = f.event.Reason, time.Now().Unix()
 	}
 	if f.opened {

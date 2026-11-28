@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"log"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -65,5 +66,34 @@ func TestActivityRetentionIsBounded(t *testing.T) {
 	}
 	if state := readActivity(t, a, "/status?since=99999"); len(state.Events) != 0 {
 		t.Fatal("events after the end of the log")
+	}
+}
+
+// A burst of finished flows writes a bounded number of log lines; the rest is
+// counted, every event stays in the ring the UI reads, and failures keep their
+// own lines.
+func TestClosedFlowLogLinesAreCapped(t *testing.T) {
+	var logs syncBuffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+	a := newActivity("http2")
+	for range 400 {
+		a.record(flowEvent{Kind: "closed", Reason: "connection_closed"})
+	}
+	for range failureLogLines {
+		a.record(flowEvent{Kind: "failed", Reason: "dns_failed"})
+	}
+	out := logs.String()
+	closed, failed := strings.Count(out, `"kind":"closed"`), strings.Count(out, `"kind":"failed"`)
+	// The burst may straddle one second boundary.
+	if closed < closedLogLines || closed > 2*closedLogLines || failed != failureLogLines {
+		t.Fatalf("log lines: %d closed, %d failed", closed, failed)
+	}
+	if a.logsSuppressed != uint64(400-closed) {
+		t.Fatalf("suppressed %d, want %d", a.logsSuppressed, 400-closed)
+	}
+	if state := readActivity(t, a, "/status?since=0"); len(state.Events) != 400+failureLogLines {
+		t.Fatalf("the UI ring lost events: %d", len(state.Events))
 	}
 }

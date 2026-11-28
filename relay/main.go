@@ -33,6 +33,7 @@ type relayServer struct {
 	client           *http.Client
 	slots            chan struct{}
 	recheck          time.Duration
+	policyGrace      time.Duration
 	policyTTL        time.Duration
 	authMu           sync.Mutex
 	policies         map[[32]byte]*policyEntry
@@ -48,11 +49,14 @@ type relayServer struct {
 	udpRefused       []netip.Prefix
 }
 
-// Revalidate live tunnels as well as new requests. Policy changes, expiry,
-// revocation and unavailable policy state close active flows within ~9 seconds.
+// Revalidate live tunnels as well as new requests. Policy changes, expiry and
+// revocation close active flows within ~9 seconds. Unavailable policy state (the
+// service down, or no free check slot) closes them once it has lasted
+// policyGrace; new flows fail closed meanwhile.
 func (s *relayServer) watch(ctx context.Context, token string, addr netip.Addr, origin string, closeFlow func()) {
 	ticker := time.NewTicker(s.recheck)
 	defer ticker.Stop()
+	var unavailableSince time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -64,12 +68,20 @@ func (s *relayServer) watch(ctx context.Context, token string, addr netip.Addr, 
 				closeFlow()
 				return
 			}
-			if err != nil || p.URL != origin || !(p.allows(addr) || s.portalFlow(ctx, addr, p)) {
-				reason := "access_revoked"
-				if err != nil && !errors.Is(err, errAccessDenied) {
-					reason = "authorization_unavailable"
+			if err != nil && !errors.Is(err, errAccessDenied) {
+				if unavailableSince.IsZero() {
+					unavailableSince = time.Now()
 				}
-				flowFrom(ctx).reason(reason)
+				if time.Since(unavailableSince) < s.policyGrace {
+					continue
+				}
+				flowFrom(ctx).reason("authorization_unavailable")
+				closeFlow()
+				return
+			}
+			unavailableSince = time.Time{}
+			if err != nil || p.URL != origin || !(p.allows(addr) || s.portalFlow(ctx, addr, p)) {
+				flowFrom(ctx).reason("access_revoked")
 				closeFlow()
 				return
 			}
@@ -231,6 +243,12 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.proxyHTTP2TCP(w, r, conn.(*net.TCPConn), token, addr.Addr(), p.URL)
 		return
 	}
+	// The response header goes out before the stream is taken: quic-go 0.66
+	// no longer sends it in HTTPStream.
+	w.WriteHeader(http.StatusOK)
+	if http.NewResponseController(w).Flush() != nil {
+		return
+	}
 	stream := w.(http3.HTTPStreamer).HTTPStream()
 	var outputComplete atomic.Bool
 	closeFlow := func() {
@@ -243,7 +261,6 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	defer closeFlow()
-	w.WriteHeader(http.StatusOK)
 	go s.watch(ctx, token, addr.Addr(), p.URL, closeFlow)
 	done := make(chan struct{})
 	go func() {
@@ -318,7 +335,7 @@ func main() {
 		api:         env("RELAY_AUTH_URL", "http://127.0.0.1:8447/api/relay/authorize"),
 		client: &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		slots: make(chan struct{}, maximum), recheck: 5 * time.Second, policyTTL: time.Second,
+		slots: make(chan struct{}, maximum), recheck: 5 * time.Second, policyTTL: time.Second, policyGrace: time.Minute,
 		quota: &flowQuota{maximum: perClient}, authSlots: make(chan struct{}, authChecks), metrics: &relayMetrics{},
 		maxH2Connections: h2Connections, maxH2Streams: h2Streams, h2ReadIdle: readIdle, h2PingTimeout: pingTimeout,
 	}
