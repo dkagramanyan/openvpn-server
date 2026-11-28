@@ -127,6 +127,21 @@ def revoke(db, client: str, device: str | None = None) -> int:
                             [now(), *args]).rowcount
 
 
+def expire_inactive(db, days: int, at: int | None = None) -> list[tuple[str, str, int]]:
+    """Revoke installed devices that have not used the relay for <days> days (never seen: since
+    the install), as removing them by hand does: iOS reports nothing when a profile is deleted.
+    Returns (client, device id, last seen) of each; days = 0 does nothing."""
+    if days <= 0:
+        return []
+    t = now() if at is None else at
+    rows = db.query("""SELECT d.client_name, d.id, COALESCE((SELECT MAX(s.last_seen) FROM relay_sessions s
+                                                        WHERE s.client_name = d.client_name AND s.credential_id = 'device:' || d.id),
+                                                       d.enrolled_at) AS last_seen
+                       FROM relay_devices d WHERE d.enrolled_at IS NOT NULL AND d.revoked_at IS NULL""")
+    return [(row["client_name"], row["id"], int(row["last_seen"])) for row in rows
+            if row["last_seen"] < t - days * 86400 and revoke(db, row["client_name"], row["id"])]
+
+
 def forget(db, client: str) -> None:
     db.execute("DELETE FROM relay_devices WHERE client_name = ?", (client,))
 
