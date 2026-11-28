@@ -1,6 +1,14 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 2.13.2 - 2026-11-29
+
+* **quic-go back to 0.64.1**, the version that ran against real iPhones.
+  0.66.0 closes the whole HTTP/3 connection on several protocol slips it used
+  to tolerate, and upstream reports data races on a path switch (a phone
+  changing networks) fixed only after its release. Not proven to be the cause
+  of the Instagram report; everything else of 2.13.1 stays.
+
 ## 2.13.1 - 2026-11-29
 
 Relay: open flows ride out short policy outages, cancelled requests are no
