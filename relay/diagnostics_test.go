@@ -520,9 +520,10 @@ func TestConnectionLines(t *testing.T) {
 	previous := log.Writer()
 	log.SetOutput(&logs)
 	defer log.SetOutput(previous)
-	defer func(every time.Duration) { progressEvery = every }(progressEvery)
-	progressEvery = 100 * time.Millisecond
-	fx := newRelayFixture(t, func(s *relayServer) { s.h3Idle, s.activity.debug = 1500*time.Millisecond, true })
+	fx := newRelayFixture(t, func(s *relayServer) {
+		s.h3Idle, s.activity.debug = 1500*time.Millisecond, true
+		s.activity.progressEvery, s.activity.stallCheck = 100*time.Millisecond, 50*time.Millisecond
+	})
 	fx.allow(false, "full")
 	relayUDP := "127.0.0.1:" + fx.port
 
@@ -749,12 +750,11 @@ func TestQUICPathThatDropsLargePackets(t *testing.T) {
 	previous := log.Writer()
 	log.SetOutput(&logs)
 	defer log.SetOutput(previous)
-	defer func(every time.Duration) { progressEvery = every }(progressEvery)
-	progressEvery = 200 * time.Millisecond
 	const megabyte = 1 << 20
 	open := func(configure func(*relayServer), limit int64) (*relayFixture, *udpForward, *phone, error) {
 		fx := newRelayFixture(t, func(s *relayServer) {
 			s.activity.debug = true
+			s.activity.progressEvery, s.activity.stallCheck, s.activity.stalledAfter = 200*time.Millisecond, 100*time.Millisecond, 500*time.Millisecond
 			if configure != nil {
 				configure(s)
 			}
@@ -802,7 +802,7 @@ func TestQUICPathThatDropsLargePackets(t *testing.T) {
 			t.Errorf("packet size %d on a path of 1250", e.MTU)
 		}
 	})
-	shrinking := func(configure func(*relayServer)) (stalled bool, live flowEvent, last connEvent) {
+	shrinking := func(configure func(*relayServer), limit int64) (stalled bool, live flowEvent, last connEvent) {
 		fx, nat, p, err := open(configure, 0)
 		if err != nil {
 			t.Fatal(err)
@@ -811,31 +811,48 @@ func TestQUICPathThatDropsLargePackets(t *testing.T) {
 			t.Fatal("the load on the whole path did not finish")
 		}
 		time.Sleep(500 * time.Millisecond) // discovery: a probe every five round trips
-		nat.limit.Store(1300)
+		nat.limit.Store(limit)
 		target, ok := load(p, 3*time.Second)
 		live = fx.finishedActive(target)
-		logs.mu.Lock()
-		logs.b.Reset()
-		logs.mu.Unlock()
-		last = connLines(t, &logs, func(e connEvent) bool { return e.Conn == live.Conn && e.Remote == live.Remote && e.Event == "progress" })
+		time.Sleep(400 * time.Millisecond)
+		for _, line := range strings.Split(logs.String(), "\n") { // the latest progress line
+			var e connEvent
+			if _, data, found := strings.Cut(line, "relay conn "); found && json.Unmarshal([]byte(data), &e) == nil &&
+				e.Conn == live.Conn && e.Remote == live.Remote && e.Event == "progress" {
+				last = e
+			}
+		}
 		p.qc.CloseWithError(0, "")
 		return !ok, live, last
 	}
 	t.Run("gets smaller under a connection", func(t *testing.T) {
-		stalled, live, last := shrinking(nil)
+		stalled, live, last := shrinking(nil, 1300)
 		if !stalled {
 			t.Skip("quic-go carried the load: it has learnt to lower the packet size")
 		}
-		// What a capture shows of it.
-		if last.MTU <= 1300 || last.PTO == 0 || last.Lost == 0 || live.DownSent == 0 || live.BytesDown < live.DownSent {
+		// What a capture shows of it: the large packets are the lost ones.
+		if last.MTU <= 1300 || last.PTO == 0 || last.Lost == 0 || live.DownSent == 0 || live.BytesDown < live.DownSent ||
+			last.LostLarge == 0 || last.LostLarge < int64(last.Lost)*9/10 || last.SentLarge < last.LostLarge || last.Stall < 1000 {
 			t.Errorf("connection %+v\nflow %+v", last, live)
+		}
+		stall := connLines(t, &logs, func(e connEvent) bool { return e.Conn == live.Conn && e.Remote == live.Remote && e.Event == "stalled" })
+		if !stall.Stalled || stall.Stall < 500 {
+			t.Errorf("stalled line: %+v", stall)
 		}
 		t.Logf("stalled: packet size %d, %d of %d packets lost, %d probe timeouts; the flow read %d from the destination, the stream took %d, waited %d ms",
 			last.MTU, last.Lost, last.Sent, last.PTO, live.BytesDown, live.DownSent, live.DownWait)
 	})
 	t.Run("gets smaller, RELAY_QUIC_MAX_PACKET=1280", func(t *testing.T) {
-		if stalled, _, last := shrinking(func(s *relayServer) { s.quicPacket, s.quicFixed = 1280, true }); stalled || last.MTU != 1280 {
-			t.Errorf("stalled %t at packet size %d", stalled, last.MTU)
+		if stalled, _, last := shrinking(func(s *relayServer) { s.quicPacket, s.quicFixed = 1280, true }, 1300); stalled || last.MTU != 1280 || last.LostLarge != 0 {
+			t.Errorf("stalled %t at packet size %d, %d large packets lost", stalled, last.MTU, last.LostLarge)
+		}
+	})
+	// The handshake fits and the path then takes less than the starting size:
+	// quic-go never goes below it either.
+	t.Run("gets smaller than the starting size", func(t *testing.T) {
+		stalled, _, last := shrinking(func(s *relayServer) { s.quicFixed = true }, 1250)
+		if !stalled || last.MTU != 1280 || last.LostLarge == 0 {
+			t.Errorf("stalled %t at packet size %d: %+v", stalled, last.MTU, last)
 		}
 	})
 }

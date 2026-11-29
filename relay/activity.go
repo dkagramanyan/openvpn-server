@@ -49,6 +49,9 @@ type activityLog struct {
 	logsSuppressed  uint64
 	debug           bool // RELAY_DEBUG: no cap on log lines, progress lines (diagnostics.go)
 	connSequence    uint64
+	// A stalled QUIC connection is looked for every stallCheck and is one after
+	// stalledAfter; RELAY_DEBUG: a progress line per connection every progressEvery.
+	stallCheck, stalledAfter, progressEvery time.Duration
 }
 
 type flowEvent struct {
@@ -141,7 +144,8 @@ func (f *flowLog) add(up, down int64) {
 }
 
 func newActivity(mode string) *activityLog {
-	return &activityLog{started: time.Now().Unix(), instance: sessionInstance(), transport: mode, active: make(map[uint64]*flowLog), reasons: make(map[string]uint64)}
+	return &activityLog{started: time.Now().Unix(), instance: sessionInstance(), transport: mode, active: make(map[uint64]*flowLog), reasons: make(map[string]uint64),
+		stallCheck: time.Second, stalledAfter: 3 * time.Second, progressEvery: 10 * time.Second}
 }
 
 func (a *activityLog) begin() *flowLog {

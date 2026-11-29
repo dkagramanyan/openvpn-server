@@ -28,7 +28,7 @@ import (
 // connection ("conn"). An attempt that fails its handshake gets one line,
 // event "failed". Lines per second are capped like the flows' are.
 type connEvent struct {
-	Event     string  `json:"event"` // open, close, failed, path, progress
+	Event     string  `json:"event"` // open, close, failed, path, stalled, progress
 	Conn      string  `json:"conn"`
 	Time      int64   `json:"ts"`
 	Transport string  `json:"transport"`
@@ -61,6 +61,10 @@ type connEvent struct {
 	MSS        uint32  `json:"mss,omitempty"`
 	Congestion int64   `json:"congestion,omitempty"` // QUIC: times the sender entered loss recovery
 	PTO        int64   `json:"pto,omitempty"`        // QUIC: probe timeouts (nothing acknowledged in time)
+	SentLarge  int64   `json:"sent_large,omitempty"` // QUIC: of sent, packets above 1252 bytes
+	LostLarge  int64   `json:"lost_large,omitempty"` // QUIC: of lost; all of the large ones and none of the rest: the path drops by size
+	Stalled    bool    `json:"stalled,omitempty"`    // QUIC: sent data has gone unacknowledged for over 3 s, now
+	Stall      int64   `json:"stall_ms,omitempty"`   // QUIC: the longest run of probe timeouts without an acknowledgement
 	Dropped    int64   `json:"dropped,omitempty"`    // QUIC: packets received and not processed
 }
 
@@ -86,6 +90,21 @@ type connLog struct {
 	quic      atomic.Pointer[quic.Conn]
 	// From quic-go's event trace (quicTrace).
 	mtu, mtuChanges, congestion, pto, dropped atomic.Int64
+	sentLarge, lostLarge                      atomic.Int64
+	sizes                                     *[4096]atomic.Uint32 // of the last packets sent: packet number's high bits, size
+	stallStart, stallLongest                  atomic.Int64         // ns from the start; a run of probe timeouts
+	stallLogged                               atomic.Bool
+}
+
+const largePacket = 1252 // above it a packet needs a path of more than 1280 bytes (IPv4)
+
+// stall: how long sent data has gone without an acknowledgement, now and at most.
+func (c *connLog) stall() (now, longest time.Duration) {
+	longest = time.Duration(c.stallLongest.Load())
+	if began := c.stallStart.Load(); began != 0 {
+		now = time.Since(c.start) - time.Duration(began)
+	}
+	return now, max(now, longest)
 }
 
 type connKey struct{}
@@ -190,6 +209,9 @@ func (c *connLog) totals(e *connEvent) {
 		e.LostPct = percent(e.Lost, e.Sent)
 		e.MTU, e.MTUChanges = c.mtu.Load(), c.mtuChanges.Load()
 		e.Congestion, e.PTO, e.Dropped = c.congestion.Load(), c.pto.Load(), c.dropped.Load()
+		e.SentLarge, e.LostLarge = c.sentLarge.Load(), c.lostLarge.Load()
+		now, longest := c.stall()
+		e.Stalled, e.Stall = now > c.log.stalledAfter && e.Event != "close", longest.Milliseconds()
 	}
 }
 
@@ -230,29 +252,35 @@ func (c *connLog) accepted(qc *quic.Conn) {
 		}
 		state := qc.ConnectionState()
 		c.opening(&state.TLS, state.Used0RTT)
-		if !c.log.debug {
-			return
-		}
-		ticker := time.NewTicker(progressEvery)
+		// Once a second: a line when the connection has stalled, and with
+		// RELAY_DEBUG a progress line every progressEvery.
+		ticker := time.NewTicker(c.log.stallCheck)
 		defer ticker.Stop()
-		for {
+		for last := time.Now(); ; {
 			select {
 			case <-qc.Context().Done():
 				return
 			case <-ticker.C:
-				c.mu.Lock()
-				if !c.closed {
-					e := connEvent{Event: "progress"}
-					c.totals(&e)
-					c.write(e)
-				}
-				c.mu.Unlock()
 			}
+			event := ""
+			if now, _ := c.stall(); now > c.log.stalledAfter && c.stallLogged.CompareAndSwap(false, true) {
+				event = "stalled"
+			} else if c.log.debug && time.Since(last) >= c.log.progressEvery {
+				event, last = "progress", time.Now()
+			}
+			if event == "" {
+				continue
+			}
+			c.mu.Lock()
+			if !c.closed {
+				e := connEvent{Event: event}
+				c.totals(&e)
+				c.write(e)
+			}
+			c.mu.Unlock()
 		}
 	}()
 }
-
-var progressEvery = 10 * time.Second // RELAY_DEBUG: a line per open QUIC connection
 
 func (c *connLog) opening(state *tls.ConnectionState, zeroRTT bool) {
 	if c == nil {
@@ -330,6 +358,7 @@ type quicTrace struct{ c *connLog }
 
 func quicTracer(ctx context.Context, _ bool, _ quic.ConnectionID) qlogwriter.Trace {
 	if c := connFrom(ctx); c != nil {
+		c.sizes = new([4096]atomic.Uint32)
 		return quicTrace{c}
 	}
 	return nil
@@ -348,9 +377,31 @@ func (t quicTrace) RecordEvent(event qlogwriter.Event) {
 		if e.State == qlog.CongestionStateRecovery {
 			t.c.congestion.Add(1)
 		}
+	case qlog.PacketSent:
+		if e.Header.PacketType == qlog.PacketType1RTT {
+			pn := uint64(e.Header.PacketNumber)
+			t.c.sizes[pn&4095].Store(uint32(pn>>12)<<16 | uint32(e.Raw.Length)&0xffff)
+			if e.Raw.Length > largePacket {
+				t.c.sentLarge.Add(1)
+			}
+		}
+	case qlog.PacketLost:
+		if e.Header.PacketType == qlog.PacketType1RTT {
+			pn := uint64(e.Header.PacketNumber)
+			if v := t.c.sizes[pn&4095].Load(); v>>16 == uint32(pn>>12)&0xffff && v&0xffff > largePacket {
+				t.c.lostLarge.Add(1)
+			}
+		}
 	case qlog.PTOCountUpdated:
+		now := int64(time.Since(t.c.start))
 		if e.PTOCount > 0 {
 			t.c.pto.Add(1)
+			t.c.stallStart.CompareAndSwap(0, now)
+		} else if began := t.c.stallStart.Swap(0); began != 0 {
+			if now-began > t.c.stallLongest.Load() {
+				t.c.stallLongest.Store(now - began)
+			}
+			t.c.stallLogged.Store(false)
 		}
 	case qlog.PacketDropped:
 		t.c.dropped.Add(1)
