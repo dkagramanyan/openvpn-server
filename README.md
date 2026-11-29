@@ -233,6 +233,20 @@ How it behaves:
   hello instead, by the rules of a connection to that name; the Relay page shows
   it with `sni=<name>`. Without such a name it is closed. UDP to such an address
   is refused at once ("no route").
+* **DNS** to port 53 at any address (8.8.8.8, an IPv6 server, a name), UDP or
+  TCP, is answered by this server's resolver (the first `nameserver` in
+  `/etc/resolv.conf`), for guests too: an app that asks a public DNS server
+  gets the LAN router's answers, as on the VPN. Shown as `dns=local`.
+* **IPv4 addresses on 443**: apps that resolve names themselves (on a relay
+  phone, with the carrier's DNS) connect to a server's real address, where a
+  VPN phone gets the router's FakeIP and the router's route for the name. A TCP
+  connection to such an address is answered at once; when its TLS server name
+  resolves here into the router's range (`APPLE_RELAY_UDP_REFUSED`), it goes by
+  that name (`sni=<name>`), otherwise to the address as asked (a server that
+  speaks first waits 300 ms). QUIC to such an address is held until the server
+  name in its first packets is read; a name in the router's range is refused as
+  UDP to that range is (`udp_unavailable`, `sni=<name>`), and the app goes to
+  TCP. With `APPLE_RELAY_UDP_REFUSED=off` none of this applies.
 * **The relay is a proxy, not an IP VPN**: TCP and UDP to named destinations,
   no ping, no Bonjour, no VPN address.
 
