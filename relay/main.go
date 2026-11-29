@@ -81,7 +81,7 @@ func (s *relayServer) watch(ctx context.Context, token string, addr netip.Addr, 
 				return
 			}
 			unavailableSince = time.Time{}
-			if err != nil || p.URL != origin || !(p.allows(addr) || s.portalFlow(ctx, addr, p)) {
+			if err != nil || p.URL != origin || !(p.allows(addr) || s.portalFlow(ctx, addr, p) || dnsFlow(ctx)) {
 				flowFrom(ctx).reason("access_revoked")
 				closeFlow()
 				return
@@ -181,10 +181,19 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		flow.event.Counted = true
 	}
-	resolved := time.Now()
-	ctx, addresses, err := s.resolveDestination(ctx, target, p, udpReq == nil)
+	var addresses []netip.AddrPort
+	dns := dnsTarget(target)
+	if dns {
+		// Port 53 at any address: this host's resolver answers (dns.go).
+		ctx = context.WithValue(ctx, dnsFlowKey{}, true)
+		addresses = []netip.AddrPort{dnsServer()}
+		s.metrics.observe("dns_local", time.Time{})
+	} else {
+		resolved := time.Now()
+		ctx, addresses, err = s.resolveDestination(ctx, target, p, udpReq == nil)
+		s.metrics.observe("dns_lookups", resolved)
+	}
 	r = r.WithContext(ctx)
-	s.metrics.observe("dns_lookups", resolved)
 	// TCP to an IPv6 literal that cannot be used goes by its TLS server name (sni.go);
 	// unusable is the refusal that is logged when there is no such name.
 	byName, unusable := false, "ipv6_unavailable"
@@ -230,6 +239,9 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer conn.Close()
 		flow.dialled(addr)
 		flow.connected()
+		if dns && flow != nil {
+			flow.event.UpstreamError = "dns=local" // shown and saved with the flow
+		}
 		if r.ProtoMajor == 2 {
 			s.proxyHTTP2UDP(w, r, conn, token, addr.Addr(), p.URL)
 			return
@@ -292,6 +304,8 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	flow.connected()
 	if byName && flow != nil {
 		flow.event.UpstreamError = "sni=" + name // shown and saved with the flow
+	} else if dns && flow != nil {
+		flow.event.UpstreamError = "dns=local"
 	}
 	if r.ProtoMajor == 2 {
 		s.proxyHTTP2TCP(w, r, conn.(*net.TCPConn), token, addr.Addr(), p.URL, hello, byName)

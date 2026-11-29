@@ -215,7 +215,7 @@ func TestRelayTCPUDPAndRevocation(t *testing.T) {
 		}()
 	}
 	transfers.Wait()
-	for _, target := range []string{"127.0.0.1:53", "8.8.8.8:53"} {
+	for _, target := range []string{"127.0.0.1:853", "8.8.8.8:853"} {
 		r, _ := masque.NewRequest(ctx, template, target)
 		r.Header().Set("Authorization", "Bearer alice:secret")
 		_, resp, err := tr.Dial(r)

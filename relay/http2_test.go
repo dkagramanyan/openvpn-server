@@ -276,7 +276,7 @@ func TestHTTP2TCPUDPAndRevocation(t *testing.T) {
 				t.Fatal("live HTTP/2 UDP payload counts did not match echoed datagrams")
 			}
 			for _, udp := range []bool{false, true} {
-				for _, test := range []struct{ target, token string }{{"127.0.0.1:80", "Bearer alice:secret"}, {"8.8.8.8:53", "Bearer alice:secret"}, {tcp.Addr().String(), ""}} {
+				for _, test := range []struct{ target, token string }{{"127.0.0.1:80", "Bearer alice:secret"}, {"8.8.8.8:853", "Bearer alice:secret"}, {tcp.Addr().String(), ""}} {
 					r, output, err := connect(test.target, udp, test.token)
 					output.Close()
 					if err != nil || r.StatusCode != 403 {

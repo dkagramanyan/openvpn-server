@@ -1,0 +1,198 @@
+package main
+
+import (
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
+)
+
+// stubResolver answers every A query with 198.18.0.9 (a FakeIP, as the LAN
+// router does), over UDP and TCP on one loopback port.
+func stubResolver(t *testing.T) netip.AddrPort {
+	t.Helper()
+	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { udp.Close() })
+	address := netip.MustParseAddrPort(udp.LocalAddr().String())
+	tcp, err := net.Listen("tcp", address.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tcp.Close() })
+	go func() {
+		b := make([]byte, 65536)
+		for {
+			n, peer, err := udp.ReadFrom(b)
+			if err != nil {
+				return
+			}
+			udp.WriteTo(fakeAnswer(b[:n]), peer)
+		}
+	}()
+	go func() {
+		for {
+			c, err := tcp.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				for {
+					var size [2]byte
+					if _, err := io.ReadFull(c, size[:]); err != nil {
+						return
+					}
+					query := make([]byte, binary.BigEndian.Uint16(size[:]))
+					if _, err := io.ReadFull(c, query); err != nil {
+						return
+					}
+					answer := fakeAnswer(query)
+					c.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(answer))), answer...))
+				}
+			}()
+		}
+	}()
+	return address
+}
+
+func fakeAnswer(query []byte) []byte {
+	var parser dnsmessage.Parser
+	header, err := parser.Start(query)
+	if err != nil {
+		return nil
+	}
+	question, err := parser.Question()
+	if err != nil {
+		return nil
+	}
+	header.Response = true
+	builder := dnsmessage.NewBuilder(nil, header)
+	builder.StartQuestions()
+	builder.Question(question)
+	builder.StartAnswers()
+	builder.AResource(dnsmessage.ResourceHeader{Name: question.Name, Class: dnsmessage.ClassINET, TTL: 5}, dnsmessage.AResource{A: [4]byte{198, 18, 0, 9}})
+	answer, _ := builder.Finish()
+	return answer
+}
+
+func dnsQuery(t *testing.T, id uint16, name string) []byte {
+	t.Helper()
+	builder := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: id, RecursionDesired: true})
+	builder.StartQuestions()
+	builder.Question(dnsmessage.Question{Name: dnsmessage.MustNewName(name), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET})
+	query, err := builder.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return query
+}
+
+// fakeAddress is the A record of an answer to the query with this ID.
+func fakeAddress(answer []byte, id uint16) string {
+	var parser dnsmessage.Parser
+	header, err := parser.Start(answer)
+	if err != nil || header.ID != id || !header.Response {
+		return ""
+	}
+	parser.SkipAllQuestions()
+	resource, err := parser.Answer()
+	if err != nil {
+		return ""
+	}
+	if a, ok := resource.Body.(*dnsmessage.AResource); ok {
+		return netip.AddrFrom4(a.A).String()
+	}
+	return ""
+}
+
+// DNS on port 53, at any address, by any role and over every transport, is
+// answered by this host's resolver; the flow outlives policy rechecks.
+func TestDNSGoesToHostResolver(t *testing.T) {
+	defer func(f func() netip.AddrPort) { dnsServer = f }(dnsServer)
+	resolver := stubResolver(t)
+	dnsServer = func() netip.AddrPort { return resolver }
+	fx := newRelayFixture(t, nil)
+	fx.allow(false, "full")
+	fullPolicy := *fx.policy.Load()
+	fx.allow(true, "guest")
+	guestPolicy := *fx.policy.Load()
+	fx.setPolicy(func(r *http.Request) (int, policy) {
+		if status, p := fullPolicy(r); status == 200 {
+			return status, p
+		}
+		return guestPolicy(r)
+	})
+	id, last := uint16(0), uint64(0)
+	for _, path := range []string{"gateway", "h2", "h3"} {
+		for _, role := range []string{"full", "guest"} {
+			for _, target := range []string{"8.8.8.8:53", "[2001:4860:4860::8888]:53", "dns.google:53"} {
+				for _, udp := range []bool{true, false} {
+					t.Run(fmt.Sprintf("%s/%s/%s/udp=%v", path, role, target, udp), func(t *testing.T) {
+						started := time.Now()
+						flow := fx.connect(path, target, udp, "Bearer "+role+":secret", nil)
+						defer flow.close()
+						if flow.status != 200 {
+							t.Fatalf("status %d", flow.status)
+						}
+						// Twice, the second time after several policy rechecks.
+						for range 2 {
+							id++
+							query := dnsQuery(t, id, "i.instagram.com.")
+							if !udp {
+								query = append(binary.BigEndian.AppendUint16(nil, uint16(len(query))), query...)
+							}
+							if err := flow.send(query); err != nil {
+								t.Fatal(err)
+							}
+							b := make([]byte, 4096)
+							n, err := flow.readWithin(b, 2*time.Second)
+							if err != nil {
+								t.Fatal(err)
+							}
+							answer := b[:n]
+							if !udp {
+								answer = answer[2:]
+							}
+							if got := fakeAddress(answer, id); got != "198.18.0.9" {
+								t.Fatalf("answer %q", got)
+							}
+							time.Sleep(150 * time.Millisecond)
+						}
+						flow.close()
+						e := fx.finished(func(e flowEvent) bool { return e.Kind == "closed" && e.ID > last && e.Time >= started.Unix() && e.Target == target })
+						last = e.ID
+						if e.UpstreamError != "dns=local" || e.Address != resolver.String() || e.Reason != "connection_closed" {
+							t.Fatalf("event %+v", e)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+func TestHostResolverFromResolvConf(t *testing.T) {
+	defer func(path string) { resolvConf = path }(resolvConf)
+	resolvConf = filepath.Join(t.TempDir(), "resolv.conf")
+	for content, want := range map[string]string{
+		"# systemd-resolved\nnameserver 127.0.0.53\noptions edns0 trust-ad\nsearch .\n": "127.0.0.53:53",
+		"nameserver bad\nnameserver fd00::53\nnameserver 192.168.1.1\n":                "[fd00::53]:53",
+		"search home\n": "127.0.0.1:53",
+	} {
+		os.WriteFile(resolvConf, []byte(content), 0o644)
+		if got := dnsServer().String(); got != want {
+			t.Errorf("%q: %s, want %s", content, got, want)
+		}
+	}
+}
