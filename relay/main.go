@@ -116,6 +116,10 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	connFrom(r.Context()).flow(flow, r.RemoteAddr)
 	if r.Method != http.MethodConnect {
+		if s.activity != nil && s.activity.debug {
+			// What a device asks besides CONNECT; the start of the path only (a path may carry a credential).
+			log.Printf("relay request method=%s host=%s path=%.16q query=%t", r.Method, r.Host, r.URL.Path, r.URL.RawQuery != "")
+		}
 		w.Header().Set("Allow", "CONNECT")
 		reject(w, r, 405, "unsupported_method", "CONNECT required", "http_request_error")
 		return
