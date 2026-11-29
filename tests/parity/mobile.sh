@@ -99,17 +99,19 @@ one() {
     fi
 }
 # visits PROFILE SITE [FLAGS...]: the two roles side by side, each role's three
-# paths one after another (their times compare). MID=seconds: the carrier rebinds
-# that long into every path's first visit. TOGETHER=1: the paths side by side.
+# paths one after another (their times compare). MID=seconds with THEN=command:
+# the command runs that long into every path's visits (the full-access client only). TOGETHER=1: the paths side by side.
 visits() {
     profile=$1 site=$2; shift 2
     wanted "$profile" || return 0
     printf '   %s %s\n' "$profile" "$site"
     for role in full:fiona guest:gina; do
+        [ -z "${MID:-}" ] || [ $role = full:fiona ] || continue   # one clock for the path's change
         (
             name=${role#*:} role=${role%%:*}
             for via in vpn h2 h3; do
-                [ -z "${MID:-}" ] || { sleep "$MID"; rebind; } &
+                [ -z "${MID:-}" ] || { ${BEFORE:-true}; sleep "$MID"; $THEN; } &
+                [ -z "${BEFORE:-}" ] || sleep 0.5
                 if [ -n "${TOGETHER:-}" ]; then
                     one "$profile" "$site" "$name" "$role" $via "$@" &
                 else
@@ -147,12 +149,26 @@ for mtu in 1400 1300 1272; do
 done
 # The path gets smaller while the connection is in use (the phone's address stays):
 # the first visit at 1500, then 1400 before the second.
-if wanted shrink1400; then
-    ( sleep 6; mid_mtu 1400 ) &
-    visits shrink1400 $SITE -idle 10 -limit 20
-    wait
-    clean_path
+MID=4 BEFORE=clean_path THEN="mid_mtu 1400"
+visits shrink1400 $SITE -idle 8 -limit 20
+MID= BEFORE= THEN=
+clean_path
+
+# An operator that polices the relay's UDP (OpenVPN's passes): every packet after
+# the first 30 of a connection is dropped; and 40 packets a second, the rest dropped.
+if car iptables -A FORWARD -p udp --dport 8443 -m connbytes --connbytes 30: --connbytes-dir both --connbytes-mode packets -j DROP 2>/dev/null; then
+    car iptables -A FORWARD -p udp --sport 8443 -m connbytes --connbytes 30: --connbytes-dir both --connbytes-mode packets -j DROP
+    visits udp-after30 $SITE -limit 12
+else
+    echo "   udp-after30: skipped, this kernel has no connbytes match"
 fi
+clean_path
+for port in "--dport 8443" "--sport 8443"; do
+    car iptables -A FORWARD -p udp $port -m limit --limit 40/second --limit-burst 40 -j ACCEPT
+    car iptables -A FORWARD -p udp $port -j DROP
+done
+visits udp-police $SITE -page 300000 -limit 40
+clean_path
 
 visits clean $SITE
 visits clean $SITE_DIRECT
@@ -164,9 +180,9 @@ clean_path
 
 # NAT rebinding in the middle of a load: 4 Mbit/s, so the page takes seconds.
 netem rate 4mbit
-MID=3
+MID=3 THEN=rebind
 visits rebind-load $SITE
-MID=
+MID= THEN=
 clean_path
 
 # NAT rebinding while nothing is sent: 40 s between the two visits, the rebinding

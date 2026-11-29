@@ -296,15 +296,23 @@ on lines per second, and a progress line for every open HTTP/3 connection every
   `ping_timeout`, `handshake_timeout`, `stateless_reset`, `shutdown`, ..., with
   QUIC's error code; flows and bytes carried; and the path to the client:
   `rtt_ms`, `min_rtt_ms`, packets `sent` / `lost` / `lost_pct`, `mtu`, `cwnd`,
-  for QUIC also `mtu_changes`, `congestion`, `pto`, `paths`), `failed` (a
-  handshake that did not complete), `path` (the client's address changed) and,
-  with `APPLE_RELAY_DEBUG`, `progress`.
+  for QUIC also `mtu_changes`, `congestion`, `pto`, `paths`, and `sent_large` /
+  `lost_large`: the packets above 1252 bytes among those sent and lost),
+  `failed` (a handshake that did not complete), `path` (the client's address
+  changed), `stalled` (QUIC: what was sent has gone unacknowledged for over
+  3 s; `stall_ms` on later lines is the longest such time) and, with
+  `APPLE_RELAY_DEBUG`, `progress`.
 
 Reading it: the phone did not get the bytes when `down_sent` is below
 `bytes_down` or `down_wait_ms` is large (its stream stopped taking data), or,
 with both equal, when the connection's line shows loss, `pto` or a `close` of
 `idle_timeout` / `ping_timeout` (sent, never acknowledged); a destination that
-never answered has no `first_byte_ms`; `closed_by` names who gave up.
+never answered has no `first_byte_ms`; `closed_by` names who gave up. On
+HTTP/3, a path that drops packets by size shows `lost_large` close to `lost`
+(the small packets arrive) with an `mtu` above what the path takes, and a
+`stalled` line; an operator that limits or drops the relay's UDP loses small
+and large packets alike; `failed` lines with `handshake_timeout` and no `open`
+mean the first full-size packets never arrived.
 
 ### HTTP/3 and HTTP/2 straight to this server
 

@@ -18,6 +18,8 @@ SLOWER, FLOOR_MS = 5, 3000  # the relay may take five times OpenVPN's time; belo
 # (profile, path) -> why a failure there is not the relay's.
 INTENDED = {
     ("udp-blocked", "h3"): "UDP to the relay does not pass: a phone uses HTTP/2 there",
+    ("udp-after30", "h3"): "the operator drops the relay's UDP after 30 packets: only HTTP/2 passes",
+    ("udp-police", "h3"): "the operator lets 40 UDP packets a second through to the relay: HTTP/3 is that slow",
 }
 
 
@@ -39,11 +41,15 @@ def relay_log(folder):
     return flows, conns
 
 
+def began(flow, visit):
+    """The flow started during the visit (a line's ts is the flow's end)."""
+    return visit["start"] - 1 <= flow["ts"] - flow.get("duration_ms", 0) / 1000 <= visit["end"] + 1
+
+
 def diagnose(flows, conns, client, transport, host, visit):
     """What the relay logged for one visit: its flows to the site and their connections."""
     mine = [f for f in flows if f.get("client") == client and f.get("transport") == transport
-            and f.get("target", "").startswith(host + ".") and f["ts"] >= visit["start"] - 1
-            and f["ts"] - f.get("duration_ms", 0) / 1000 <= visit["end"] + 1]
+            and f.get("target", "").startswith(host + ".") and began(f, visit)]
     if not mine:
         failed = [rows[-1] for rows in conns.values() if rows[-1]["event"] == "failed" and rows[-1]["transport"] == transport
                   and visit["start"] - 1 <= rows[-1]["ts"] <= visit["end"] + 12]
@@ -68,9 +74,10 @@ def diagnose(flows, conns, client, transport, host, visit):
                      f"closed_by {f.get('closed_by')}/{f.get('close')}")
     for conn in sorted({f.get("conn") for f in mine if f.get("conn")}):
         for row in conns.get(conn, []):
-            if row["event"] in ("close", "failed", "path") or (row["event"] == "progress" and row is conns[conn][-1]):
+            if row["event"] in ("close", "failed", "path", "stalled") or (row["event"] == "progress" and row is conns[conn][-1]):
                 keys = ("close", "code", "was", "remote", "duration_ms", "flows", "open", "rtt_ms", "min_rtt_ms", "sent", "lost",
-                        "lost_pct", "mtu", "mtu_changes", "mss", "congestion", "pto", "paths")
+                        "lost_pct", "sent_large", "lost_large", "mtu", "mtu_changes", "mss", "congestion", "pto", "stall_ms",
+                        "stalled", "paths")
                 lines.append(f"        conn {conn} {row['event']}: " + " ".join(f"{k}={row[k]}" for k in keys if k in row))
     return lines
 
@@ -78,9 +85,10 @@ def diagnose(flows, conns, client, transport, host, visit):
 def path_numbers(flows, conns, client, host, visit):
     """The last line of the QUIC connection that carried a visit."""
     ids = {f.get("conn") for f in flows if f.get("client") == client and f.get("transport") == "http3"
-           and f.get("target", "").startswith(host + ".") and visit["start"] - 1 <= f["ts"] <= visit["end"] + 1}
+           and f.get("target", "").startswith(host + ".") and began(f, visit)}
     rows = [conns[i][-1] for i in sorted(ids, key=str) if i in conns]
-    return "; ".join(" ".join(f"{k}={row[k]}" for k in ("mtu", "mtu_changes", "sent", "lost", "lost_pct", "pto", "rtt_ms") if k in row)
+    return "; ".join(" ".join(f"{k}={row[k]}" for k in ("mtu", "mtu_changes", "sent", "lost", "lost_pct", "sent_large", "lost_large", "pto", "stall_ms", "rtt_ms")
+                               if k in row)
                      for row in rows) or "no line"
 
 
@@ -98,6 +106,8 @@ def main(folder):
     for profile, site in order:
         for role in ROLES:
             visits = {path: results.get((profile, site, role, path), []) for path in PATHS}
+            if not any(visits.values()):
+                continue  # a profile run for one role
             for number in (1, 2):
                 cells = []
                 vpn = next((v for v in visits["vpn"] if v["visit"] == number), None)
@@ -126,7 +136,7 @@ def main(folder):
                             mark = "!"
                             what = "does not complete" if broken else f"takes {v['total_ms']} ms, OpenVPN {vpn['total_ms']} ms"
                             failures.append(f"{profile} / {site} / {role} / {path} visit {number}: {what}: {v.get('error', '')}")
-                    if path == "h3" and v["ok"] and profile.startswith(("mtu", "mid", "shrink")):
+                    if path == "h3" and v["ok"] and profile.startswith(("mtu", "mid", "shrink", "udp-")):
                         sizes.append(f"  {profile} / {role} / h3 visit {number}: "
                                      + path_numbers(flows, conns, {"full": "fiona", "guest": "gina"}[role], site, v))
                     if path != "vpn" and (mark == "!" or not v["ok"] or v["retries"]):
