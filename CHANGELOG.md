@@ -1,6 +1,35 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 2.13.6 - 2026-11-29
+
+On mobile data a relay phone resolves names with the carrier's DNS before it
+relays a connection; a carrier that refuses a name (Instagram) stops that
+connection before the relay sees it. On home Wi-Fi and over OpenVPN the phone
+asks the home router and everything works.
+
+* **DNS over HTTPS at the relay** (RFC 8484): `GET` and `POST`
+  `/dns-query/<credential>` on the relay's own listeners (HTTP/2, HTTP/3,
+  through the gateway). The credential is what a profile sends after `Bearer `
+  and is checked the same way, the device's certificate included (403 when
+  denied). The message goes unchanged to this server's resolver (the first
+  `nameserver` in `/etc/resolv.conf`) over UDP, again over TCP when the answer
+  is truncated; no answer within 3 s is a 502. The queries are not flows: they
+  are not in the Relay page's list or the flow log; `/metrics` counts them
+  (`relay_doh_queries_total` with `_seconds_total`, `relay_doh_failures_total`,
+  `relay_doh_denied_total`), and with `APPLE_RELAY_DEBUG=1` each one is a
+  `relay doh` log line (client, name, type, rcode, ms). The path with the
+  credential is never logged by the relay.
+* **`APPLE_RELAY_DNS=1`** (off by default): new relay profiles, device-bound
+  ones too, carry a DNS settings payload (`com.apple.dnsSettings.managed`)
+  that points at that address, with `AllowFailover` so that the phone keeps
+  the network's DNS when the relay does not answer. Installed profiles are
+  unchanged.
+* **Profile signer**: accepts that payload as the last one, for the relay's own
+  URL with the profile's own credential (and identity) only. Update the signer
+  on the gateway before `APPLE_RELAY_DNS=1`; an older signer refuses the
+  profiles and downloads fail.
+
 ## 2.13.5 - 2026-11-29
 
 On one phone's mobile data the relay over HTTP/3 left pages empty while HTTP/2

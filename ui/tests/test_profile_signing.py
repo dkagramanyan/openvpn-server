@@ -180,3 +180,32 @@ def test_signer_signs_device_bound_profiles_for_its_acme_directory_only(signing)
     document["PayloadContent"][0]["Relays"][0]["PayloadCertificateUUID"] = "A1B2"
     with pytest.raises(ValueError):
         signer.sign(plistlib.dumps(document))
+
+
+def test_signer_signs_dns_settings_for_the_relay_and_its_credential_only(signing):
+    signer, _, _ = signing
+    signer.acme_directory = "https://vpn.example.com/acme/directory"
+
+    def with_dns(content, **settings):
+        document = plistlib.loads(content)
+        entry = document["PayloadContent"][-1]["Relays"][0]
+        credential = entry["AdditionalHTTPHeaderFields"]["Authorization"].removeprefix("Bearer ").replace(":", "%3A")
+        dns = {"DNSProtocol": "HTTPS", "AllowFailover": True, "ServerURL": "https://relay.example.com:8443/dns-query/" + credential}
+        if "PayloadCertificateUUID" in entry:
+            dns["PayloadCertificateUUID"] = entry["PayloadCertificateUUID"]
+        dns.update(settings)
+        document["PayloadContent"].append({"PayloadType": "com.apple.dnsSettings.managed", "DNSSettings": dns})
+        return plistlib.dumps(document, sort_keys=False)
+
+    for content in (profile(), bound_profile()):
+        assert signer.sign(with_dns(content))
+        for changes in [{"ServerURL": "https://attacker.example/dns-query/alice%3Apersonal-test-credential"},
+                        {"ServerURL": "https://relay.example.com:8443/dns-query/someone%3Aelse"},
+                        {"DNSProtocol": "TLS"}, {"PayloadCertificateUUID": "OTHER"}]:
+            with pytest.raises(ValueError):
+                signer.sign(with_dns(content, **changes))
+    # DNS settings alone, or before the relay payload, are not a relay profile.
+    document = plistlib.loads(with_dns(profile()))
+    for payloads in (document["PayloadContent"][1:], document["PayloadContent"][::-1], document["PayloadContent"] + document["PayloadContent"][1:]):
+        with pytest.raises(ValueError):
+            signer.sign(plistlib.dumps({**document, "PayloadContent": payloads}, sort_keys=False))

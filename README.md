@@ -237,6 +237,21 @@ How it behaves:
   TCP, is answered by this server's resolver (the first `nameserver` in
   `/etc/resolv.conf`), for guests too: an app that asks a public DNS server
   gets the LAN router's answers, as on the VPN. Shown as `dns=local`.
+* **The phone's own DNS** (`APPLE_RELAY_DNS=1` in `.env`, off by default): iOS
+  resolves a name with the network's DNS before it relays the connection, so on
+  mobile data a carrier that refuses a name stops the connection before the
+  relay sees it. With this setting every new relay profile also carries DNS
+  settings (`com.apple.dnsSettings.managed`): the phone asks the relay over
+  HTTPS (`<relay URL>/dns-query/<credential>`, RFC 8484) and gets this server's
+  resolver's answers, as over OpenVPN; no public DNS server is involved. The
+  credential is the profile's own and is checked as for a connection (a
+  device-bound profile needs its certificate, so not through the gateway's
+  port 8444); the queries are not in the Relay page's list, `/metrics` counts
+  them (`relay_doh_queries_total`, `..._failures_total`, `..._denied_total`).
+  When the relay does not answer, iOS falls back to the network's DNS
+  (`AllowFailover`). Profiles installed before keep working unchanged; download
+  a new one to get the DNS settings. The gateway's profile signer must be the
+  one from 2.13.6 or later: an older one refuses these profiles.
 * **IPv4 addresses on 443**: apps that resolve names themselves (on a relay
   phone, with the carrier's DNS) connect to a server's real address, where a
   VPN phone gets the router's FakeIP and the router's route for the name. A TCP
@@ -379,6 +394,8 @@ gateway), the certificate's names and days left, and every relay session shows
 `h3` or `h2`. `APPLE_RELAY_HTTP2_TLS_BIND=off` sends HTTP/2 through the gateway
 again (TCP 8443 forwarded to the gateway, as before 2.5);
 `APPLE_RELAY_TRANSPORT=http2` or `http3` alone still work as before.
+`APPLE_RELAY_DNS=1` adds DNS settings to new profiles (see "The phone's own
+DNS" above).
 
 ### One device per profile
 

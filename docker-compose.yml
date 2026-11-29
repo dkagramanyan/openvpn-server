@@ -161,6 +161,7 @@ services:
       XUI_PORT: ${XUI_PORT:-2053}                           # the 3x-ui panel, reached at 127.0.0.1
       OVPN_BACKUP_RECIPIENT: ${OVPN_BACKUP_RECIPIENT:-}     # age public key: backup archives are encrypted to it
       OVPN_RELAY_TRANSPORT: ${APPLE_RELAY_TRANSPORT:-http2+http3}
+      OVPN_RELAY_DNS: ${APPLE_RELAY_DNS:-}                  # "1": new relay profiles carry DNS settings (DNS over HTTPS at the relay)
       OVPN_RELAY_REQUIRE_SIGNED: ${OVPN_RELAY_REQUIRE_SIGNED:-true}
       OVPN_RELAY_SIGNER_URL: ${OVPN_RELAY_SIGNER_URL:-}
       RELAY_PROFILE_SIGNING_TOKEN: ${RELAY_PROFILE_SIGNING_TOKEN:-}

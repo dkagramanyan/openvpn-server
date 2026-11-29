@@ -681,6 +681,21 @@ def test_profile_transport_follows_service_mode(client, configured, monkeypatch)
     assert "HTTP3RelayURL" in endpoint and "HTTP2RelayURL" not in endpoint
 
 
+def test_dns_settings_in_the_profile_only_when_switched_on(client, configured, monkeypatch):
+    from urllib.parse import quote
+    from app.settings import settings
+    profile, token = download(client)
+    assert len(profile["PayloadContent"]) == 1
+    monkeypatch.setattr(settings, "relay_dns", True)
+    profile, new_token = download(client)
+    relay_payload, dns = profile["PayloadContent"]
+    assert new_token == token and relay_payload["PayloadType"] == "com.apple.relay.managed"
+    assert dns["PayloadType"] == "com.apple.dnsSettings.managed" and dns["PayloadIdentifier"] == profile["PayloadIdentifier"] + ".dns"
+    assert dns["DNSSettings"] == {"DNSProtocol": "HTTPS", "AllowFailover": True, "ServerURL":
+                                  configured["url"] + "/dns-query/" + quote(token.removeprefix("Bearer "), safe="")}
+    assert ":" not in dns["DNSSettings"]["ServerURL"].rpartition("/")[2]
+
+
 def test_auth_and_csrf(client, configured):
     cookies = dict(client.cookies)
     client.cookies.clear()
@@ -1992,6 +2007,19 @@ def test_bound_profile_works_on_one_device_only(client, bound, tmp_path):
     assert client.delete(f"/api/clients/alice/relay-devices/{device}", headers=H).status_code == 200
     assert relay.authorize(db, token, device=fp) is None
     assert client.get("/api/clients/alice/relay-devices").json()["devices"][0]["state"] == "revoked"
+
+
+def test_bound_profile_dns_settings_use_the_device_identity(client, bound, monkeypatch):
+    from app.settings import settings
+    assert len(bound_download(client)[0]["PayloadContent"]) == 2
+    monkeypatch.setattr(settings, "relay_dns", True)
+    response = client.post("/api/clients/alice/relay.mobileconfig", headers=H)
+    assert response.status_code == 200, response.text
+    identity, relay_payload, dns = plistlib.loads(response.content)["PayloadContent"]
+    device = relay_payload["Relays"][0]["AdditionalHTTPHeaderFields"]["Authorization"].removeprefix("Bearer device:")
+    assert dns["PayloadType"] == "com.apple.dnsSettings.managed"
+    assert dns["DNSSettings"] == {"DNSProtocol": "HTTPS", "AllowFailover": True, "PayloadCertificateUUID": identity["PayloadUUID"],
+                                  "ServerURL": bound["url"] + "/dns-query/device%3A" + device}
 
 
 def test_bound_profiles_stop_at_the_device_limit(client, bound, tmp_path):

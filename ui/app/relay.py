@@ -13,7 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 import ssl
 from urllib.error import URLError
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from urllib.request import HTTPSHandler, ProxyHandler, build_opener
 
 from pydantic import BaseModel, Field
@@ -140,6 +140,13 @@ def acme_base(db) -> str:
     return "https://" + host if host else ""
 
 
+def dns_settings(config, credential: str) -> dict:
+    """The phone's own lookups go to the relay as DNS over HTTPS (APPLE_RELAY_DNS), with the
+    profile's credential in the path; the relay answers with this server's resolver."""
+    return {"DNSProtocol": "HTTPS", "AllowFailover": True,
+            "ServerURL": config["url"] + "/dns-query/" + quote(credential, safe="")}
+
+
 def profile(db, name: str) -> bytes:
     config = get_settings(db)
     cert = eligible(name)
@@ -193,8 +200,13 @@ def profile(db, name: str) -> bytes:
         urls = {"HTTP2RelayURL": template}
     relay.update({"Relays": [{**urls, "AdditionalHTTPHeaderFields": {"Authorization": "Bearer " + token}}],
                   "MatchDomains": []})   # everything goes through the relay
+    content = [relay]
+    if settings.relay_dns:
+        dns = payload("com.apple.dnsSettings.managed", ".dns", title)
+        dns["DNSSettings"] = dns_settings(config, token)
+        content.append(dns)
     result = payload("Configuration", "", title)
-    result.update({"PayloadContent": [relay], "PayloadDescription":
+    result.update({"PayloadContent": content, "PayloadDescription":
                    ("Internet access through your server, without your local network. " if guest
                     else "Internet and LAN access through your server. ")
                    + "This profile contains a personal access credential."})
@@ -270,8 +282,13 @@ def bound_profile(db, name: str, config: dict, *, device: str, code: str) -> byt
     relay.update({"Relays": [{**relay_urls(config), "PayloadCertificateUUID": acme["PayloadUUID"],
                               "AdditionalHTTPHeaderFields": {"Authorization": "Bearer device:" + device}}],
                   "MatchDomains": []})
+    content = [acme, relay]
+    if settings.relay_dns:
+        dns = payload("com.apple.dnsSettings.managed", ".dns", str(uuid.uuid5(uuid.NAMESPACE_URL, identifier + ".dns")).upper())
+        dns["DNSSettings"] = {**dns_settings(config, "device:" + device), "PayloadCertificateUUID": acme["PayloadUUID"]}
+        content.append(dns)
     result = payload("Configuration", "", str(uuid.uuid5(uuid.NAMESPACE_URL, identifier)).upper())
-    result.update({"PayloadContent": [acme, relay], "PayloadDescription":
+    result.update({"PayloadContent": content, "PayloadDescription":
                    ("Internet access through your server, without your local network. " if guest
                     else "Internet and LAN access through your server. ")
                    + "This profile works on one device only."})

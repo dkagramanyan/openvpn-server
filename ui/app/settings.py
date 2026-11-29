@@ -45,6 +45,8 @@ class Settings:
             self.relay_transport = "http2+http3"
         if self.relay_transport not in ("http2", "http3", "http2+http3"):
             raise ValueError("OVPN_RELAY_TRANSPORT must be http2, http3 or http2+http3")
+        # Relay profiles also carry DNS settings: the phone's own lookups go to the relay (DNS over HTTPS).
+        self.relay_dns = _env("OVPN_RELAY_DNS", "").strip().lower() in ("1", "true")
         self.relay_signer_url = _env("OVPN_RELAY_SIGNER_URL", "").strip()
         self.relay_signing_required = _env("OVPN_RELAY_REQUIRE_SIGNED", "true").lower() not in ("0", "false")
         self.relay_signer_token = _env("RELAY_PROFILE_SIGNING_TOKEN", "").strip()

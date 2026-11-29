@@ -15,6 +15,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import quote
 from xml.parsers.expat import ExpatError
 
 MAX_PROFILE = 128 * 1024
@@ -91,7 +92,9 @@ class Signer:
         # interpretation differences and untrusted binary-plist object counts.
         if plistlib.dumps(profile, sort_keys=False) != content:
             raise ValueError("Expected a canonical XML relay profile")
-        payloads = profile.get("PayloadContent", [])
+        payloads = list(profile.get("PayloadContent", []))
+        # An optional last payload: DNS over HTTPS at the relay itself (checked below).
+        dns = payloads.pop() if payloads and payloads[-1].get("PayloadType") == "com.apple.dnsSettings.managed" else None
         if profile.get("PayloadType") != "Configuration" or len(payloads) not in (1, 2):
             raise ValueError("Only OpenVPN relay profiles can be signed")
         payload = payloads[-1]
@@ -116,6 +119,14 @@ class Signer:
         urls = [v for k, v in relays[0].items() if k in ("HTTP2RelayURL", "HTTP3RelayURL")]
         if not urls or any(not isinstance(u, str) or u != self.relay_url + "/.well-known/masque/udp/{target_host}/{target_port}/" for u in urls):
             raise ValueError("Unexpected relay URL")
+        if dns is not None:
+            # The relay's own URL, credential and identity, nothing else.
+            server = dns.get("DNSSettings", {})
+            authorization = str(relays[0].get("AdditionalHTTPHeaderFields", {}).get("Authorization", ""))
+            if (server.get("DNSProtocol") != "HTTPS" or not authorization.startswith("Bearer ")
+                    or server.get("ServerURL") != self.relay_url + "/dns-query/" + quote(authorization[7:], safe="")
+                    or server.get("PayloadCertificateUUID") != relays[0].get("PayloadCertificateUUID")):
+                raise ValueError("Unexpected DNS settings")
         certs, key, _ = self.identity()
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
