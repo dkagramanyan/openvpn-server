@@ -395,6 +395,7 @@ type udpForward struct {
 	out   atomic.Pointer[net.UDPConn]
 	peer  atomic.Pointer[net.UDPAddr]
 	cut   atomic.Bool
+	limit atomic.Int64 // towards the client: larger datagrams vanish (a PMTU black hole); 0: none
 }
 
 func newUDPForward(t *testing.T, relay string) *udpForward {
@@ -439,6 +440,9 @@ func (f *udpForward) rebind(t *testing.T) {
 			n, err := out.Read(b)
 			if err != nil {
 				return
+			}
+			if limit := f.limit.Load(); limit > 0 && int64(n) > limit {
+				continue
 			}
 			if peer := f.peer.Load(); peer != nil && !f.cut.Load() {
 				f.front.WriteToUDP(b[:n], peer)
@@ -730,4 +734,108 @@ func TestQUICPacketSizeSettings(t *testing.T) {
 	if e := closing(func(s *relayServer) { s.quicPacket = 1200 }); e.MTU <= 1280 || e.MTUChanges == 0 {
 		t.Errorf("from 1200: mtu %d after %d changes", e.MTU, e.MTUChanges)
 	}
+}
+
+// A path to the client that drops large packets without a word. A connection
+// that starts above the path's size never completes its handshake; one that
+// starts below it finds the size by itself; and when the path gets smaller
+// under a connection that has grown, quic-go keeps sending the large size (it
+// has no black-hole detection): the flow stalls, and the log shows it - probe
+// timeouts and losses on the connection, bytes the client's stream has taken
+// but nothing moving. RELAY_QUIC_MAX_PACKET keeps the packets at a size that
+// such a path still carries.
+func TestQUICPathThatDropsLargePackets(t *testing.T) {
+	var logs syncBuffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+	defer func(every time.Duration) { progressEvery = every }(progressEvery)
+	progressEvery = 200 * time.Millisecond
+	const megabyte = 1 << 20
+	open := func(configure func(*relayServer), limit int64) (*relayFixture, *udpForward, *phone, error) {
+		fx := newRelayFixture(t, func(s *relayServer) {
+			s.activity.debug = true
+			if configure != nil {
+				configure(s)
+			}
+		})
+		fx.allow(false, "full")
+		nat := newUDPForward(t, "127.0.0.1:"+fx.port)
+		nat.limit.Store(limit)
+		p, err := fx.phone(nat.front.LocalAddr().String(), http3.NextProtoH3)
+		return fx, nat, p, err
+	}
+	// load reads a megabyte from a new flow, or gives up.
+	load := func(p *phone, within time.Duration) (string, bool) {
+		target := destination(t, func(c net.Conn) { c.Write(make([]byte, megabyte)); io.Copy(io.Discard, c) })
+		stream := p.connect(target)
+		done := make(chan error, 1)
+		go func() { _, err := io.ReadFull(stream, make([]byte, megabyte)); done <- err }()
+		select {
+		case err := <-done:
+			return target, err == nil
+		case <-time.After(within):
+			return target, false
+		}
+	}
+	t.Run("smaller than the starting size", func(t *testing.T) {
+		if _, _, _, err := open(nil, 1250); err == nil {
+			t.Fatal("a handshake over a path that drops the relay's 1280-byte packets")
+		}
+		if failed := connLines(t, &logs, func(e connEvent) bool { return e.Event == "failed" }); failed.Close == "" {
+			t.Errorf("failed: %+v", failed)
+		}
+	})
+	t.Run("smaller than the starting size, starting at 1200", func(t *testing.T) {
+		fx, _, p, err := open(func(s *relayServer) { s.quicPacket = 1200 }, 1250)
+		if err != nil {
+			t.Fatal(err)
+		}
+		target, ok := load(p, 5*time.Second)
+		if !ok {
+			t.Fatal("the load did not finish")
+		}
+		time.Sleep(500 * time.Millisecond)
+		flow := fx.finishedActive(target)
+		p.qc.CloseWithError(0, "")
+		if e := connLines(t, &logs, func(e connEvent) bool { return e.Conn == flow.Conn && e.Remote == flow.Remote && e.Event == "close" }); e.MTU < 1200 || e.MTU > 1250 {
+			t.Errorf("packet size %d on a path of 1250", e.MTU)
+		}
+	})
+	shrinking := func(configure func(*relayServer)) (stalled bool, live flowEvent, last connEvent) {
+		fx, nat, p, err := open(configure, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := load(p, 5*time.Second); !ok {
+			t.Fatal("the load on the whole path did not finish")
+		}
+		time.Sleep(500 * time.Millisecond) // discovery: a probe every five round trips
+		nat.limit.Store(1300)
+		target, ok := load(p, 3*time.Second)
+		live = fx.finishedActive(target)
+		logs.mu.Lock()
+		logs.b.Reset()
+		logs.mu.Unlock()
+		last = connLines(t, &logs, func(e connEvent) bool { return e.Conn == live.Conn && e.Remote == live.Remote && e.Event == "progress" })
+		p.qc.CloseWithError(0, "")
+		return !ok, live, last
+	}
+	t.Run("gets smaller under a connection", func(t *testing.T) {
+		stalled, live, last := shrinking(nil)
+		if !stalled {
+			t.Skip("quic-go carried the load: it has learnt to lower the packet size")
+		}
+		// What a capture shows of it.
+		if last.MTU <= 1300 || last.PTO == 0 || last.Lost == 0 || live.DownSent == 0 || live.BytesDown < live.DownSent {
+			t.Errorf("connection %+v\nflow %+v", last, live)
+		}
+		t.Logf("stalled: packet size %d, %d of %d packets lost, %d probe timeouts; the flow read %d from the destination, the stream took %d, waited %d ms",
+			last.MTU, last.Lost, last.Sent, last.PTO, live.BytesDown, live.DownSent, live.DownWait)
+	})
+	t.Run("gets smaller, RELAY_QUIC_MAX_PACKET=1280", func(t *testing.T) {
+		if stalled, _, last := shrinking(func(s *relayServer) { s.quicPacket, s.quicFixed = 1280, true }); stalled || last.MTU != 1280 {
+			t.Errorf("stalled %t at packet size %d", stalled, last.MTU)
+		}
+	})
 }
