@@ -1,6 +1,36 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 2.13.5 - 2026-11-29
+
+On one phone's mobile data the relay over HTTP/3 left pages empty while HTTP/2
+and Wi-Fi worked. This release makes the relay's log show why, and adds the
+settings to try against it.
+
+* **Relay log for debugging a bad path.** Every finished flow's line now says
+  who ended it (`closed_by`, `close`), when the destination first answered and
+  when the last byte passed each way, how much of the destination's data the
+  client's stream took (`down_sent` against `bytes_down`, `down_wait_ms`), the
+  client's connection and address (`conn`, `remote`), the TLS ClientHello as it
+  passed (`tls`: name, ALPN, early data, resumption, ECH) and the destination's
+  first answer (`tls_server`), DNS/connect/hello times and UDP datagram counts.
+  `bytes_down` counts what was read from the destination.
+* **A line per client connection** (`relay conn {...}`): open (ALPN, TLS
+  resumption, handshake time), close (reason, flows, bytes, and the path: RTT,
+  packets sent and lost, MTU; for HTTP/3 also probe timeouts, losses of large
+  packets, address changes), failed handshakes, and `stalled` when an HTTP/3
+  connection gets no acknowledgement for 3 s.
+* `APPLE_RELAY_DEBUG=1`: no cap on log lines and a progress line per HTTP/3
+  connection every 10 s. `bin/relay-capture.sh` writes one file to read or send.
+* **HTTP/3 packet size settings**: `APPLE_RELAY_QUIC_INITIAL_PACKET` (start,
+  1200-1452) and `APPLE_RELAY_QUIC_MAX_PACKET` (a fixed size, discovery off),
+  for paths that drop large packets silently: quic-go only ever grows the
+  packet size on one path and never shrinks it. Defaults unchanged (start
+  1280, discovery to 1452).
+* Tests: `PARITY_MOBILE=1 tests/parity/run.sh` visits a web site over OpenVPN
+  and the relay on paths like a phone's (delay and loss, small MTU without
+  ICMP, a path that shrinks, NAT rebinding, UDP blocked, lossy or policed).
+
 ## 2.13.4 - 2026-11-29
 
 Over OpenVPN a phone asks the LAN router for every name and gets its FakeIP
