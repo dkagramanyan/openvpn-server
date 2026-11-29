@@ -1,11 +1,15 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/netip"
+	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -67,4 +71,111 @@ func (s *relayServer) connectByName(ctx context.Context, name, port string, p po
 	}
 	conn, addr, err := s.connectTCP(ctx, addresses)
 	return ctx, conn, addr, err
+}
+
+// An app that resolves names itself (Meta's apps; on a relay phone apps resolve
+// with the carrier's DNS, not through the relay) connects to real addresses,
+// where an OpenVPN phone would have connected to the router's FakeIP for the
+// name, and the router would have carried the flow by its name rules. So TCP
+// to an IPv4 address on 443 is answered 200 first; when the TLS ClientHello
+// names a server that this host's resolver puts in the router-proxied range,
+// the flow goes by that name, as a CONNECT to it would (same policy). Anything
+// else - another name, no name, not TLS, a server that speaks first (nothing
+// arrives within literalWait) - is carried to the address as asked, with the
+// bytes read so far.
+var literalWait = 300 * time.Millisecond
+
+var literalPort = "443"
+
+func (s *relayServer) inProxied(addr netip.Addr) bool {
+	return slices.ContainsFunc(s.proxied, func(p netip.Prefix) bool { return p.Contains(addr.Unmap()) })
+}
+
+// literalByName: the target is an IPv4 address on the TLS port outside the
+// proxied range (an address in it is the router's already).
+func (s *relayServer) literalByName(target string) bool {
+	host, port, _ := net.SplitHostPort(target)
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.Is4() && port == literalPort && len(s.proxied) > 0 && !s.inProxied(addr)
+}
+
+// proxiedName reports whether this host's resolver answers the name with an
+// address in the proxied range.
+func (s *relayServer) proxiedName(ctx context.Context, name string) bool {
+	if _, err := netip.ParseAddr(name); name == "" || err == nil || len(s.proxied) == 0 {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	addrs, err := lookup.resolve(ctx, name)
+	return err == nil && slices.ContainsFunc(addrs, s.inProxied)
+}
+
+// refusal is the answer a CONNECT by name that failed this way would have had.
+func refusal(err error) (status int, reason, proxyError string) {
+	switch {
+	case errors.Is(err, errDestinationDenied):
+		return 403, "destination_denied", "destination_ip_prohibited"
+	case errors.Is(err, errDNSFailed):
+		return 502, "dns_failed", "dns_error"
+	case errors.Is(err, errNoIPv6):
+		return 502, "ipv6_unavailable", "destination_ip_unroutable"
+	case errors.Is(err, errInvalidTarget):
+		return 400, "invalid_target", "http_request_error"
+	}
+	return 502, "destination_unreachable", connectionError(err)
+}
+
+type helloResult struct {
+	name string
+	seen []byte
+}
+
+// helloWithin is clientHello for at most wait, on a stream that stays usable
+// (an HTTP/2 read deadline would end the request body for good): upload
+// yields every byte the client sends, in order, the ones read here first.
+func helloWithin(reader io.Reader, wait time.Duration) (name string, upload io.Reader) {
+	stop := new(atomic.Bool)
+	done := make(chan helloResult, 1)
+	go func() {
+		name, seen := clientHello(stoppable{reader, stop})
+		done <- helloResult{name, seen}
+	}()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case r := <-done:
+		return r.name, io.MultiReader(bytes.NewReader(r.seen), reader)
+	case <-timer.C:
+		// A read under way finishes when the client sends or ends; its bytes come first.
+		stop.Store(true)
+		return "", &lateHello{done: done, reader: reader}
+	}
+}
+
+// stoppable ends the hello reader once the wait is over.
+type stoppable struct {
+	io.Reader
+	stop *atomic.Bool
+}
+
+func (s stoppable) Read(b []byte) (int, error) {
+	if s.stop.Load() {
+		return 0, io.EOF
+	}
+	return s.Reader.Read(b)
+}
+
+type lateHello struct {
+	done   chan helloResult
+	reader io.Reader
+	rest   io.Reader
+}
+
+func (l *lateHello) Read(b []byte) (int, error) {
+	if l.rest == nil {
+		r := <-l.done
+		l.rest = io.MultiReader(bytes.NewReader(r.seen), l.reader)
+	}
+	return l.rest.Read(b)
 }

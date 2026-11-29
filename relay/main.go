@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -48,6 +47,7 @@ type relayServer struct {
 	h2PingTimeout    time.Duration
 	proxyConfig      string
 	udpRefused       []netip.Prefix
+	proxied          []netip.Prefix // the LAN router's proxy range (FakeIP): sni.go
 }
 
 // Revalidate live tunnels as well as new requests. Policy changes, expiry and
@@ -249,9 +249,12 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.proxyHTTP3UDP(ctx, w, conn, token, addr.Addr(), p.URL)
 		return
 	}
+	// TCP to an IPv4 address on 443 goes by its TLS server name when the router
+	// proxies that name (sni.go).
+	literal := !byName && !dns && s.literalByName(target)
 	var conn net.Conn
 	var addr netip.AddrPort
-	if !byName {
+	if !byName && !literal {
 		dialStarted := time.Now()
 		conn, addr, err = s.connectTCP(ctx, addresses)
 		s.metrics.observe("tcp_dials", dialStarted)
@@ -263,29 +266,43 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var stream *http3.Stream
-	var hello []byte
+	var upload io.Reader // the client's bytes; nil: the request body or stream as it is
 	var name string
-	if byName {
+	if byName || literal {
 		w.WriteHeader(http.StatusOK)
 		rc := http.NewResponseController(w)
 		if rc.Flush() != nil {
 			return
 		}
-		var first io.Reader = r.Body
-		readDeadline := rc.SetReadDeadline
+		upload = r.Body
 		if r.ProtoMajor != 2 {
 			stream = w.(http3.HTTPStreamer).HTTPStream()
-			first, readDeadline = stream, stream.SetReadDeadline
+			upload = stream
 		}
-		_ = readDeadline(time.Now().Add(helloWait))
-		name, hello = clientHello(first)
+		wait := helloWait
+		if literal {
+			wait = literalWait
+		}
+		name, upload = helloWithin(upload, wait)
 		_, port, _ := net.SplitHostPort(target)
-		ctx, conn, addr, err = s.connectByName(ctx, name, port, p)
+		status, reason, proxyError := 502, unusable, "destination_ip_unroutable"
+		if literal && !s.proxiedName(ctx, name) {
+			name = "" // the address as asked
+			conn, addr, err = s.connectTCP(ctx, addresses)
+			if err != nil {
+				reason, proxyError = "destination_unreachable", connectionError(err)
+			}
+		} else {
+			ctx, conn, addr, err = s.connectByName(ctx, name, port, p)
+			if err != nil && literal {
+				status, reason, proxyError = refusal(err)
+			}
+		}
 		if err != nil {
 			// The answer was 200 already; the log keeps what a refusal would have said.
-			flow.reason(unusable)
+			flow.reason(reason)
 			if flow != nil {
-				flow.event.Status, flow.event.UpstreamError = 502, "destination_ip_unroutable"
+				flow.event.Status, flow.event.UpstreamError = status, proxyError
 			}
 			if stream != nil {
 				stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeConnectError))
@@ -295,20 +312,21 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		_ = readDeadline(time.Time{})
 		r = r.WithContext(ctx)
-		s.metrics.observe("sni_fallbacks", time.Time{})
+		if name != "" {
+			s.metrics.observe("sni_fallbacks", time.Time{})
+		}
 	}
 	defer conn.Close()
 	flow.dialled(addr)
 	flow.connected()
-	if byName && flow != nil {
+	if name != "" && flow != nil {
 		flow.event.UpstreamError = "sni=" + name // shown and saved with the flow
 	} else if dns && flow != nil {
 		flow.event.UpstreamError = "dns=local"
 	}
 	if r.ProtoMajor == 2 {
-		s.proxyHTTP2TCP(w, r, conn.(*net.TCPConn), token, addr.Addr(), p.URL, hello, byName)
+		s.proxyHTTP2TCP(w, r, conn.(*net.TCPConn), token, addr.Addr(), p.URL, upload, byName || literal)
 		return
 	}
 	if stream == nil {
@@ -319,6 +337,7 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		stream = w.(http3.HTTPStreamer).HTTPStream()
+		upload = stream
 	}
 	var outputComplete atomic.Bool
 	closeFlow := func() {
@@ -335,7 +354,7 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, err := io.Copy(trafficWriter{conn, flow, true}, io.MultiReader(bytes.NewReader(hello), stream))
+		_, err := io.Copy(trafficWriter{conn, flow, true}, upload)
 		_ = conn.(*net.TCPConn).CloseWrite()
 		if err != nil && !outputComplete.Load() {
 			closeFlow()
@@ -401,6 +420,7 @@ func main() {
 	}
 	handler := &relayServer{
 		udpRefused:  udpRefused,
+		proxied:     udpRefused, // the range that takes TCP only is the one the router proxies
 		proxyConfig: os.Getenv("RELAY_NETWORK_CONFIG"),
 		api:         env("RELAY_AUTH_URL", "http://127.0.0.1:8447/api/relay/authorize"),
 		client: &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second},

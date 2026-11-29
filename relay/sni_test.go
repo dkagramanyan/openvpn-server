@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -155,4 +156,156 @@ func TestIPv6LiteralGoesByServerName(t *testing.T) {
 	fx.finished(func(e flowEvent) bool {
 		return e.Target == literal && e.Reason == "destination_unreachable" && e.Status == 502
 	})
+}
+
+// TCP to an IPv4 address on 443 goes by the TLS server name when this host's
+// resolver puts the name in the router-proxied range, as an OpenVPN phone's
+// connection to the router's FakeIP would; anything else goes to the address.
+func TestIPv4LiteralGoesByProxiedName(t *testing.T) {
+	savedLookup, savedPort := lookup, literalPort
+	t.Cleanup(func() { lookup, literalPort = savedLookup, savedPort }) // after the relays below have stopped
+	ip := localIP(t)
+	lookup = &dnsCache{query: func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "proxied.test":
+			return []netip.Addr{netip.MustParseAddr(ip)}, nil
+		case "normal.test":
+			return []netip.Addr{netip.MustParseAddr("192.0.2.7")}, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}}
+	byName := func(t *testing.T, fx *relayFixture) {
+		fx.setPolicy(func(r *http.Request) (int, policy) {
+			name, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			return 200, policy{Client: name, URL: fx.origin, Guest: name == "guest:secret", CIDRs: []string{"0.0.0.0/0"}}
+		})
+	}
+	echo, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		for {
+			c, err := echo.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); io.Copy(c, c) }()
+		}
+	}()
+	_, echoPort, _ := net.SplitHostPort(echo.Addr().String())
+	// The proxied range is this host's address: the name's address is the echo
+	// server, and local for a guest. The literal itself leads nowhere.
+	literalPort = echoPort // before the relay starts: its handlers read it
+	fx := newRelayFixture(t, func(s *relayServer) { s.proxied = []netip.Prefix{netip.MustParsePrefix(ip + "/32")} })
+	byName(t, fx)
+	literal := net.JoinHostPort("192.0.2.1", echoPort)
+	hello := helloBytes(t, "proxied.test")
+	for _, path := range []string{"gateway", "h2", "h3"} {
+		t.Run(path+"/proxied name", func(t *testing.T) {
+			flow := fx.connect(path, literal, false, "Bearer full:secret", nil)
+			defer flow.close()
+			if flow.status != 200 || flow.send(hello) != nil {
+				t.Fatalf("status %d", flow.status)
+			}
+			if err := returned(flow, hello); err != nil {
+				t.Fatal(err)
+			}
+			if flow.echo([]byte("after the hello"), 2*time.Second) != nil {
+				t.Fatal("no echo after the hello")
+			}
+			flow.close()
+			e := fx.finished(func(e flowEvent) bool { return e.Target == literal && e.Kind == "closed" })
+			if e.UpstreamError != "sni=proxied.test" || e.Address != echo.Addr().String() {
+				t.Fatalf("event %+v", e)
+			}
+		})
+		t.Run(path+"/guest, name of a local address", func(t *testing.T) {
+			started := time.Now()
+			flow := fx.connect(path, literal, false, "Bearer guest:secret", nil)
+			defer flow.close()
+			if flow.status != 200 || flow.send(hello) != nil {
+				t.Fatalf("status %d", flow.status)
+			}
+			if !flow.endsWithin(time.Second) {
+				t.Fatal("the flow stays open")
+			}
+			e := fx.finished(func(e flowEvent) bool {
+				return e.Target == literal && e.Guest && e.Time >= started.Unix() && e.Kind == "denied"
+			})
+			if e.Status != 403 || e.Reason != "destination_denied" || e.Address != "" {
+				t.Fatalf("event %+v", e)
+			}
+		})
+	}
+
+	// The router's range elsewhere: the address as asked, at once or after the wait.
+	elsewhere := func(port string) *relayFixture {
+		literalPort = port // before the relay starts: its handlers read it
+		fx := newRelayFixture(t, func(s *relayServer) { s.proxied = []netip.Prefix{netip.MustParsePrefix("198.18.0.0/15")} })
+		byName(t, fx)
+		return fx
+	}
+	fx = elsewhere(echoPort)
+	direct := echo.Addr().String()
+	for _, path := range []string{"gateway", "h2", "h3"} {
+		for _, c := range []struct {
+			name    string
+			payload []byte
+		}{{"another name", helloBytes(t, "normal.test")}, {"no name", helloBytes(t, "")}, {"not TLS", []byte("echo\n")}} {
+			t.Run(path+"/"+c.name, func(t *testing.T) {
+				started := time.Now()
+				flow := fx.connect(path, direct, false, "Bearer full:secret", nil)
+				defer flow.close()
+				if flow.status != 200 || flow.send(c.payload) != nil {
+					t.Fatalf("status %d", flow.status)
+				}
+				if err := returned(flow, c.payload); err != nil {
+					t.Fatal(err)
+				}
+				if took := time.Since(started); took > literalWait {
+					t.Fatalf("%v until the echo: the relay waited", took)
+				}
+			})
+		}
+	}
+	e := fx.finished(func(e flowEvent) bool { return e.Target == direct && e.Kind == "closed" })
+	if e.UpstreamError != "" || e.Address != direct {
+		t.Fatalf("event %+v", e)
+	}
+	banner, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer banner.Close()
+	go func() {
+		for {
+			c, err := banner.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); io.WriteString(c, "220 ready\r\n"); io.Copy(c, c) }()
+		}
+	}()
+	_, port, _ := net.SplitHostPort(banner.Addr().String())
+	fx = elsewhere(port)
+	for _, path := range []string{"gateway", "h2", "h3"} {
+		t.Run(path+"/server speaks first", func(t *testing.T) {
+			started := time.Now()
+			flow := fx.connect(path, banner.Addr().String(), false, "Bearer full:secret", nil)
+			defer flow.close()
+			b := make([]byte, 64)
+			n, err := flow.readWithin(b, literalWait+time.Second)
+			if err != nil || string(b[:n]) != "220 ready\r\n" {
+				t.Fatalf("banner %q: %v", b[:n], err)
+			}
+			if took := time.Since(started); took < literalWait || took > literalWait+time.Second {
+				t.Fatalf("banner after %v", took)
+			}
+			if flow.echo([]byte("EHLO relay\r\n"), 2*time.Second) != nil {
+				t.Fatal("no echo after the banner")
+			}
+		})
+	}
 }

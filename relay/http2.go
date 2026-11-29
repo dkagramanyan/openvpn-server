@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"fmt"
@@ -211,10 +210,10 @@ func (w flushedWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// hello: bytes already read from the client (sni.go), sent to the destination
-// first; answered: the 200 went out before them.
+// upload: the client's bytes when some were read already (sni.go), nil for the
+// request body as it is; answered: the 200 went out before them.
 func (s *relayServer) proxyHTTP2TCP(w http.ResponseWriter, r *http.Request, conn *net.TCPConn,
-	token string, addr netip.Addr, origin string, hello []byte, answered bool) {
+	token string, addr netip.Addr, origin string, upload io.Reader, answered bool) {
 	abort, finish := s.watchHTTP2(w, r, conn, token, addr, origin)
 	defer finish()
 	rc := http.NewResponseController(w)
@@ -225,11 +224,14 @@ func (s *relayServer) proxyHTTP2TCP(w http.ResponseWriter, r *http.Request, conn
 			return
 		}
 	}
+	if upload == nil {
+		upload = r.Body
+	}
 	done := make(chan struct{})
 	var responseDone atomic.Bool
 	go func() {
 		defer close(done)
-		_, err := io.Copy(trafficWriter{conn, flowFrom(r.Context()), true}, io.MultiReader(bytes.NewReader(hello), r.Body))
+		_, err := io.Copy(trafficWriter{conn, flowFrom(r.Context()), true}, upload)
 		_ = conn.CloseWrite()
 		if err != nil && !responseDone.Load() {
 			abort()

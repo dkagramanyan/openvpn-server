@@ -119,7 +119,8 @@ func fakeAddress(answer []byte, id uint16) string {
 // DNS on port 53, at any address, by any role and over every transport, is
 // answered by this host's resolver; the flow outlives policy rechecks.
 func TestDNSGoesToHostResolver(t *testing.T) {
-	defer func(f func() netip.AddrPort) { dnsServer = f }(dnsServer)
+	server := dnsServer
+	t.Cleanup(func() { dnsServer = server }) // after the relay below has stopped
 	resolver := stubResolver(t)
 	dnsServer = func() netip.AddrPort { return resolver }
 	fx := newRelayFixture(t, nil)
@@ -170,7 +171,9 @@ func TestDNSGoesToHostResolver(t *testing.T) {
 							time.Sleep(150 * time.Millisecond)
 						}
 						flow.close()
-						e := fx.finished(func(e flowEvent) bool { return e.Kind == "closed" && e.ID > last && e.Time >= started.Unix() && e.Target == target })
+						e := fx.finished(func(e flowEvent) bool {
+							return e.Kind == "closed" && e.ID > last && e.Time >= started.Unix() && e.Target == target
+						})
 						last = e.ID
 						if e.UpstreamError != "dns=local" || e.Address != resolver.String() || e.Reason != "connection_closed" {
 							t.Fatalf("event %+v", e)
@@ -187,7 +190,7 @@ func TestHostResolverFromResolvConf(t *testing.T) {
 	resolvConf = filepath.Join(t.TempDir(), "resolv.conf")
 	for content, want := range map[string]string{
 		"# systemd-resolved\nnameserver 127.0.0.53\noptions edns0 trust-ad\nsearch .\n": "127.0.0.53:53",
-		"nameserver bad\nnameserver fd00::53\nnameserver 192.168.1.1\n":                "[fd00::53]:53",
+		"nameserver bad\nnameserver fd00::53\nnameserver 192.168.1.1\n":                 "[fd00::53]:53",
 		"search home\n": "127.0.0.1:53",
 	} {
 		os.WriteFile(resolvConf, []byte(content), 0o644)
