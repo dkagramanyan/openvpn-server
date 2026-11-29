@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"time"
 )
 
 // DNS as over OpenVPN. A phone on the VPN asks the DNS server it was given (or
@@ -16,8 +17,34 @@ import (
 // addresses instead. So a flow to port 53 at any address, UDP or TCP, goes to
 // this host's resolver; the client's messages and the answers pass unchanged.
 // Guests get DNS too, as on the VPN. It is still a flow like any other: the
-// client's own limits, UDP's idle timeout, the datagram size limit.
+// client's own limits, UDP's idle timeout and datagram size limit; a TCP one
+// is closed after dnsIdle without a byte either way.
 var resolvConf = "/etc/resolv.conf"
+
+var dnsIdle = udpIdle
+
+// closeIdle closes a TCP DNS flow once no byte has passed for dnsIdle.
+func closeIdle(ctx context.Context, flow *flowLog, conn net.Conn) {
+	if flow == nil {
+		return
+	}
+	idle := dnsIdle
+	go func() {
+		for last := int64(-1); ; {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(idle):
+			}
+			passed := flow.up.Load() + flow.down.Load()
+			if passed == last {
+				conn.Close()
+				return
+			}
+			last = passed
+		}
+	}()
+}
 
 // dnsServer is this host's resolver as Go's resolver finds it: the first
 // nameserver in resolv.conf, 127.0.0.1 without one. In production that is

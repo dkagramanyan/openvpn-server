@@ -255,9 +255,9 @@ func TestIPv4LiteralGoesByProxiedName(t *testing.T) {
 			payload []byte
 		}{{"another name", helloBytes(t, "normal.test")}, {"no name", helloBytes(t, "")}, {"not TLS", []byte("echo\n")}} {
 			t.Run(path+"/"+c.name, func(t *testing.T) {
-				started := time.Now()
 				flow := fx.connect(path, direct, false, "Bearer full:secret", nil)
 				defer flow.close()
+				started := time.Now() // the relay's own wait, not the connection to it
 				if flow.status != 200 || flow.send(c.payload) != nil {
 					t.Fatalf("status %d", flow.status)
 				}

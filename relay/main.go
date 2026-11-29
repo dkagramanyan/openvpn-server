@@ -334,6 +334,9 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else if dns && flow != nil {
 		flow.event.UpstreamError = "dns=local"
 	}
+	if dns {
+		closeIdle(r.Context(), flow, conn)
+	}
 	if r.ProtoMajor == 2 {
 		s.proxyHTTP2TCP(w, r, conn.(*net.TCPConn), token, addr.Addr(), p.URL, upload, byName || literal)
 		return

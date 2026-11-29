@@ -282,9 +282,9 @@ func TestQUICToLiteralByServerName(t *testing.T) {
 				mu.Lock()
 				received = nil
 				mu.Unlock()
-				started := time.Now()
 				flow := fx.connect(path, direct, true, "Bearer full:secret", nil)
 				defer flow.close()
+				started := time.Now() // the relay's own wait, not the connection to it
 				for _, d := range c.datagrams {
 					flow.send(d)
 				}

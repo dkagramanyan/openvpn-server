@@ -19,17 +19,24 @@ import (
 // router does), over UDP and TCP on one loopback port.
 func stubResolver(t *testing.T) netip.AddrPort {
 	t.Helper()
-	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
+	var udp *net.UDPConn
+	var tcp net.Listener
+	var address netip.AddrPort
+	for range 20 { // one port number for both; the TCP one may be taken
+		var err error
+		if udp, err = net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}); err != nil {
+			t.Fatal(err)
+		}
+		address = netip.MustParseAddrPort(udp.LocalAddr().String())
+		if tcp, err = net.Listen("tcp", address.String()); err == nil {
+			break
+		}
+		udp.Close()
 	}
-	t.Cleanup(func() { udp.Close() })
-	address := netip.MustParseAddrPort(udp.LocalAddr().String())
-	tcp, err := net.Listen("tcp", address.String())
-	if err != nil {
-		t.Fatal(err)
+	if tcp == nil {
+		t.Fatal("no port free for both UDP and TCP")
 	}
-	t.Cleanup(func() { tcp.Close() })
+	t.Cleanup(func() { udp.Close(); tcp.Close() })
 	go func() {
 		b := make([]byte, 65536)
 		for {
@@ -197,5 +204,23 @@ func TestHostResolverFromResolvConf(t *testing.T) {
 		if got := dnsServer().String(); got != want {
 			t.Errorf("%q: %s, want %s", content, got, want)
 		}
+	}
+}
+
+// A TCP flow to the resolver that carries nothing is closed after dnsIdle.
+func TestIdleDNSOverTCPCloses(t *testing.T) {
+	savedServer, savedIdle := dnsServer, dnsIdle
+	t.Cleanup(func() { dnsServer, dnsIdle = savedServer, savedIdle }) // after the relay below has stopped
+	resolver := stubResolver(t)
+	dnsServer = func() netip.AddrPort { return resolver }
+	dnsIdle = 200 * time.Millisecond
+	fx := newRelayFixture(t, nil)
+	fx.allow(false, "full")
+	for _, path := range []string{"gateway", "h3"} {
+		flow := fx.connect(path, "8.8.8.8:53", false, "Bearer full:secret", nil)
+		if flow.status != 200 || !flow.endsWithin(time.Second) {
+			t.Fatalf("%s: status %d, or the idle flow stays open", path, flow.status)
+		}
+		flow.close()
 	}
 }
