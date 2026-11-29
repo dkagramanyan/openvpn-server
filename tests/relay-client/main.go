@@ -74,11 +74,13 @@ func main() {
 	flags.StringVar(&udpBind, "udp-listen", ":9001", "serve: UDP address")
 	flags.StringVar(&listen, "listen", "127.0.0.1:8447", "policy: address")
 	flags.StringVar(&origin, "url", "", "policy: the relay origin in the policy")
-	var tcpPorts, tlsPorts, udpPorts, silentPorts, records, cases, dns string
+	var tcpPorts, tlsPorts, udpPorts, silentPorts, quicPorts, bannerPorts, records, cases, dns string
 	flags.StringVar(&tcpPorts, "tcp-ports", "", "target: TCP ports")
 	flags.StringVar(&tlsPorts, "tls-ports", "", "target: TLS ports")
 	flags.StringVar(&udpPorts, "udp-ports", "", "target: UDP echo ports")
 	flags.StringVar(&silentPorts, "udp-silent", "", "target: UDP ports that never answer")
+	flags.StringVar(&quicPorts, "quic-ports", "", "target: QUIC ports (the server tells its address)")
+	flags.StringVar(&bannerPorts, "banner-ports", "", "target: TCP ports where the server speaks first, then echoes")
 	flags.StringVar(&records, "records", "", "target: DNS records name=address,... (served on port 53)")
 	flags.StringVar(&cases, "cases", "", "probe: JSON file of cases")
 	flags.StringVar(&dns, "dns", "", "probe -via direct: DNS server address:port")
@@ -108,7 +110,7 @@ func main() {
 	case "policy":
 		stubPolicy(listen, origin)
 	case "target":
-		target(tcpPorts, tlsPorts, udpPorts, silentPorts, records)
+		target(tcpPorts, tlsPorts, udpPorts, silentPorts, quicPorts, bannerPorts, records)
 	case "probe":
 		probe(o, cases, dns, time.Duration(timeout*float64(time.Second)))
 	default:

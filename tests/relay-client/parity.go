@@ -39,12 +39,16 @@ import (
 // ---- target ------------------------------------------------------------------
 
 // target serves, on every port of the lists: TCP "echo\n" (bytes back until the
-// client's end of stream) and "xfer UP DOWN\n" (reads UP bytes, then sends DOWN);
-// TLS handshakes (a throwaway certificate);
-// a UDP echo; UDP ports that never answer (silent, like a proxy that takes TCP
-// only); and a DNS server for records "name=address,...". UDP sockets are bound
-// per local address, so an answer leaves from the address that was asked.
-func target(tcpPorts, tlsPorts, udpPorts, silentPorts, records string) {
+// client's end of stream) and "xfer UP DOWN\n" (reads UP bytes, then sends DOWN),
+// or a TLS handshake when the client starts one; TLS handshakes (a throwaway
+// certificate) - after a handshake the server sends the address it was reached
+// at, so a client knows which route it took; TCP where the server speaks first
+// ("220 ADDRESS\r\n", then an echo); QUIC handshakes (the server sends its
+// address on a stream); a UDP echo; UDP ports that never answer (silent, like
+// a proxy that takes TCP only); and a DNS server for records "name=address,..."
+// over UDP and TCP. UDP sockets are bound per local address, so an answer
+// leaves from the address that was asked.
+func target(tcpPorts, tlsPorts, udpPorts, silentPorts, quicPorts, bannerPorts, records string) {
 	for _, port := range strings.Fields(strings.ReplaceAll(tlsPorts, ",", " ")) {
 		listener, err := tls.Listen("tcp", ":"+port, &tls.Config{Certificates: []tls.Certificate{selfSigned()}})
 		if err != nil {
@@ -56,25 +60,33 @@ func target(tcpPorts, tlsPorts, udpPorts, silentPorts, records string) {
 				if err != nil {
 					log.Fatal(err)
 				}
-				go func() { c.(*tls.Conn).Handshake(); c.Close() }()
+				go func() { identify(c.(*tls.Conn)); c.Close() }()
 			}
 		}()
 	}
-	for _, port := range strings.Fields(strings.ReplaceAll(tcpPorts, ",", " ")) {
-		listener, err := net.Listen("tcp", ":"+port)
-		if err != nil {
-			log.Fatal(err)
-		}
-		go func() {
-			for {
-				c, err := listener.Accept()
-				if err != nil {
-					log.Fatal(err)
+	listen := func(ports string, serve func(net.Conn)) {
+		for _, port := range strings.Fields(strings.ReplaceAll(ports, ",", " ")) {
+			listener, err := net.Listen("tcp", ":"+port)
+			if err != nil {
+				log.Fatal(err)
+			}
+			go func() {
+				for {
+					c, err := listener.Accept()
+					if err != nil {
+						log.Fatal(err)
+					}
+					go serve(c)
 				}
-				go serveTarget(c)
-			}
-		}()
+			}()
+		}
 	}
+	listen(tcpPorts, serveTarget)
+	listen(bannerPorts, func(c net.Conn) {
+		defer c.Close()
+		fmt.Fprintf(c, "220 %s\r\n", localHost(c.LocalAddr()))
+		io.Copy(c, c)
+	})
 	var locals []string
 	addrs, _ := net.InterfaceAddrs()
 	for _, a := range addrs {
@@ -106,6 +118,31 @@ func target(tcpPorts, tlsPorts, udpPorts, silentPorts, records string) {
 	}
 	each(udpPorts, func(b []byte) []byte { return b })
 	each(silentPorts, func([]byte) []byte { return nil })
+	for _, port := range strings.Fields(strings.ReplaceAll(quicPorts, ",", " ")) {
+		for _, local := range locals {
+			listener, err := quic.ListenAddr(net.JoinHostPort(local, port), &tls.Config{Certificates: []tls.Certificate{selfSigned()}, NextProtos: []string{"h3"}},
+				&quic.Config{InitialPacketSize: 1200, DisablePathMTUDiscovery: true})
+			if err != nil {
+				log.Fatal(err)
+			}
+			go func() {
+				for {
+					c, err := listener.Accept(context.Background())
+					if err != nil {
+						log.Fatal(err)
+					}
+					go func() {
+						if s, err := c.OpenUniStream(); err == nil {
+							io.WriteString(s, localHost(c.LocalAddr())+"\n")
+							s.Close()
+						}
+						time.Sleep(5 * time.Second)
+						c.CloseWithError(0, "")
+					}()
+				}
+			}()
+		}
+	}
 	if records != "" {
 		zone := map[string][]net.IP{}
 		for _, record := range strings.Split(records, ",") {
@@ -113,9 +150,44 @@ func target(tcpPorts, tlsPorts, udpPorts, silentPorts, records string) {
 			zone[name+"."] = append(zone[name+"."], net.ParseIP(address))
 		}
 		each("53", func(b []byte) []byte { return answerDNS(zone, b) })
+		listen("53", func(c net.Conn) { // DNS over TCP: messages with a 2-byte length
+			defer c.Close()
+			for {
+				var size [2]byte
+				if _, err := io.ReadFull(c, size[:]); err != nil {
+					return
+				}
+				query := make([]byte, int(size[0])<<8|int(size[1]))
+				if _, err := io.ReadFull(c, query); err != nil {
+					return
+				}
+				answer := answerDNS(zone, query)
+				c.Write(append([]byte{byte(len(answer) >> 8), byte(len(answer))}, answer...))
+			}
+		})
 	}
 	select {}
 }
+
+func localHost(a net.Addr) string {
+	host, _, _ := net.SplitHostPort(a.String())
+	return host
+}
+
+// identify completes a TLS handshake and sends the address the client reached.
+func identify(c *tls.Conn) {
+	if c.Handshake() == nil {
+		io.WriteString(c, localHost(c.LocalAddr())+"\n")
+	}
+}
+
+// peekedConn reads through the buffer that looked at the first byte.
+type peekedConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (c peekedConn) Read(b []byte) (int, error) { return c.reader.Read(b) }
 
 func selfSigned() tls.Certificate {
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -130,6 +202,10 @@ func selfSigned() tls.Certificate {
 func serveTarget(c net.Conn) {
 	defer c.Close()
 	reader := bufio.NewReader(c)
+	if first, err := reader.Peek(1); err == nil && first[0] == 22 { // a TLS handshake record
+		identify(tls.Server(peekedConn{c, reader}, &tls.Config{Certificates: []tls.Certificate{selfSigned()}}))
+		return
+	}
 	line, err := reader.ReadString('\n')
 	if err != nil {
 		return
@@ -188,13 +264,17 @@ func answerDNS(zone map[string][]net.IP, request []byte) []byte {
 
 type probeCase struct {
 	Name    string  `json:"name"`
-	Kind    string  `json:"kind"`    // connect, tcp, tls, halfclose, udp, idle, bulk, many
+	Kind    string  `json:"kind"`    // connect, tcp, tls, banner, app, dns, halfclose, udp, idle, bulk, many
 	Target  string  `json:"target"`  // host:port
 	SNI     string  `json:"sni"`     // tls: the server name
 	Direct  string  `json:"direct"`  // what an app dials on a device without IPv6 (the OpenVPN path), if not the target
 	Size    int     `json:"size"`    // udp: payload bytes; bulk: bytes each way
 	Seconds float64 `json:"seconds"` // idle: the pause
 	Count   int     `json:"count"`   // many: parallel flows
+	Via     string  `json:"via"`     // tls, app: the address the server must report (the route taken)
+	Query   string  `json:"query"`   // dns: the name asked
+	Want    string  `json:"want"`    // dns: the answer expected
+	TCP     bool    `json:"tcp"`     // dns: over TCP
 }
 
 type probeResult struct {
@@ -542,6 +622,13 @@ func runCase(s session, c probeCase, timeout time.Duration) (string, error) {
 		}
 		return "", err
 	case "tls": // a TLS handshake: the relay may have to find the destination in it
+		if c.Via != "" {
+			via, err := tlsVia(s, c, timeout)
+			if err == nil && via != c.Via {
+				err = fmt.Errorf("reached %s, not %s", via, c.Via)
+			}
+			return "reached " + via, err
+		}
 		f, err := s.tcp(c.Target, timeout)
 		if err != nil {
 			return "", err
@@ -550,6 +637,35 @@ func runCase(s session, c probeCase, timeout time.Duration) (string, error) {
 		return "", within(timeout, func() { f.Close() }, func() error {
 			return tls.Client(streamConn{stream: f}, &tls.Config{ServerName: c.SNI, InsecureSkipVerify: true}).Handshake()
 		})
+	case "banner": // the server speaks first; the client sends nothing until then
+		f, err := s.tcp(c.Target, timeout)
+		if err != nil {
+			return "", err
+		}
+		defer f.Close()
+		return "", within(timeout, func() { f.Close() }, func() error {
+			line, err := bufio.NewReader(f).ReadString('\n')
+			if err == nil && !strings.HasPrefix(line, "220 ") {
+				err = fmt.Errorf("banner %q", line)
+			}
+			if err == nil {
+				err = echo(f, 64)
+			}
+			return err
+		})
+	case "app": // as an app with its own QUIC stack: QUIC first, TLS over TCP when QUIC fails
+		started := time.Now()
+		via, err := quicVia(s, c, timeout)
+		detail := fmt.Sprintf("QUIC %s in %d ms", map[bool]string{true: "ok", false: "failed"}[err == nil], time.Since(started).Milliseconds())
+		if err != nil {
+			via, err = tlsVia(s, c, timeout)
+		}
+		if err == nil && via != c.Via {
+			err = fmt.Errorf("reached %s, not %s", via, c.Via)
+		}
+		return detail + ", reached " + via, err
+	case "dns":
+		return dnsAnswer(s, c, timeout)
 	case "halfclose": // the answer still arrives after the client has finished sending
 		f, err := openEcho(s, c.Target, timeout)
 		if err != nil {
@@ -660,6 +776,119 @@ func runCase(s session, c probeCase, timeout time.Duration) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("unknown kind %q", c.Kind)
+}
+
+// tlsVia makes a TLS connection to the case's target with its server name and
+// returns the address the server says it was reached at.
+func tlsVia(s session, c probeCase, timeout time.Duration) (string, error) {
+	f, err := s.tcp(c.Target, timeout)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	var line string
+	err = within(timeout, func() { f.Close() }, func() error {
+		conn := tls.Client(streamConn{stream: f}, &tls.Config{ServerName: c.SNI, InsecureSkipVerify: true})
+		if err := conn.Handshake(); err != nil {
+			return err
+		}
+		line, err = bufio.NewReader(conn).ReadString('\n')
+		return err
+	})
+	return strings.TrimSpace(line), err
+}
+
+// flowPacketConn lets a QUIC client run over a UDP flow of any path.
+type flowPacketConn struct{ flow }
+
+func (c flowPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
+	n, err := c.Read(b)
+	return n, c.LocalAddr(), err
+}
+func (c flowPacketConn) WriteTo(b []byte, _ net.Addr) (int, error) { return c.Write(b) }
+func (c flowPacketConn) LocalAddr() net.Addr {
+	return &net.UDPAddr{IP: net.IPv4(192, 0, 2, 9), Port: 9}
+}
+func (c flowPacketConn) SetDeadline(time.Time) error      { return nil }
+func (c flowPacketConn) SetReadDeadline(time.Time) error  { return nil }
+func (c flowPacketConn) SetWriteDeadline(time.Time) error { return nil }
+
+// quicVia makes a QUIC connection as an app would (it gives up after a second
+// without an answer) and returns the address the server says it was reached at.
+func quicVia(s session, c probeCase, timeout time.Duration) (string, error) {
+	f, err := s.udp(c.Target, timeout)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	tr := &quic.Transport{Conn: flowPacketConn{f}}
+	defer tr.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	conn, err := tr.Dial(ctx, &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 443}, &tls.Config{ServerName: c.SNI, NextProtos: []string{"h3"}, InsecureSkipVerify: true},
+		&quic.Config{HandshakeIdleTimeout: time.Second, InitialPacketSize: 1200, DisablePathMTUDiscovery: true})
+	if err != nil {
+		return "", err
+	}
+	defer conn.CloseWithError(0, "")
+	stream, err := conn.AcceptUniStream(ctx)
+	if err != nil {
+		return "", err
+	}
+	line, err := bufio.NewReader(stream).ReadString('\n')
+	return strings.TrimSpace(line), err
+}
+
+// dnsAnswer asks the case's server for the A record of its query.
+func dnsAnswer(s session, c probeCase, timeout time.Duration) (string, error) {
+	builder := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 0x5151, RecursionDesired: true})
+	builder.StartQuestions()
+	builder.Question(dnsmessage.Question{Name: dnsmessage.MustNewName(c.Query + "."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET})
+	query, _ := builder.Finish()
+	var f io.ReadWriteCloser
+	var err error
+	if c.TCP {
+		f, err = s.tcp(c.Target, timeout)
+		query = append([]byte{byte(len(query) >> 8), byte(len(query))}, query...)
+	} else {
+		f, err = s.udp(c.Target, timeout)
+	}
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	answer := make([]byte, 4096)
+	var n int
+	err = within(min(timeout, 3*time.Second), func() { f.Close() }, func() (err error) {
+		if _, err = f.Write(query); err == nil {
+			n, err = f.Read(answer)
+		}
+		return
+	})
+	if err != nil {
+		return "", err
+	}
+	if c.TCP && n >= 2 {
+		answer = answer[2:n]
+	} else {
+		answer = answer[:n]
+	}
+	var parser dnsmessage.Parser
+	header, err := parser.Start(answer)
+	if err != nil || header.ID != 0x5151 {
+		return "", fmt.Errorf("not an answer to the query: %v", err)
+	}
+	parser.SkipAllQuestions()
+	got := ""
+	if resource, err := parser.Answer(); err == nil {
+		if a, ok := resource.Body.(*dnsmessage.AResource); ok {
+			got = net.IP(a.A[:]).String()
+		}
+	}
+	if got != c.Want {
+		return "answer " + got, fmt.Errorf("answer %q, want %q", got, c.Want)
+	}
+	return "answer " + got, nil
 }
 
 // probe runs the cases of a JSON file: the quick ones one after another (so each

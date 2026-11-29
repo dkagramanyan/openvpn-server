@@ -7,6 +7,10 @@
 #           + fd00:77::/64   the LAN DNS server the VPN pushes (.53), and two routers:
 #     inet   (.11)  the internet: 198.51.100.10 and 2001:db8:51::10 behind it
 #     fakeip (.12)  the LAN router's proxy range 198.18.0.0/15: TCP only, UDP is dropped
+#     meta   (.13)  198.51.100.20: a server's real address (TLS and QUIC on 443); the
+#                   router proxies its name meta.test (FakeIP 198.18.0.5)
+#     banner (.14)  198.51.100.21: TCP 443 where the server speaks first
+# The LAN DNS server also answers DNS to 8.8.8.8, as the LAN router does for any address.
 # The server has no route to 2001:db8:dead::/64 (a host without IPv6 internet).
 set -euo pipefail
 SRC=${PARITY_SRC:-$1/src} WORK=$1/openvpn OUT=$1/parity
@@ -59,12 +63,17 @@ target() {
 }
 target inet 11 "198.51.100.10/32 2001:db8:51::10/128" -tcp-ports 443,80,5222,8080,25 -tls-ports 8443 -udp-ports 443,3478,50000
 target fakeip 12 "198.18.0.5/32" -tcp-ports 443,5222 -udp-silent 443
+target meta 13 "198.51.100.20/32" -tcp-ports 443 -quic-ports 443
+target banner 14 "198.51.100.21/32" -banner-ports 443
 target lan 10 "" -tcp-ports 443 -tls-ports 8443 -udp-ports 3478
-target dns 53 "" -records "inet.test=198.51.100.10,dual.test=198.51.100.10,dual.test=2001:db8:51::10,\
+target dns 53 "8.8.8.8/32" -records "inet.test=198.51.100.10,dual.test=198.51.100.10,dual.test=2001:db8:51::10,\
 halfdead.test=198.51.100.10,halfdead.test=2001:db8:dead::10,v6only.test=2001:db8:51::10,\
-fake.test=198.18.0.5,nas.home.test=$LAN.10"
+fake.test=198.18.0.5,nas.home.test=$LAN.10,meta.test=198.18.0.5,meta-direct.test=198.51.100.20"
 ip route add 198.51.100.0/24 via $LAN.11
+ip route add 198.51.100.20/32 via $LAN.13
+ip route add 198.51.100.21/32 via $LAN.14
 ip route add 198.18.0.0/15 via $LAN.12
+ip route add 8.8.8.8/32 via $LAN.53
 ip -6 route add 2001:db8:51::/64 via fd00:77::11
 for _ in $(seq 30); do nslookup inet.test $DNS >/dev/null 2>&1 && break; sleep 0.5; done
 nslookup inet.test $DNS >/dev/null 2>&1 || fail "the test DNS server does not answer"
