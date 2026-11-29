@@ -96,6 +96,10 @@ func (s *relayServer) watch(ctx context.Context, token string, addr netip.Addr, 
 }
 
 func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, dohPath) {
+		s.serveDNS(w, r) // the phone's DNS over HTTPS (dns.go): not a flow
+		return
+	}
 	flow := s.activity.begin()
 	defer flow.finish()
 	r = r.WithContext(context.WithValue(r.Context(), flowKey{}, flow))

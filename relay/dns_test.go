@@ -1,19 +1,32 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/dns/dnsmessage"
+	"golang.org/x/net/http2"
 )
+
+// stubTruncates: the stub's UDP answers come truncated.
+var stubTruncates atomic.Bool
 
 // stubResolver answers every A query with 198.18.0.9 (a FakeIP, as the LAN
 // router does), over UDP and TCP on one loopback port.
@@ -44,7 +57,11 @@ func stubResolver(t *testing.T) netip.AddrPort {
 			if err != nil {
 				return
 			}
-			udp.WriteTo(fakeAnswer(b[:n]), peer)
+			answer := fakeAnswer(b[:n])
+			if stubTruncates.Load() && len(answer) > 2 {
+				answer[2] |= 0x02 // TC: ask again over TCP
+			}
+			udp.WriteTo(answer, peer)
 		}
 	}()
 	go func() {
@@ -222,5 +239,149 @@ func TestIdleDNSOverTCPCloses(t *testing.T) {
 			t.Fatalf("%s: status %d, or the idle flow stays open", path, flow.status)
 		}
 		flow.close()
+	}
+}
+
+// doh asks the relay's DNS over HTTPS endpoint over "gateway", "h2" or "h3".
+func (fx *relayFixture) doh(path, method, credential string, query []byte, cert *tls.Certificate) (int, []byte) {
+	t := fx.t
+	t.Helper()
+	clientTLS := fx.serverTLS.Clone()
+	if cert != nil {
+		clientTLS.Certificates = []tls.Certificate{*cert}
+	}
+	address := fx.origin + "/dns-query/" + url.PathEscape(credential)
+	var rt http.RoundTripper
+	switch path {
+	case "h3":
+		clientTLS.NextProtos = []string{http3.NextProtoH3}
+		tr := &http3.Transport{TLSClientConfig: clientTLS}
+		defer tr.Close()
+		rt = tr
+	case "gateway":
+		address = "http" + strings.TrimPrefix(address, "https")
+		tr := &http2.Transport{AllowHTTP: true, DialTLSContext: func(ctx context.Context, network, _ string, _ *tls.Config) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, fx.gateway)
+		}}
+		defer tr.CloseIdleConnections()
+		rt = tr
+	default:
+		clientTLS.NextProtos = []string{"h2"}
+		tr := &http2.Transport{TLSClientConfig: clientTLS}
+		defer tr.CloseIdleConnections()
+		rt = tr
+	}
+	var req *http.Request
+	if method == http.MethodGet {
+		req, _ = http.NewRequest(method, address+"?dns="+base64.RawURLEncoding.EncodeToString(query), nil)
+	} else {
+		req, _ = http.NewRequest(method, address, bytes.NewReader(query))
+		req.Header.Set("Content-Type", "application/dns-message")
+	}
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == 200 && resp.Header.Get("Content-Type") != "application/dns-message" {
+		t.Fatalf("content type %q", resp.Header.Get("Content-Type"))
+	}
+	return resp.StatusCode, body
+}
+
+// The phone's DNS over HTTPS: the relay's own credential in the path, this
+// host's resolver's answers, no flow in the activity log and no secret in the log.
+func TestDNSOverHTTPS(t *testing.T) {
+	server := dnsServer
+	t.Cleanup(func() { dnsServer = server }) // after the relay below has stopped
+	resolver := stubResolver(t)
+	dnsServer = func() netip.AddrPort { return resolver }
+	var logs syncBuffer
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	fx := newRelayFixture(t, func(s *relayServer) { s.activity.debug = true })
+	fx.allow(false, "full")
+	id := uint16(0)
+	for _, path := range []string{"gateway", "h2", "h3"} {
+		for _, method := range []string{"POST", "GET"} {
+			id++
+			status, answer := fx.doh(path, method, "full:secret", dnsQuery(t, id, "i.instagram.com."), nil)
+			if status != 200 || fakeAddress(answer, id) != "198.18.0.9" {
+				t.Fatalf("%s %s: status %d, answer %x", path, method, status, answer)
+			}
+		}
+		if status, _ := fx.doh(path, "POST", "full:other", dnsQuery(t, 1, "i.instagram.com."), nil); status != 403 {
+			t.Fatalf("%s: a wrong credential gets %d", path, status)
+		}
+		for _, method := range []string{"POST", "GET"} {
+			if status, _ := fx.doh(path, method, "full:secret", []byte("not DNS"), nil); status != 400 {
+				t.Fatalf("%s %s: a malformed message gets %d", path, method, status)
+			}
+		}
+	}
+	if status, _ := fx.doh("h2", "POST", "full:secret", make([]byte, 65536), nil); status != 413 {
+		t.Fatalf("a message over 65535 bytes gets %d", status)
+	}
+	if status, _ := fx.doh("h2", "PUT", "full:secret", dnsQuery(t, 1, "i.instagram.com."), nil); status != 405 {
+		t.Fatalf("PUT gets %d", status)
+	}
+	// A truncated UDP answer: the whole one comes over TCP.
+	stubTruncates.Store(true)
+	status, answer := fx.doh("h2", "POST", "full:secret", dnsQuery(t, 99, "i.instagram.com."), nil)
+	stubTruncates.Store(false)
+	if status != 200 || fakeAddress(answer, 99) != "198.18.0.9" || answer[2]&0x02 != 0 {
+		t.Fatalf("truncated: status %d, answer %x", status, answer)
+	}
+	// No resolver: 502.
+	dnsServer = func() netip.AddrPort { return netip.MustParseAddrPort("127.0.0.1:1") }
+	dohTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { dohTimeout = 3 * time.Second })
+	if status, _ := fx.doh("h2", "POST", "full:secret", dnsQuery(t, 1, "i.instagram.com."), nil); status != 502 {
+		t.Fatalf("no resolver: status %d", status)
+	}
+	counts := fx.s.metrics.snapshot()
+	if counts["doh_queries_total"] != uint64(7) || counts["doh_denied_total"] != uint64(3) || counts["doh_failures_total"] != uint64(9) {
+		t.Fatalf("metrics %v", counts)
+	}
+	if events := readActivity(t, fx.s.activity, "/status").Events; len(events) != 0 {
+		t.Fatalf("DNS queries are in the activity log: %+v", events)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "relay doh client=full name=i.instagram.com. type=TypeA rcode=0") || strings.Contains(out, "secret") {
+		t.Fatalf("log:\n%s", out)
+	}
+}
+
+// A device-bound credential in the path needs its certificate, as in a CONNECT.
+func TestDNSOverHTTPSDeviceBound(t *testing.T) {
+	server := dnsServer
+	t.Cleanup(func() { dnsServer = server }) // after the relay below has stopped
+	resolver := stubResolver(t)
+	dnsServer = func() netip.AddrPort { return resolver }
+	fx := newRelayFixture(t, nil)
+	cert, fingerprint := deviceIdentity(t, "phone")
+	other, _ := deviceIdentity(t, "other")
+	fx.setPolicy(func(r *http.Request) (int, policy) {
+		if r.Header.Get("Authorization") == "Bearer device:abcdefgh12" && r.Header.Get("X-Relay-Device") == fingerprint {
+			return 200, policy{Client: "alice", CredentialID: "device:abcdefgh12", URL: fx.origin, CIDRs: []string{"0.0.0.0/0"}}
+		}
+		return 403, policy{}
+	})
+	query := dnsQuery(t, 7, "i.instagram.com.")
+	for _, path := range []string{"h2", "h3"} {
+		if status, answer := fx.doh(path, "POST", "device:abcdefgh12", query, &cert); status != 200 || fakeAddress(answer, 7) != "198.18.0.9" {
+			t.Fatalf("%s with the certificate: status %d", path, status)
+		}
+		if status, _ := fx.doh(path, "POST", "device:abcdefgh12", query, nil); status != 403 {
+			t.Fatalf("%s without a certificate: status %d", path, status)
+		}
+		if status, _ := fx.doh(path, "POST", "device:abcdefgh12", query, &other); status != 403 {
+			t.Fatalf("%s with another certificate: status %d", path, status)
+		}
+	}
+	// Through the gateway no certificate is visible.
+	if status, _ := fx.doh("gateway", "POST", "device:abcdefgh12", query, nil); status != 403 {
+		t.Fatalf("gateway: status %d", status)
 	}
 }

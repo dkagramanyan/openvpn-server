@@ -2,11 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"io"
+	"log"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"strings"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // DNS as over OpenVPN. A phone on the VPN asks the DNS server it was given (or
@@ -74,4 +82,123 @@ type dnsFlowKey struct{}
 func dnsFlow(ctx context.Context) bool {
 	local, _ := ctx.Value(dnsFlowKey{}).(bool)
 	return local
+}
+
+// DNS over HTTPS (RFC 8484) for the phone's own lookups. On mobile data a phone
+// resolves a name with the carrier's DNS before it relays the connection, and a
+// carrier that refuses a name stops that connection before the relay sees it.
+// A profile with DNS settings (APPLE_RELAY_DNS) asks here instead and gets this
+// host's resolver, as over OpenVPN. The credential is the last part of the path,
+// what follows "Bearer " in a CONNECT, and is checked the same way, the device's
+// certificate included. The path is never logged.
+const dohPath = "/dns-query/"
+
+var dohTimeout = 3 * time.Second
+
+func (s *relayServer) serveDNS(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
+	fail := func(status int, counter, message string) {
+		s.metrics.observe(counter, time.Time{})
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, message, status)
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		w.Header().Set("Allow", "GET, POST")
+		fail(405, "doh_failures", "GET or POST required")
+		return
+	}
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		fail(503, "doh_failures", "Relay busy")
+		return
+	}
+	// r.URL.Path is unescaped already.
+	p, err := s.authorize(r.Context(), withDevice("Bearer "+strings.TrimPrefix(r.URL.Path, dohPath), requestDevice(r)))
+	if errors.Is(err, errAccessDenied) {
+		fail(403, "doh_denied", "Relay access denied")
+		return
+	} else if err != nil {
+		w.Header().Set("Retry-After", "1")
+		fail(503, "doh_failures", "Relay authorization temporarily unavailable")
+		return
+	}
+	var query []byte
+	if r.Method == http.MethodPost {
+		query, err = io.ReadAll(io.LimitReader(r.Body, 65536))
+	} else {
+		query, err = base64.RawURLEncoding.DecodeString(r.URL.Query().Get("dns"))
+	}
+	var parser dnsmessage.Parser
+	var question dnsmessage.Question
+	if err == nil && len(query) > 65535 {
+		fail(413, "doh_failures", "DNS message too large")
+		return
+	}
+	if err == nil {
+		if _, err = parser.Start(query); err == nil {
+			question, err = parser.Question()
+		}
+	}
+	if err != nil {
+		fail(400, "doh_failures", "Invalid DNS message")
+		return
+	}
+	answer, err := dnsExchange(query)
+	if err != nil {
+		fail(502, "doh_failures", "DNS unavailable")
+		return
+	}
+	s.metrics.observe("doh_queries", started)
+	if s.activity != nil && s.activity.debug {
+		log.Printf("relay doh client=%s name=%s type=%s rcode=%d ms=%d", p.Client, question.Name.String(), question.Type.String(), answer[3]&0x0f, time.Since(started).Milliseconds())
+	}
+	w.Header().Set("Content-Type", "application/dns-message")
+	w.Write(answer)
+}
+
+// dnsExchange sends one message to this host's resolver over UDP, and again
+// over TCP when the answer came truncated.
+func dnsExchange(query []byte) ([]byte, error) {
+	server := dnsServer().String()
+	conn, err := net.DialTimeout("udp", server, dohTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(dohTimeout))
+	if _, err := conn.Write(query); err != nil {
+		return nil, err
+	}
+	answer := make([]byte, 65535)
+	n, err := conn.Read(answer)
+	if err != nil {
+		return nil, err
+	}
+	if n < 12 {
+		return nil, errDNSFailed
+	}
+	if answer[2]&0x02 == 0 {
+		return answer[:n], nil
+	}
+	tcp, err := net.DialTimeout("tcp", server, dohTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer tcp.Close()
+	tcp.SetDeadline(time.Now().Add(dohTimeout))
+	if _, err := tcp.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(query))), query...)); err != nil {
+		return nil, err
+	}
+	if _, err := io.ReadFull(tcp, answer[:2]); err != nil {
+		return nil, err
+	}
+	n = int(binary.BigEndian.Uint16(answer))
+	if n < 12 {
+		return nil, errDNSFailed
+	}
+	_, err = io.ReadFull(tcp, answer[:n])
+	return answer[:n], err
 }
