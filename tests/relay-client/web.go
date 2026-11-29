@@ -92,6 +92,11 @@ func (siteConn) SetWriteDeadline(time.Time) error { return nil }
 // that fails is sent once more on a new connection.
 func visits(o options, dns, site string, count, pageBytes int, idle, timeout, limit time.Duration) {
 	s := newSession(o, dns)
+	defer func() { // a phone that is done closes its connection to the relay
+		if relay, ok := s.(interface{ close() }); ok {
+			relay.close()
+		}
+	}()
 	host, _, _ := net.SplitHostPort(site)
 	sessions := tls.NewLRUClientSessionCache(64)
 	for visit := 1; visit <= count; visit++ {
@@ -221,6 +226,17 @@ func visits(o options, dns, site string, count, pageBytes int, idle, timeout, li
 		if failure != nil { // a second visit would only wait as long again
 			return
 		}
+	}
+}
+
+func (s *h2Session) close() { s.tr.CloseIdleConnections(); time.Sleep(100 * time.Millisecond) }
+
+func (s *h3Session) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.tcpQC != nil {
+		s.tcpQC.CloseWithError(0, "")
+		time.Sleep(100 * time.Millisecond) // the close leaves with the next packet
 	}
 }
 
