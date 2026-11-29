@@ -49,6 +49,8 @@ type options struct {
 	seconds                                                    float64
 }
 
+func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
+
 func main() {
 	if len(os.Args) < 2 {
 		log.Fatal("usage: relay-client connect|bench|serve|policy [flags]")
@@ -85,6 +87,15 @@ func main() {
 	flags.StringVar(&cases, "cases", "", "probe: JSON file of cases")
 	flags.StringVar(&dns, "dns", "", "probe -via direct: DNS server address:port")
 	flags.Float64Var(&timeout, "timeout", 6, "probe: seconds to wait for each step")
+	var webPorts, site string
+	var visitCount, pageBytes int
+	var idle, limit float64
+	flags.StringVar(&webPorts, "web-ports", "", "target: HTTPS ports of the web site (web.go)")
+	flags.StringVar(&site, "site", "", "visit: the web site's host:port")
+	flags.IntVar(&visitCount, "visits", 2, "visit: how many, on the same path")
+	flags.IntVar(&pageBytes, "page", 2<<20, "visit: bytes of the page, and of the upload")
+	flags.Float64Var(&idle, "idle", 0, "visit: seconds without traffic between the visits")
+	flags.Float64Var(&limit, "limit", 40, "visit: seconds until a visit has failed")
 	flags.Parse(os.Args[2:])
 	switch mode {
 	case "connect":
@@ -110,7 +121,10 @@ func main() {
 	case "policy":
 		stubPolicy(listen, origin)
 	case "target":
+		webTarget(webPorts)
 		target(tcpPorts, tlsPorts, udpPorts, silentPorts, quicPorts, bannerPorts, records)
+	case "visit":
+		visits(o, dns, site, visitCount, pageBytes, seconds(idle), seconds(timeout), seconds(limit))
 	case "probe":
 		probe(o, cases, dns, time.Duration(timeout*float64(time.Second)))
 	default:

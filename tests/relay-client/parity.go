@@ -461,7 +461,9 @@ func (s *h3Session) dial(timeout time.Duration) (*quic.Conn, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	return quic.DialAddr(ctx, s.o.address(), config, &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 10 * time.Second,
+	// InitialPacketSize 1200 (QUIC's minimum): the client's own packets fit any path
+	// the tests set up, so what fails on a small path is the relay's side.
+	return quic.DialAddr(ctx, s.o.address(), config, &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 10 * time.Second, InitialPacketSize: 1200,
 		InitialStreamReceiveWindow: 1 << 20, MaxStreamReceiveWindow: 8 << 20, InitialConnectionReceiveWindow: 2 << 20, MaxConnectionReceiveWindow: 32 << 20})
 }
 
@@ -892,17 +894,9 @@ func dnsAnswer(s session, c probeCase, timeout time.Duration) (string, error) {
 	return "answer " + got, nil
 }
 
-// probe runs the cases of a JSON file: the quick ones one after another (so each
-// time is its own), the long idle flows beside them, then the heavy ones.
-func probe(o options, casesPath, dns string, timeout time.Duration) {
-	data, err := os.ReadFile(casesPath)
-	if err != nil {
-		log.Fatal(err)
-	}
-	var cases []probeCase
-	if err := json.Unmarshal(data, &cases); err != nil {
-		log.Fatal(err)
-	}
+// newSession opens one access path: direct (the sockets of an OpenVPN client,
+// names from the DNS server the VPN pushes) or the relay over h2 / h3.
+func newSession(o options, dns string) session {
 	var s session
 	switch o.via {
 	case "direct":
@@ -927,6 +921,21 @@ func probe(o options, casesPath, dns string, timeout time.Duration) {
 	default:
 		log.Fatalf("unknown path %q", o.via)
 	}
+	return s
+}
+
+// probe runs the cases of a JSON file: the quick ones one after another (so each
+// time is its own), the long idle flows beside them, then the heavy ones.
+func probe(o options, casesPath, dns string, timeout time.Duration) {
+	data, err := os.ReadFile(casesPath)
+	if err != nil {
+		log.Fatal(err)
+	}
+	var cases []probeCase
+	if err := json.Unmarshal(data, &cases); err != nil {
+		log.Fatal(err)
+	}
+	s := newSession(o, dns)
 	var output sync.Mutex
 	run := func(c probeCase) {
 		started := time.Now()

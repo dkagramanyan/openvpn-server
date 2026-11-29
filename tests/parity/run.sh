@@ -6,6 +6,10 @@
 # when the relay takes long to refuse.
 #
 #   tests/parity/run.sh               build, run, print the table, remove the container
+#   PARITY_MOBILE=1 tests/parity/run.sh  also a web site visited over paths like a phone's:
+#                                     delay and loss, small MTU, NAT rebinding, UDP blocked,
+#                                     lossy or slow (mobile.sh; about ten minutes more);
+#                                     PARITY_MOBILE=only: without the cases
 #   PARITY_KEEP=1 tests/parity/run.sh keep the container (and its image cache): the next
 #                                     run reuses it; remove with: docker rm -f -v ovpn-parity
 #
@@ -34,4 +38,4 @@ RUN=/srv/run-$(date +%s)
 git -C "$ROOT" ls-files -co --exclude-standard -z | tar -C "$ROOT" --ignore-failed-read --null -T - -cf - \
     | docker exec -i "$NAME" sh -c "mkdir -p $RUN/src && tar -C $RUN/src -xf -"
 
-docker exec "$NAME" sh $RUN/src/tests/parity/inside.sh $RUN
+docker exec -e PARITY_MOBILE="${PARITY_MOBILE:-}" -e PARITY_PROFILES="${PARITY_PROFILES:-}" -e PARITY_RELAY_ENV="${PARITY_RELAY_ENV:-}" "$NAME" sh $RUN/src/tests/parity/inside.sh $RUN

@@ -348,6 +348,24 @@ gateway still forwarding TCP 8443).
    (and the same two lines in `/etc/sysctl.d/`). A host firewall must let in
    TCP and UDP 8443.
 
+**Packet size on HTTP/3.** The relay's QUIC packets to a device start at 1280
+bytes of UDP payload (an IPv4 packet of 1308 bytes; 1328 as IPv6 for a phone
+behind its carrier's NAT64), and path MTU discovery raises that to at most 1452
+with probe packets. A path that takes less than the starting size and sends no
+ICMP message about it carries the small packets only: the handshake fails and
+the device uses HTTP/2 (TCP, where the device names its segment size). Nothing
+lowers the size again while the device keeps its address, so a path that gets
+smaller under an open connection stalls its larger answers (quic-go has no
+black-hole detection). The log shows both: the connection's `mtu`, `lost` and
+`pto`, and flows whose `bytes_down` stay above `down_sent`. Two settings in
+`.env`, both empty by default: `APPLE_RELAY_QUIC_INITIAL_PACKET` (1200-1452)
+is the starting size - 1200 fits every path QUIC may use at all, at the price
+of UDP flows that cannot carry a 1200-byte QUIC packet of an app until
+discovery has raised the size; `APPLE_RELAY_QUIC_MAX_PACKET` turns discovery
+off and keeps the packets at one size (the starting size, or this value when
+no starting size is set), e.g. `1280`: about a tenth more packets than at
+1452, and no dependence on the path staying as large as it was.
+
 The **Relay** page shows which listeners are open (HTTP/2 direct or through the
 gateway), the certificate's names and days left, and every relay session shows
 `h3` or `h2`. `APPLE_RELAY_HTTP2_TLS_BIND=off` sends HTTP/2 through the gateway

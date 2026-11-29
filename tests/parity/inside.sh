@@ -35,6 +35,7 @@ retry docker build -q -t openvpn-ui:local -f "$SRC/ui/Dockerfile" "$SRC" >/dev/n
 retry docker build -q -t openvpn-apple-relay:local -f "$SRC/relay/Dockerfile" "$SRC" >/dev/null
 retry docker build -q -t openvpn-relay-client:parity "$SRC/tests/relay-client" >/dev/null
 docker image inspect postgres:18.7-alpine >/dev/null 2>&1 || retry docker pull -q postgres:18.7-alpine >/dev/null
+[ -z "${PARITY_MOBILE:-}" ] || retry docker build -q -t parity-carrier:local -f "$SRC/tests/parity/carrier.Dockerfile" "$SRC/tests/parity" >/dev/null
 
 say "Networks and destinations"
 mkdir -p $WORK $OUT/out
@@ -68,7 +69,8 @@ target banner 14 "198.51.100.21/32" -banner-ports 443
 target lan 10 "" -tcp-ports 443 -tls-ports 8443 -udp-ports 3478
 target dns 53 "8.8.8.8/32" -records "inet.test=198.51.100.10,dual.test=198.51.100.10,dual.test=2001:db8:51::10,\
 halfdead.test=198.51.100.10,halfdead.test=2001:db8:dead::10,v6only.test=2001:db8:51::10,\
-fake.test=198.18.0.5,nas.home.test=$LAN.10,meta.test=198.18.0.5,meta-direct.test=198.51.100.20"
+fake.test=198.18.0.5,nas.home.test=$LAN.10,meta.test=198.18.0.5,meta-direct.test=198.51.100.20,\
+web.test=198.18.0.6,web-direct.test=198.51.100.30"
 ip route add 198.51.100.0/24 via $LAN.11
 ip route add 198.51.100.20/32 via $LAN.13
 ip route add 198.51.100.21/32 via $LAN.14
@@ -83,6 +85,10 @@ say "Start the service"
 # server, the one the VPN pushes to its clients.
 sed -i "s/1\.1\.1\.1/$DNS/g" server.conf
 printf 'OPENVPN_ADMIN_PASSWORD=e2e-password\nOVPN_PUBLIC_HOST=%s\n' "$NET.1" > .env
+# The mobile-path comparison reads every flow's line in the relay's log.
+[ -z "${PARITY_MOBILE:-}" ] || echo APPLE_RELAY_DEBUG=1 >> .env
+# PARITY_RELAY_ENV="APPLE_RELAY_QUIC_MAX_PACKET=1280 ...": more settings for the relay.
+for setting in ${PARITY_RELAY_ENV:-}; do echo "$setting" >> .env; done
 docker run --rm -v $WORK:/etc/openvpn --entrypoint python openvpn-ui:local /etc/openvpn/bin/setup-env.py
 # The relay's own certificate: HTTP/2 and HTTP/3 straight from the devices on :8443.
 mkdir -p relay-tls
@@ -137,6 +143,14 @@ done
 docker exec gina-vpn ip -4 -o addr show tun0 | has -E 'inet 10\.8\.0\.(1[3-9][0-9]|12[89]|2[0-4][0-9]|25[0-4])/' \
     || fail "the guest is not in the guest range"
 
+# PARITY_MOBILE=1: after the cases, a web site over paths like a phone's (mobile.sh);
+# PARITY_MOBILE=only: without the cases.
+if [ "${PARITY_MOBILE:-}" = only ]; then
+    . "$SRC/tests/parity/mobile.sh"
+    docker run --rm -v $OUT:/parity:ro --entrypoint python openvpn-ui:local /parity/mobile_report.py /parity/mobile
+    exit
+fi
+
 say "The same cases over OpenVPN, the relay over HTTP/2 and the relay over HTTP/3"
 for role in full:fiona guest:gina; do
     name=${role#*:} role=${role%%:*}
@@ -151,4 +165,10 @@ done
 wait
 cat $OUT/out/*.log >&2
 docker compose exec -T apple-relay wget -qO- http://127.0.0.1:8446/status > $OUT/out/relay-status.json 2>/dev/null || true
-docker run --rm -v $OUT:/parity:ro --entrypoint python openvpn-ui:local /parity/report.py /parity/out
+cases=0
+docker run --rm -v $OUT:/parity:ro --entrypoint python openvpn-ui:local /parity/report.py /parity/out || cases=$?
+if [ -n "${PARITY_MOBILE:-}" ]; then
+    . "$SRC/tests/parity/mobile.sh"
+    docker run --rm -v $OUT:/parity:ro --entrypoint python openvpn-ui:local /parity/mobile_report.py /parity/mobile || cases=$?
+fi
+exit $cases
