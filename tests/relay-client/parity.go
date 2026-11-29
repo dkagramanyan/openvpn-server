@@ -820,9 +820,10 @@ func quicVia(s session, c probeCase, timeout time.Duration) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
 	tr := &quic.Transport{Conn: flowPacketConn{f}}
-	defer tr.Close()
+	// The flow first: the transport's Close waits for its read, which only the
+	// flow's end returns (a UDP socket without a deadline would block forever).
+	defer func() { f.Close(); tr.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	conn, err := tr.Dial(ctx, &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 443}, &tls.Config{ServerName: c.SNI, NextProtos: []string{"h3"}, InsecureSkipVerify: true},
@@ -929,7 +930,25 @@ func probe(o options, casesPath, dns string, timeout time.Duration) {
 	var output sync.Mutex
 	run := func(c probeCase) {
 		started := time.Now()
-		detail, err := runCase(s, c, timeout)
+		// A hard deadline for every case: a step that blocks must not stop the run.
+		limit := 4*timeout + time.Duration(c.Seconds*float64(time.Second))
+		if c.Kind == "bulk" || c.Kind == "many" {
+			limit += 2 * time.Minute
+		}
+		type result struct {
+			detail string
+			err    error
+		}
+		finished := make(chan result, 1)
+		go func() { detail, err := runCase(s, c, timeout); finished <- result{detail, err} }()
+		var detail string
+		var err error
+		select {
+		case r := <-finished:
+			detail, err = r.detail, r.err
+		case <-time.After(limit):
+			detail, err = fmt.Sprintf("the case hung for %s", limit), errTimeout
+		}
 		outcome, why := classify(err)
 		if why != "" {
 			detail = strings.TrimSpace(detail + " " + why)
