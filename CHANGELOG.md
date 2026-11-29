@@ -1,6 +1,29 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 2.13.4 - 2026-11-29
+
+Over OpenVPN a phone asks the LAN router for every name and gets its FakeIP
+answers, so every app follows the router's rules. Over the relay apps that
+resolve names themselves (Instagram) got real addresses and took another route;
+search and profiles did not load.
+
+* **Relay: DNS like on the VPN.** UDP and TCP to port 53 at any address
+  (8.8.8.8, an IPv6 server, a name) are answered by this server's resolver,
+  for guests too: an app that asks a public DNS server gets the LAN router's
+  answers (FakeIP for the names the router proxies). Shown as `dns=local`.
+* **Relay: apps that dial addresses themselves follow the router's rules.**
+  TCP to an IPv4 address on 443 whose TLS server name resolves into the
+  router's range (`APPLE_RELAY_UDP_REFUSED`, 198.18.0.0/15 by default) goes by
+  that name (`sni=<name>`); QUIC to such an address is refused once the server
+  name in its first packets is read (`udp_unavailable`, `sni=<name>`), so the
+  app goes to TCP, as over OpenVPN. Other addresses are carried as before; a
+  server that speaks first on 443 waits 300 ms. With
+  `APPLE_RELAY_UDP_REFUSED=off` none of this applies.
+* `tests/parity`: rows for DNS at any address and for an app that dials the
+  real address of a proxied name (QUIC, then TLS); every probe case has a
+  deadline.
+
 ## 2.13.3 - 2026-11-29
 
 * **Relay: IPv6 addresses the server cannot reach are followed by name.** A TCP

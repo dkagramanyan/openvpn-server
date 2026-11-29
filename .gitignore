@@ -18,3 +18,7 @@ config/router/
 config/acme/
 xui/
 tests/iphone/report.tar.gz
+
+# Relay captures copied from the server: never commit them.
+/logs
+/relay-now.log
