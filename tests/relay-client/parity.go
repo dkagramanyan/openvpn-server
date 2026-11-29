@@ -48,6 +48,12 @@ import (
 // a proxy that takes TCP only); and a DNS server for records "name=address,..."
 // over UDP and TCP. UDP sockets are bound per local address, so an answer
 // leaves from the address that was asked.
+// clientInitialPacket is the size of the client's own first QUIC packets: 0 is
+// quic-go's 1280, which carries a 1200-byte UDP payload at once (the probe
+// cases); visits use 1200, QUIC's minimum, so that what fails on a small path
+// is the relay's side.
+var clientInitialPacket uint16
+
 func target(tcpPorts, tlsPorts, udpPorts, silentPorts, quicPorts, bannerPorts, records string) {
 	for _, port := range strings.Fields(strings.ReplaceAll(tlsPorts, ",", " ")) {
 		listener, err := tls.Listen("tcp", ":"+port, &tls.Config{Certificates: []tls.Certificate{selfSigned()}})
@@ -461,9 +467,7 @@ func (s *h3Session) dial(timeout time.Duration) (*quic.Conn, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	// InitialPacketSize 1200 (QUIC's minimum): the client's own packets fit any path
-	// the tests set up, so what fails on a small path is the relay's side.
-	return quic.DialAddr(ctx, s.o.address(), config, &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 10 * time.Second, InitialPacketSize: 1200,
+	return quic.DialAddr(ctx, s.o.address(), config, &quic.Config{EnableDatagrams: true, KeepAlivePeriod: 10 * time.Second, InitialPacketSize: clientInitialPacket,
 		InitialStreamReceiveWindow: 1 << 20, MaxStreamReceiveWindow: 8 << 20, InitialConnectionReceiveWindow: 2 << 20, MaxConnectionReceiveWindow: 32 << 20})
 }
 

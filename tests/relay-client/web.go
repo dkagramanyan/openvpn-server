@@ -91,6 +91,7 @@ func (siteConn) SetWriteDeadline(time.Time) error { return nil }
 // on new connections, over the same relay connection (or tunnel). A request
 // that fails is sent once more on a new connection.
 func visits(o options, dns, site string, count, pageBytes int, idle, timeout, limit time.Duration) {
+	clientInitialPacket = 1200
 	s := newSession(o, dns)
 	defer func() { // a phone that is done closes its connection to the relay
 		if relay, ok := s.(interface{ close() }); ok {
