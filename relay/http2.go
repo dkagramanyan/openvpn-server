@@ -256,10 +256,11 @@ var udpBuffers = sync.Pool{New: func() any { return make([]byte, 1+maxUDPPayload
 // Unknown capsules/contexts and oversized UDP datagrams are discarded without
 // allocating according to an untrusted capsule length.
 func capsulesToUDP(reader io.Reader, conn *net.UDPConn) error {
-	return countedCapsulesToUDP(reader, conn, nil)
+	return countedCapsulesToUDP(reader, conn, nil, nil)
 }
 
-func countedCapsulesToUDP(reader io.Reader, conn *net.UDPConn, flow *flowLog) error {
+// gate: nil, or the first datagrams wait for their QUIC server name (quic.go).
+func countedCapsulesToUDP(reader io.Reader, conn *net.UDPConn, gate *quicGate, flow *flowLog) error {
 	parser := http3.NewCapsuleParser(reader)
 	buffer := make([]byte, maxUDPPayload)
 	for {
@@ -287,7 +288,7 @@ func countedCapsulesToUDP(reader io.Reader, conn *net.UDPConn, flow *flowLog) er
 		if _, err := io.ReadFull(capsule, payload); err != nil {
 			return err
 		}
-		n, err := conn.Write(payload)
+		n, err := gate.write(conn, payload)
 		flow.add(int64(n), 0)
 		if err != nil {
 			return err
@@ -297,9 +298,10 @@ func countedCapsulesToUDP(reader io.Reader, conn *net.UDPConn, flow *flowLog) er
 }
 
 func (s *relayServer) proxyHTTP2UDP(w http.ResponseWriter, r *http.Request, conn *net.UDPConn,
-	token string, addr netip.Addr, origin string) {
+	token string, addr netip.Addr, origin string, gate *quicGate) {
 	abort, finish := s.watchHTTP2(w, r, conn, token, addr, origin)
 	defer finish()
+	gate.resetWith(abort)
 	w.Header().Set(http3.CapsuleProtocolHeader, "?1")
 	w.WriteHeader(http.StatusOK)
 	rc := http.NewResponseController(w)
@@ -310,7 +312,7 @@ func (s *relayServer) proxyHTTP2UDP(w http.ResponseWriter, r *http.Request, conn
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = countedCapsulesToUDP(r.Body, conn, flowFrom(r.Context()))
+		_ = countedCapsulesToUDP(r.Body, conn, gate, flowFrom(r.Context()))
 		conn.Close()
 	}()
 	// A burst (a QUIC download) arrives faster than one capsule per flush can

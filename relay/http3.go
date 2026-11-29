@@ -170,7 +170,7 @@ const udpIdle = 2 * time.Minute
 // HTTP/3 carries CONNECT-UDP payloads as QUIC datagrams with context ID 0
 // (RFC 9298). Both directions are counted, like on HTTP/2.
 func (s *relayServer) proxyHTTP3UDP(ctx context.Context, w http.ResponseWriter, conn *net.UDPConn,
-	token string, addr netip.Addr, origin string) {
+	token string, addr netip.Addr, origin string, gate *quicGate) {
 	flow := flowFrom(ctx)
 	// The response header goes out before the stream is taken (quic-go 0.66
 	// no longer sends it in HTTPStream).
@@ -189,6 +189,10 @@ func (s *relayServer) proxyHTTP3UDP(ctx context.Context, w http.ResponseWriter, 
 		})
 	}
 	defer closeFlow()
+	gate.resetWith(func() {
+		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeConnectError))
+		closeFlow()
+	})
 	go s.watch(ctx, token, addr, origin, closeFlow)
 	_ = conn.SetReadBuffer(1 << 20) // a download burst, as on HTTP/2
 	_ = conn.SetReadDeadline(time.Now().Add(udpIdle))
@@ -209,7 +213,7 @@ func (s *relayServer) proxyHTTP3UDP(ctx context.Context, w http.ResponseWriter, 
 			if contextID != 0 || len(data)-n > maxUDPPayload {
 				continue
 			}
-			sent, err := conn.Write(data[n:])
+			sent, err := gate.write(conn, data[n:])
 			flow.add(int64(sent), 0)
 			if err != nil {
 				return

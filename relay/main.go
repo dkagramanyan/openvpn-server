@@ -242,11 +242,20 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if dns && flow != nil {
 			flow.event.UpstreamError = "dns=local" // shown and saved with the flow
 		}
-		if r.ProtoMajor == 2 {
-			s.proxyHTTP2UDP(w, r, conn, token, addr.Addr(), p.URL)
-			return
+		// QUIC to an IPv4 address on 443 waits for its server name (quic.go).
+		var gate *quicGate
+		if !dns && s.literalByName(target) {
+			gate = &quicGate{conn: conn, proxied: func(name string) bool { return s.proxiedName(ctx, name) }}
 		}
-		s.proxyHTTP3UDP(ctx, w, conn, token, addr.Addr(), p.URL)
+		if r.ProtoMajor == 2 {
+			s.proxyHTTP2UDP(w, r, conn, token, addr.Addr(), p.URL, gate)
+		} else {
+			s.proxyHTTP3UDP(ctx, w, conn, token, addr.Addr(), p.URL, gate)
+		}
+		if gate != nil {
+			gate.stop()
+			s.logQUIC(flow, gate)
+		}
 		return
 	}
 	// TCP to an IPv4 address on 443 goes by its TLS server name when the router

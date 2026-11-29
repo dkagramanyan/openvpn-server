@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"net"
+	"net/netip"
 	"slices"
 	"sync"
 	"testing"
@@ -153,5 +154,173 @@ func TestQUICHelloInThreePacketsOutOfOrder(t *testing.T) {
 	h.add(packets[0])
 	if name, done := h.add(append(slices.Clone(packets[1]), packets[2]...)); !done || name != "graph.instagram.com" {
 		t.Fatalf("coalesced: %q %v", name, done)
+	}
+}
+
+// tunnelPacketConn lets a QUIC client run over a relay flow.
+type tunnelPacketConn struct {
+	capturePacketConn
+	flow *tunnel
+}
+
+func (c *tunnelPacketConn) WriteTo(b []byte, _ net.Addr) (int, error) { return len(b), c.flow.send(b) }
+func (c *tunnelPacketConn) ReadFrom(b []byte) (int, net.Addr, error) {
+	n, err := c.flow.recv(b)
+	return n, c.LocalAddr(), err
+}
+
+// QUIC to an IPv4 address on 443 is refused when its server name is one the
+// router proxies (a client sees it at once and can go to TCP), and carried
+// unchanged otherwise.
+func TestQUICToLiteralByServerName(t *testing.T) {
+	ip := localIP(t)
+	echo, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.ParseIP(ip)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	var mu sync.Mutex
+	var received [][]byte // what reached the destination, in order
+	reached := func(d []byte) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.IndexFunc(received, func(r []byte) bool { return bytes.Equal(r, d) })
+	}
+	go func() {
+		b := make([]byte, 65536)
+		for {
+			n, peer, err := echo.ReadFromUDP(b)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			received = append(received, bytes.Clone(b[:n]))
+			mu.Unlock()
+			echo.WriteToUDP(b[:n], peer)
+		}
+	}()
+	savedLookup, savedPort := lookup, literalPort
+	t.Cleanup(func() { lookup, literalPort = savedLookup, savedPort }) // after the relays below have stopped
+	lookup = &dnsCache{query: func(_ context.Context, host string) ([]netip.Addr, error) {
+		switch host {
+		case "i.instagram.com":
+			return []netip.Addr{netip.MustParseAddr(ip)}, nil
+		case "normal.test":
+			return []netip.Addr{netip.MustParseAddr("192.0.2.7")}, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}}
+	_, literalPort, _ = net.SplitHostPort(echo.LocalAddr().String())
+	proxied := clientInitials(t, "i.instagram.com", quic.Version1)
+	normal := clientInitials(t, "normal.test", quic.Version1)
+
+	// This host's address is the proxied range.
+	fx := newRelayFixture(t, func(s *relayServer) { s.proxied = []netip.Prefix{netip.MustParsePrefix(ip + "/32")} })
+	fx.allow(false, "full")
+	literal := net.JoinHostPort("192.0.2.1", literalPort)
+	for _, path := range []string{"gateway", "h2", "h3"} {
+		t.Run(path+"/proxied name", func(t *testing.T) {
+			started := time.Now()
+			flow := fx.connect(path, literal, true, "Bearer full:secret", nil)
+			defer flow.close()
+			if flow.status != 200 {
+				t.Fatalf("status %d", flow.status)
+			}
+			for _, d := range proxied {
+				flow.send(d)
+			}
+			if !flow.endsWithin(time.Second) {
+				t.Fatal("the flow stays open")
+			}
+			e := fx.finished(func(e flowEvent) bool {
+				return e.Target == literal && e.Time >= started.Unix() && e.Reason == "udp_unavailable"
+			})
+			if e.Status != 502 || e.UpstreamError != "sni=i.instagram.com" || e.BytesDown != 0 {
+				t.Fatalf("event %+v", e)
+			}
+		})
+		t.Run(path+"/a QUIC client fails at once", func(t *testing.T) {
+			flow := fx.connect(path, literal, true, "Bearer full:secret", nil)
+			defer flow.close()
+			conn := &tunnelPacketConn{capturePacketConn{closed: make(chan struct{})}, flow}
+			tr := &quic.Transport{Conn: conn}
+			defer tr.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			started := time.Now()
+			_, err := tr.Dial(ctx, &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 443},
+				&tls.Config{ServerName: "i.instagram.com", NextProtos: []string{"h3"}}, &quic.Config{})
+			if err == nil || time.Since(started) > time.Second {
+				t.Fatalf("dial: %v after %v", err, time.Since(started))
+			}
+			t.Logf("dial: %v after %v", err, time.Since(started))
+		})
+	}
+	for _, d := range proxied {
+		if reached(d) >= 0 {
+			t.Fatal("a refused flow's datagram reached the destination")
+		}
+	}
+
+	// The proxied range elsewhere: the datagrams go on, in order, unchanged.
+	fx = newRelayFixture(t, func(s *relayServer) { s.proxied = []netip.Prefix{netip.MustParsePrefix("198.18.0.0/15")} })
+	fx.allow(false, "full")
+	direct := echo.LocalAddr().String()
+	last := uint64(0)
+	for _, path := range []string{"gateway", "h2", "h3"} {
+		for _, c := range []struct {
+			name      string
+			datagrams [][]byte
+			wait      bool // held until quicWait
+			note      string
+		}{
+			{"another name", normal, false, "quic_sni=normal.test"},
+			{"half a hello", proxied[:1], true, "quic_unread=0x1"}, // forwarded once the wait is over
+			{"not QUIC", [][]byte{[]byte("STUN-ish payload")}, false, ""},
+		} {
+			t.Run(path+"/"+c.name, func(t *testing.T) {
+				mu.Lock()
+				received = nil
+				mu.Unlock()
+				started := time.Now()
+				flow := fx.connect(path, direct, true, "Bearer full:secret", nil)
+				defer flow.close()
+				for _, d := range c.datagrams {
+					flow.send(d)
+				}
+				// What reached the destination (an echo of a full-size QUIC packet
+				// does not fit an HTTP/3 datagram back).
+				for slices.ContainsFunc(c.datagrams, func(d []byte) bool { return reached(d) < 0 }) && time.Since(started) < 2*time.Second {
+					time.Sleep(5 * time.Millisecond)
+				}
+				if took := time.Since(started); took > quicWait+time.Second || c.wait != (took >= quicWait) {
+					t.Fatalf("at the destination after %v", took)
+				}
+				for i := range c.datagrams[1:] {
+					if reached(c.datagrams[i]) > reached(c.datagrams[i+1]) {
+						t.Fatal("out of order")
+					}
+				}
+				// The flow goes on (earlier echoes may come first).
+				if flow.send([]byte("later")) != nil {
+					t.Fatal("send")
+				}
+				for b := make([]byte, 2048); ; {
+					n, err := flow.readWithin(b, 2*time.Second)
+					if err != nil {
+						t.Fatalf("no echo later: %v", err)
+					}
+					if string(b[:n]) == "later" {
+						break
+					}
+				}
+				flow.close()
+				e := fx.finished(func(e flowEvent) bool { return e.Target == direct && e.Kind == "closed" && e.ID > last })
+				last = e.ID
+				if e.UpstreamError != c.note || e.Status != 200 {
+					t.Fatalf("event %+v", e)
+				}
+			})
+		}
 	}
 }
