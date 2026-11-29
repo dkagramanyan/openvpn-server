@@ -29,7 +29,12 @@ asks the home router and everything works.
 * **Profile signer**: accepts that payload as the last one, for the relay's own
   URL with the profile's own credential (and identity) only. Update the signer
   on the gateway before `APPLE_RELAY_DNS=1`; an older signer refuses the
-  profiles and downloads fail.
+  profiles and downloads fail. On a gateway that builds the signer from a
+  pinned revision: `PROFILE_SIGNER_SOURCE=https://github.com/dkagramanyan/openvpn-server.git#v2.13.6`
+  in its `.env`, then `sudo docker compose --profile profile-signing up -d --build`.
+* The start-up warning about TCP congestion control now also gives the
+  `modprobe` command: on a host without the `tcp_bbr` module loaded the
+  container cannot switch to BBR, and the relay over HTTP/2 stays on CUBIC.
 
 ## 2.13.5 - 2026-11-29
 

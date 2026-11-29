@@ -181,6 +181,7 @@ if [[ -n $OVPN_TCP_CONGESTION ]]; then
     sysctl -q -w net.ipv4.tcp_congestion_control="$OVPN_TCP_CONGESTION" 2>/dev/null || true
     if [[ $(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null) != "$OVPN_TCP_CONGESTION" ]]; then
         warn "TCP congestion control is $(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null), not $OVPN_TCP_CONGESTION: the relay over HTTP/2 and OpenVPN over TCP are slower on lossy networks. On the host:
+      sudo modprobe tcp_$OVPN_TCP_CONGESTION   (a container cannot load the module; persist it in /etc/modules-load.d/)
       sudo sysctl -w net.ipv4.tcp_congestion_control=$OVPN_TCP_CONGESTION   (persist it in /etc/sysctl.d/99-openvpn.conf)"
     fi
 fi
