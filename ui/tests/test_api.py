@@ -685,7 +685,7 @@ def test_dns_settings_in_the_profile_only_when_switched_on(client, configured, m
     from urllib.parse import quote
     from app.settings import settings
     profile, token = download(client)
-    assert len(profile["PayloadContent"]) == 1
+    assert len(profile["PayloadContent"]) == 1 and "ExcludedDomains" not in profile["PayloadContent"][0]
     monkeypatch.setattr(settings, "relay_dns", True)
     profile, new_token = download(client)
     relay_payload, dns = profile["PayloadContent"]
@@ -694,6 +694,8 @@ def test_dns_settings_in_the_profile_only_when_switched_on(client, configured, m
     assert dns["DNSSettings"] == {"DNSProtocol": "HTTPS", "AllowFailover": True, "ServerURL":
                                   configured["url"] + "/dns-query/" + quote(token.removeprefix("Bearer "), safe="")}
     assert ":" not in dns["DNSSettings"]["ServerURL"].rpartition("/")[2]
+    from urllib.parse import urlsplit
+    assert relay_payload["ExcludedDomains"] == [urlsplit(configured["url"]).hostname]
 
 
 def test_auth_and_csrf(client, configured):

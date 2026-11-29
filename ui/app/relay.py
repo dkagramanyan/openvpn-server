@@ -202,6 +202,8 @@ def profile(db, name: str) -> bytes:
                   "MatchDomains": []})   # everything goes through the relay
     content = [relay]
     if settings.relay_dns:
+        # The DNS server is this relay's own address: reached directly, never through the relay.
+        relay["ExcludedDomains"] = [urlsplit(config["url"]).hostname]
         dns = payload("com.apple.dnsSettings.managed", ".dns", title)
         dns["DNSSettings"] = dns_settings(config, token)
         content.append(dns)
@@ -284,6 +286,7 @@ def bound_profile(db, name: str, config: dict, *, device: str, code: str) -> byt
                   "MatchDomains": []})
     content = [acme, relay]
     if settings.relay_dns:
+        relay["ExcludedDomains"] = [urlsplit(config["url"]).hostname]
         dns = payload("com.apple.dnsSettings.managed", ".dns", str(uuid.uuid5(uuid.NAMESPACE_URL, identifier + ".dns")).upper())
         dns["DNSSettings"] = {**dns_settings(config, "device:" + device), "PayloadCertificateUUID": acme["PayloadUUID"]}
         content.append(dns)

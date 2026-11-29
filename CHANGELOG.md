@@ -24,8 +24,10 @@ asks the home router and everything works.
   ones too, carry a DNS settings payload (`com.apple.dnsSettings.managed`)
   that points at that address, with `AllowFailover` (the network's DNS when
   the relay's does not work; Apple lists the key for iOS 26 and later, an
-  earlier iOS has no such fallback). Installed profiles are unchanged. Not
-  tested on a phone yet.
+  earlier iOS has no such fallback). Installed profiles are unchanged. Such a
+  profile also excludes the relay's own host name from the relay
+  (`ExcludedDomains`), so the phone reaches its DNS directly. Not confirmed on
+  a phone yet.
 * **Profile signer**: accepts that payload as the last one, for the relay's own
   URL with the profile's own credential (and identity) only. Update the signer
   on the gateway before `APPLE_RELAY_DNS=1`; an older signer refuses the
