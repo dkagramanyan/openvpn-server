@@ -266,6 +266,46 @@ docker compose logs --tail=50 apple-relay relay-policy
 docker compose exec -T apple-relay wget -qO- http://127.0.0.1:8446/readyz
 ```
 
+**When something loads badly through the relay**, `bin/relay-capture.sh [10m]`
+writes one file (`relay-capture-<UTC time>.txt`: versions, the relay's counters,
+its log for that long, the host's network facts; no secrets, but client names,
+destinations and client addresses) to read or send. With `APPLE_RELAY_DEBUG=1`
+in `.env` (then `docker compose up -d apple-relay`) the log is complete: no cap
+on lines per second, and a progress line for every open HTTP/3 connection every
+10 s. The log has two kinds of JSON lines:
+
+* `relay {...}`, one per finished flow. Beyond target, reason and byte counts:
+  `conn` (the client connection that carried it) and `remote` (the client's
+  address; behind the gateway, the gateway's); `dns_ms`, `connect_ms`,
+  `hello_ms` (the wait for the client's TLS hello, for flows to an address);
+  `first_byte_ms` (the destination's first byte; absent: it never answered),
+  `up_last_ms` / `down_last_ms` (the last byte passed on each way);
+  `bytes_down` is what the destination sent and `down_sent` what the client's
+  stream took of it, `down_wait_ms` / `up_wait_ms` the time spent writing
+  towards the client / the destination; `closed_by` (`client`, `target`,
+  `relay`) and `close` (`eof`, `reset`, `cancel`, `timeout`, `idle`, `policy`,
+  `shutdown`, `error`) say who ended the flow first and how; `tls` is the
+  client's ClientHello as it passed (`sni`, `alpn`, `early_data`, `psk`, `ech`,
+  `len`) and `tls_server` the destination's first bytes after it (`handshake`,
+  `alert:<description>`, `other`, `none`); UDP flows count `dgrams_up` /
+  `dgrams_down`, the largest each way and `dgram_drops` (larger than the
+  client's path takes).
+* `relay conn {...}`, per client connection (HTTP/3: a QUIC connection;
+  HTTP/2: a TCP connection): `open` (ALPN, TLS resumption, handshake time),
+  `close` (reason: `peer_closed`, `peer_error`, `peer_reset`, `idle_timeout`,
+  `ping_timeout`, `handshake_timeout`, `stateless_reset`, `shutdown`, ..., with
+  QUIC's error code; flows and bytes carried; and the path to the client:
+  `rtt_ms`, `min_rtt_ms`, packets `sent` / `lost` / `lost_pct`, `mtu`, `cwnd`,
+  for QUIC also `mtu_changes`, `congestion`, `pto`, `paths`), `failed` (a
+  handshake that did not complete), `path` (the client's address changed) and,
+  with `APPLE_RELAY_DEBUG`, `progress`.
+
+Reading it: the phone did not get the bytes when `down_sent` is below
+`bytes_down` or `down_wait_ms` is large (its stream stopped taking data), or,
+with both equal, when the connection's line shows loss, `pto` or a `close` of
+`idle_timeout` / `ping_timeout` (sent, never acknowledged); a destination that
+never answered has no `first_byte_ms`; `closed_by` names who gave up.
+
 ### HTTP/3 and HTTP/2 straight to this server
 
 The relay serves both transports itself, with its own certificate, on one port

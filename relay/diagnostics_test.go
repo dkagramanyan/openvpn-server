@@ -28,6 +28,15 @@ func destination(t *testing.T, handle func(net.Conn)) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A port the kernel hands out again would match an earlier flow's event.
+	for _, used := destinations.LoadOrStore(l.Addr().String(), true); used; _, used = destinations.LoadOrStore(l.Addr().String(), true) {
+		again, err := net.Listen("tcp", net.JoinHostPort(localIP(t), "0"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.Close()
+		l = again
+	}
 	t.Cleanup(func() { l.Close() })
 	go func() {
 		for {
@@ -40,6 +49,8 @@ func destination(t *testing.T, handle func(net.Conn)) string {
 	}()
 	return l.Addr().String()
 }
+
+var destinations sync.Map
 
 var transportOf = map[string]string{"gateway": "http2", "h2": "http2", "h3": "http3"}
 
