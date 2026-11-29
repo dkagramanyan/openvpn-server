@@ -7,12 +7,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -102,6 +104,47 @@ func (c *certificateFiles) resetKey() *quic.StatelessResetKey {
 	return (*quic.StatelessResetKey)(mac.Sum(nil))
 }
 
+// The size of the QUIC packets sent to a client (UDP payload; the IP packet is
+// 28 bytes more over IPv4, 48 over IPv6, and a phone behind NAT64 gets the
+// IPv6 one). quic-go starts a connection at 1280 and path MTU discovery raises
+// that to at most 1452 with probe packets; the size is never lowered again on
+// the same client address (quic-go has no black-hole detection: mtu_discoverer.go),
+// and a path that takes less than the starting size carries the small packets
+// only. RELAY_QUIC_INITIAL_PACKET sets the starting size (1200, QUIC's minimum,
+// to 1452). RELAY_QUIC_MAX_PACKET is the size never to exceed: quic-go cannot
+// stop discovery at a size, so any value turns discovery off and packets stay
+// at the starting size, which is the cap itself when no starting size is set.
+func quicPacketSizes(initial, maximum string) (size int, fixed bool, err error) {
+	parse := func(name, value string) (int, error) {
+		if value == "" {
+			return 0, nil
+		}
+		n, err := strconv.Atoi(value)
+		if err != nil || n < 1200 || n > 1452 {
+			return 0, fmt.Errorf("%s must be between 1200 and 1452", name)
+		}
+		return n, nil
+	}
+	size, err = parse("RELAY_QUIC_INITIAL_PACKET", initial)
+	if err != nil {
+		return 0, false, err
+	}
+	limit, err := parse("RELAY_QUIC_MAX_PACKET", maximum)
+	if err != nil {
+		return 0, false, err
+	}
+	if limit == 0 {
+		return size, false, nil
+	}
+	if size == 0 {
+		size = limit
+	}
+	if size > limit {
+		return 0, false, errors.New("RELAY_QUIC_INITIAL_PACKET is above RELAY_QUIC_MAX_PACKET")
+	}
+	return size, true, nil
+}
+
 // One phone keeps one QUIC connection for all of its flows, so the stream
 // limit is the per-client flow limit, and the windows let a single download
 // or upload use a fast path fully.
@@ -119,6 +162,7 @@ func (s *relayServer) http3Server(certificate func() (*tls.Certificate, error)) 
 			SessionTicketsDisabled: clientCertLogging(),
 			GetCertificate:         func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return certificate() }}),
 		QUICConfig: &quic.Config{KeepAlivePeriod: 20 * time.Second, MaxIdleTimeout: idle,
+			InitialPacketSize: uint16(s.quicPacket), DisablePathMTUDiscovery: s.quicFixed,
 			MaxIncomingStreams:         streams,
 			InitialStreamReceiveWindow: 1 << 20, MaxStreamReceiveWindow: 8 << 20,
 			InitialConnectionReceiveWindow: 2 << 20, MaxConnectionReceiveWindow: 32 << 20}}
@@ -151,7 +195,7 @@ func (s *relayServer) serveHTTP3(ctx context.Context, address string, files *cer
 	// ignores its packets and the phone waits out its own timeout.
 	transport := &quic.Transport{Conn: udp, StatelessResetKey: files.resetKey(),
 		ConnContext: func(conn context.Context, info *quic.ClientInfo) (context.Context, error) {
-			return s.activity.quicConn(ctx, conn, info.RemoteAddr.String()), nil
+			return s.activity.quicConn(ctx, conn, info.RemoteAddr.String(), s.quicPacket), nil
 		}}
 	defer transport.Close()
 	server.ConnContext = func(conn context.Context, qc *quic.Conn) context.Context {

@@ -676,3 +676,58 @@ func TestDebugLiftsTheLogCaps(t *testing.T) {
 		t.Fatalf("debug: %d flow lines, %d connection lines", flows, conns)
 	}
 }
+
+// RELAY_QUIC_INITIAL_PACKET and RELAY_QUIC_MAX_PACKET: the starting size, and a
+// fixed size without path MTU discovery; the connection's line shows the result.
+func TestQUICPacketSizeSettings(t *testing.T) {
+	for _, c := range []struct {
+		initial, maximum string
+		size             int
+		fixed, invalid   bool
+	}{
+		{"", "", 0, false, false},
+		{"1200", "", 1200, false, false},
+		{"", "1350", 1350, true, false},
+		{"1252", "1350", 1252, true, false},
+		{"1280", "1280", 1280, true, false},
+		{"1400", "1350", 0, false, true},
+		{"1199", "", 0, false, true},
+		{"", "1500", 0, false, true},
+		{"big", "", 0, false, true},
+	} {
+		size, fixed, err := quicPacketSizes(c.initial, c.maximum)
+		if size != c.size || fixed != c.fixed || (err != nil) != c.invalid {
+			t.Errorf("%q %q: %d %t %v", c.initial, c.maximum, size, fixed, err)
+		}
+	}
+	var logs syncBuffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+	closing := func(configure func(*relayServer)) connEvent {
+		fx := newRelayFixture(t, configure)
+		fx.allow(false, "full")
+		p, err := fx.phone("127.0.0.1:"+fx.port, http3.NextProtoH3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := destination(t, func(c net.Conn) { c.Write(make([]byte, 4<<20)); io.Copy(io.Discard, c) })
+		stream := p.connect(target)
+		if _, err := io.ReadFull(stream, make([]byte, 4<<20)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(300 * time.Millisecond) // discovery: a probe every five round trips
+		flow := fx.finishedActive(target)
+		p.qc.CloseWithError(0, "")
+		return connLines(t, &logs, func(e connEvent) bool { return e.Conn == flow.Conn && e.Remote == flow.Remote && e.Event == "close" })
+	}
+	if e := closing(nil); e.MTU <= 1280 || e.MTUChanges == 0 {
+		t.Errorf("default: mtu %d after %d changes, want discovery above 1280", e.MTU, e.MTUChanges)
+	}
+	if e := closing(func(s *relayServer) { s.quicPacket, s.quicFixed = 1350, true }); e.MTU != 1350 || e.MTUChanges != 0 || e.Sent < 3000 || e.Sent > 3400 {
+		t.Errorf("fixed at 1350: %d changes, %d packets for 4 MB", e.MTUChanges, e.Sent)
+	}
+	if e := closing(func(s *relayServer) { s.quicPacket = 1200 }); e.MTU <= 1280 || e.MTUChanges == 0 {
+		t.Errorf("from 1200: mtu %d after %d changes", e.MTU, e.MTUChanges)
+	}
+}

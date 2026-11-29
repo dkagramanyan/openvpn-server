@@ -46,6 +46,8 @@ type relayServer struct {
 	h2ReadIdle       time.Duration
 	h2PingTimeout    time.Duration
 	h3Idle           time.Duration // tests: QUIC's idle timeout
+	quicPacket       int           // QUIC packet size at the start; 0: quic-go's 1280 (http3.go)
+	quicFixed        bool          // no path MTU discovery: packets stay at that size
 	proxyConfig      string
 	udpRefused       []netip.Prefix
 	proxied          []netip.Prefix // the LAN router's proxy range (FakeIP): sni.go
@@ -436,6 +438,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	quicPacket, quicFixed, err := quicPacketSizes(os.Getenv("RELAY_QUIC_INITIAL_PACKET"), os.Getenv("RELAY_QUIC_MAX_PACKET"))
+	if err != nil {
+		log.Fatal(err)
+	}
 	// Destinations that take TCP but drop UDP; "off" refuses none.
 	var udpRefused []netip.Prefix
 	if value := env("RELAY_UDP_REFUSED", "198.18.0.0/15"); value != "off" {
@@ -457,6 +463,7 @@ func main() {
 		slots: make(chan struct{}, maximum), recheck: 5 * time.Second, policyTTL: time.Second, policyGrace: time.Minute,
 		quota: &flowQuota{maximum: perClient}, authSlots: make(chan struct{}, authChecks), metrics: &relayMetrics{},
 		maxH2Connections: h2Connections, maxH2Streams: h2Streams, h2ReadIdle: readIdle, h2PingTimeout: pingTimeout,
+		quicPacket: quicPacket, quicFixed: quicFixed,
 	}
 	// "http2+http3" serves both at once: profiles that carry both URLs use
 	// HTTP/3 and fall back to HTTP/2, and HTTP/2-only profiles keep working.

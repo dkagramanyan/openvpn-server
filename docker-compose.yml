@@ -33,6 +33,10 @@ services:
       RELAY_AUTH_URL: ${APPLE_RELAY_AUTH_URL:-http://127.0.0.1:8447/api/relay/authorize}
       # Ask every direct TLS connection for a client certificate (device-bound profiles); "off" never asks.
       RELAY_CLIENT_CERTS: ${APPLE_RELAY_CLIENT_CERTS:-request}
+      # HTTP/3: the size of the QUIC packets sent to the devices (README, relay). Empty:
+      # start at 1280, path MTU discovery up to 1452. MAX_PACKET: a fixed size, no discovery.
+      RELAY_QUIC_INITIAL_PACKET: ${APPLE_RELAY_QUIC_INITIAL_PACKET:-}
+      RELAY_QUIC_MAX_PACKET: ${APPLE_RELAY_QUIC_MAX_PACKET:-}
       # "1": every flow and connection line is logged (no cap per second), plus a
       # progress line per open HTTP/3 connection every 10 s. For a capture; off by default.
       RELAY_DEBUG: ${APPLE_RELAY_DEBUG:-}

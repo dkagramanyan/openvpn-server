@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -187,7 +188,7 @@ func (c *connLog) totals(e *connEvent) {
 		e.RTT, e.MinRTT = milliseconds(stats.SmoothedRTT), milliseconds(stats.MinRTT)
 		e.Sent, e.Lost, e.Received, e.Window = stats.PacketsSent, stats.PacketsLost, stats.PacketsReceived, stats.CongestionWindow
 		e.LostPct = percent(e.Lost, e.Sent)
-		e.MTU, e.MTUChanges = max(c.mtu.Load(), 1280), c.mtuChanges.Load() // 1280: QUIC's packet size before discovery
+		e.MTU, e.MTUChanges = c.mtu.Load(), c.mtuChanges.Load()
 		e.Congestion, e.PTO, e.Dropped = c.congestion.Load(), c.pto.Load(), c.dropped.Load()
 	}
 }
@@ -203,11 +204,12 @@ func percent(part, whole uint64) float64 {
 
 // HTTP/3. quic-go makes the connection's context from quicConn's, so the
 // log entry reaches the event trace, the HTTP/3 server and every request.
-func (a *activityLog) quicConn(server, ctx context.Context, remote string) context.Context {
+func (a *activityLog) quicConn(server, ctx context.Context, remote string, packet int) context.Context {
 	c := a.newConn(server, "http3", "", remote)
 	if c == nil {
 		return ctx
 	}
+	c.mtu.Store(int64(cmp.Or(packet, 1280))) // the starting size, until discovery reports another
 	ctx = context.WithValue(ctx, connKey{}, c)
 	// Done when the connection closes or its handshake fails, with the reason.
 	context.AfterFunc(ctx, func() { c.quicClosed(context.Cause(ctx)) })
