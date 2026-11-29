@@ -33,6 +33,9 @@ services:
       RELAY_AUTH_URL: ${APPLE_RELAY_AUTH_URL:-http://127.0.0.1:8447/api/relay/authorize}
       # Ask every direct TLS connection for a client certificate (device-bound profiles); "off" never asks.
       RELAY_CLIENT_CERTS: ${APPLE_RELAY_CLIENT_CERTS:-request}
+      # "1": every flow and connection line is logged (no cap per second), plus a
+      # progress line per open HTTP/3 connection every 10 s. For a capture; off by default.
+      RELAY_DEBUG: ${APPLE_RELAY_DEBUG:-}
     # The certificate for HTTP/3 and direct HTTP/2 (relay-cert keeps it renewed).
     volumes:
       - ${APPLE_RELAY_TLS_DIR:-./relay-tls}:/tls:ro

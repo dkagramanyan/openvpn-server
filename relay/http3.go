@@ -110,11 +110,15 @@ func (s *relayServer) http3Server(certificate func() (*tls.Certificate, error)) 
 	if s.quota != nil && s.quota.maximum > 0 {
 		streams = int64(s.quota.maximum)
 	}
+	idle := 90 * time.Second
+	if s.h3Idle > 0 {
+		idle = s.h3Idle
+	}
 	return &http3.Server{Handler: s, EnableDatagrams: true, MaxHeaderBytes: 8192,
 		TLSConfig: http3.ConfigureTLSConfig(&tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: clientCertMode(),
 			SessionTicketsDisabled: clientCertLogging(),
 			GetCertificate:         func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return certificate() }}),
-		QUICConfig: &quic.Config{KeepAlivePeriod: 20 * time.Second, MaxIdleTimeout: 90 * time.Second,
+		QUICConfig: &quic.Config{KeepAlivePeriod: 20 * time.Second, MaxIdleTimeout: idle,
 			MaxIncomingStreams:         streams,
 			InitialStreamReceiveWindow: 1 << 20, MaxStreamReceiveWindow: 8 << 20,
 			InitialConnectionReceiveWindow: 2 << 20, MaxConnectionReceiveWindow: 32 << 20}}
@@ -145,10 +149,18 @@ func (s *relayServer) serveHTTP3(ctx context.Context, address string, files *cer
 	// A phone that wakes with a connection this relay has dropped (idle for 90 s,
 	// or the relay restarted) must be told at once: without a reset key quic-go
 	// ignores its packets and the phone waits out its own timeout.
-	transport := &quic.Transport{Conn: udp, StatelessResetKey: files.resetKey()}
+	transport := &quic.Transport{Conn: udp, StatelessResetKey: files.resetKey(),
+		ConnContext: func(conn context.Context, info *quic.ClientInfo) (context.Context, error) {
+			return s.activity.quicConn(ctx, conn, info.RemoteAddr.String()), nil
+		}}
 	defer transport.Close()
+	server.ConnContext = func(conn context.Context, qc *quic.Conn) context.Context {
+		connFrom(conn).accepted(qc)
+		return conn
+	}
 	config := server.QUICConfig.Clone()
 	config.EnableDatagrams = true
+	config.Tracer = quicTracer
 	listener, err := transport.ListenEarly(server.TLSConfig, config)
 	if err != nil {
 		return err
@@ -190,6 +202,7 @@ func (s *relayServer) proxyHTTP3UDP(ctx context.Context, w http.ResponseWriter, 
 	}
 	defer closeFlow()
 	gate.resetWith(func() {
+		flow.end("relay", "policy")
 		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeConnectError))
 		closeFlow()
 	})
@@ -204,6 +217,7 @@ func (s *relayServer) proxyHTTP3UDP(ctx context.Context, w http.ResponseWriter, 
 		for {
 			data, err := stream.ReceiveDatagram(ctx)
 			if err != nil {
+				flow.endErr("client", err)
 				return
 			}
 			contextID, n, err := quicvarint.Parse(data)
@@ -213,9 +227,7 @@ func (s *relayServer) proxyHTTP3UDP(ctx context.Context, w http.ResponseWriter, 
 			if contextID != 0 || len(data)-n > maxUDPPayload {
 				continue
 			}
-			sent, err := gate.write(conn, data[n:])
-			flow.add(int64(sent), 0)
-			if err != nil {
+			if _, err := flow.sendUp(gate, conn, data[n:]); err != nil {
 				return
 			}
 			_ = conn.SetReadDeadline(time.Now().Add(udpIdle))
@@ -228,12 +240,13 @@ func (s *relayServer) proxyHTTP3UDP(ctx context.Context, w http.ResponseWriter, 
 		for {
 			n, err := conn.Read(buffer[1:])
 			if err != nil {
+				flow.endIdle(err)
 				return
 			}
 			if n > maxUDPPayload {
 				continue
 			}
-			if err := stream.SendDatagram(buffer[:n+1]); err != nil {
+			if err := flow.sendDown(buffer[1:n+1], func() error { return stream.SendDatagram(buffer[:n+1]) }); err != nil {
 				// A datagram above the path's size is lost, as on any UDP path.
 				var tooLarge *quic.DatagramTooLargeError
 				if errors.As(err, &tooLarge) {
@@ -242,13 +255,13 @@ func (s *relayServer) proxyHTTP3UDP(ctx context.Context, w http.ResponseWriter, 
 				}
 				return
 			}
-			flow.add(0, int64(n))
 			_ = conn.SetReadDeadline(time.Now().Add(udpIdle))
 		}
 	}()
 	// The request stream carries only capsules we do not use; its end is the
 	// client closing the flow.
-	_, _ = io.Copy(io.Discard, stream)
+	_, err := io.Copy(io.Discard, stream)
+	flow.endErr("client", err)
 	closeFlow()
 	wg.Wait()
 }

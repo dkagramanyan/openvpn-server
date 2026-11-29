@@ -38,6 +38,7 @@ func closeIdle(ctx context.Context, flow *flowLog, conn net.Conn) {
 			}
 			passed := flow.up.Load() + flow.down.Load()
 			if passed == last {
+				flow.end("relay", "idle")
 				conn.Close()
 				return
 			}

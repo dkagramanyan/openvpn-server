@@ -72,12 +72,19 @@ type trafficWriter struct {
 	upload bool
 }
 
+// Write passes p on and records what the flow's line says about it
+// (diagnostics.go). A write that fails ends the flow from the side written to.
 func (w trafficWriter) Write(p []byte) (int, error) {
+	if w.flow == nil {
+		return w.writer.Write(p)
+	}
+	began := w.flow.began(!w.upload, p)
 	n, err := w.writer.Write(p)
-	if w.upload {
-		w.flow.add(int64(n), 0)
-	} else {
-		w.flow.add(0, int64(n))
+	w.flow.wrote(!w.upload, n, began)
+	if err != nil && w.upload {
+		w.flow.endErr("target", err)
+	} else if err != nil {
+		w.flow.endErr("client", err)
 	}
 	return n, err
 }

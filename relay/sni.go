@@ -52,12 +52,21 @@ func (c *helloConn) SetWriteDeadline(time.Time) error { return nil }
 // clientHello reads a TLS ClientHello (at most helloLimit bytes) and returns
 // its server name, "" when there is none, and every byte it read.
 func clientHello(reader io.Reader) (name string, seen []byte) {
+	info, seen := helloInfo(reader)
+	if info != nil {
+		name = info.ServerName
+	}
+	return name, seen
+}
+
+// helloInfo is the ClientHello as crypto/tls reads it, nil without one.
+func helloInfo(reader io.Reader) (info *tls.ClientHelloInfo, seen []byte) {
 	c := &helloConn{reader: io.LimitReader(reader, helloLimit)}
 	_ = tls.Server(c, &tls.Config{GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-		name = hello.ServerName
-		return nil, io.EOF // the name is all that is wanted: stop the handshake
+		info = hello
+		return nil, io.EOF // the hello is all that is wanted: stop the handshake
 	}}).Handshake()
-	return name, c.seen
+	return info, c.seen
 }
 
 // connectByName dials name:port for this client like a CONNECT to it.
@@ -65,11 +74,15 @@ func (s *relayServer) connectByName(ctx context.Context, name, port string, p po
 	if _, err := netip.ParseAddr(name); name == "" || err == nil {
 		return ctx, nil, netip.AddrPort{}, errNoIPv6
 	}
+	flow, started := flowFrom(ctx), time.Now()
 	ctx, addresses, err := s.resolveDestination(ctx, net.JoinHostPort(name, port), p, true)
+	flow.took(stepDNS, started)
 	if err != nil {
 		return ctx, nil, netip.AddrPort{}, err
 	}
+	started = time.Now()
 	conn, addr, err := s.connectTCP(ctx, addresses)
+	flow.took(stepConnect, started)
 	return ctx, conn, addr, err
 }
 

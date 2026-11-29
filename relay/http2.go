@@ -64,8 +64,14 @@ func serveHTTP2Context(ctx context.Context, listener net.Listener, handler http.
 		MaxUploadBufferPerConnection: 32 << 20, MaxUploadBufferPerStream: 2 << 20}
 	protocolLogs := &transportLog{}
 	maxConnections := 128
+	var activity *activityLog
+	via := "gateway" // the peer is the trusted proxy
+	if trusted == nil {
+		via = ""
+	}
 	if relay, ok := handler.(*relayServer); ok {
 		protocolLogs.metrics = relay.metrics
+		activity = relay.activity
 		if relay.h2ReadIdle > 0 {
 			server.ReadIdleTimeout = relay.h2ReadIdle
 		}
@@ -145,6 +151,8 @@ func serveHTTP2Context(ctx context.Context, listener net.Listener, handler http.
 			go func() {
 				defer workers.Done()
 				opts := &http2.ServeConnOpts{Handler: handler, BaseConfig: base}
+				entry := activity.newConn(ctx, "http2", via, conn.RemoteAddr().String())
+				opts.Context = context.WithValue(context.Background(), connKey{}, entry)
 				defer func() {
 					conn.Close()
 					mu.Lock()
@@ -156,14 +164,18 @@ func serveHTTP2Context(ctx context.Context, listener net.Listener, handler http.
 					// The handshake runs here, not in Accept: a slow client holds only its own slot.
 					_ = tc.SetDeadline(time.Now().Add(10 * time.Second))
 					if err := tc.HandshakeContext(ctx); err != nil || tc.ConnectionState().NegotiatedProtocol != "h2" {
+						entry.handshakeFailed(err)
 						return
 					}
 					_ = tc.SetDeadline(time.Time{})
 					state := tc.ConnectionState()
 					logClientCert("http2", conn.RemoteAddr().String(), &state)
-					opts.Context = withConnectionDevice(context.Background(), &state)
+					opts.Context = withConnectionDevice(opts.Context, &state)
+					entry.opening(&state, false)
+				} else {
+					entry.opening(nil, false)
 				}
-				server.ServeConn(conn, opts)
+				server.ServeConn(entry.beforeClose(conn), opts)
 			}()
 		default:
 			conn.Close()
@@ -232,12 +244,14 @@ func (s *relayServer) proxyHTTP2TCP(w http.ResponseWriter, r *http.Request, conn
 	go func() {
 		defer close(done)
 		_, err := io.Copy(trafficWriter{conn, flowFrom(r.Context()), true}, upload)
+		flowFrom(r.Context()).endErr("client", err)
 		_ = conn.CloseWrite()
 		if err != nil && !responseDone.Load() {
 			abort()
 		}
 	}()
 	_, err := io.Copy(trafficWriter{flushedWriter{w, rc}, flowFrom(r.Context()), false}, conn)
+	flowFrom(r.Context()).endErr("target", err)
 	responseDone.Store(true)
 	if err != nil {
 		abort()
@@ -288,9 +302,7 @@ func countedCapsulesToUDP(reader io.Reader, conn *net.UDPConn, gate *quicGate, f
 		if _, err := io.ReadFull(capsule, payload); err != nil {
 			return err
 		}
-		n, err := gate.write(conn, payload)
-		flow.add(int64(n), 0)
-		if err != nil {
+		if _, err := flow.sendUp(gate, conn, payload); err != nil {
 			return err
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(udpIdle))
@@ -301,7 +313,8 @@ func (s *relayServer) proxyHTTP2UDP(w http.ResponseWriter, r *http.Request, conn
 	token string, addr netip.Addr, origin string, gate *quicGate) {
 	abort, finish := s.watchHTTP2(w, r, conn, token, addr, origin)
 	defer finish()
-	gate.resetWith(abort)
+	flow := flowFrom(r.Context())
+	gate.resetWith(func() { flow.end("relay", "policy"); abort() })
 	w.Header().Set(http3.CapsuleProtocolHeader, "?1")
 	w.WriteHeader(http.StatusOK)
 	rc := http.NewResponseController(w)
@@ -312,7 +325,7 @@ func (s *relayServer) proxyHTTP2UDP(w http.ResponseWriter, r *http.Request, conn
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = countedCapsulesToUDP(r.Body, conn, gate, flowFrom(r.Context()))
+		flow.endErr("client", countedCapsulesToUDP(r.Body, conn, gate, flow))
 		conn.Close()
 	}()
 	// A burst (a QUIC download) arrives faster than one capsule per flush can
@@ -326,6 +339,7 @@ func (s *relayServer) proxyHTTP2UDP(w http.ResponseWriter, r *http.Request, conn
 			buffer := udpBuffers.Get().([]byte)
 			n, err := conn.Read(buffer[1:])
 			if err != nil {
+				flow.endIdle(err)
 				udpBuffers.Put(buffer)
 				return
 			}
@@ -340,8 +354,7 @@ func (s *relayServer) proxyHTTP2UDP(w http.ResponseWriter, r *http.Request, conn
 	writer := quicvarint.NewWriter(w)
 	send := func(datagram []byte) error {
 		datagram[0] = 0 // context ID 0
-		err := http3.WriteCapsule(writer, 0, datagram)
-		flowFrom(r.Context()).add(0, int64(len(datagram)-1))
+		err := flow.sendDown(datagram[1:], func() error { return http3.WriteCapsule(writer, 0, datagram) })
 		udpBuffers.Put(datagram[:cap(datagram)])
 		return err
 	}
@@ -360,7 +373,8 @@ relay:
 				more = false
 			}
 		}
-		if rc.Flush() != nil {
+		if err := rc.Flush(); err != nil {
+			flow.endErr("client", err)
 			break
 		}
 	}

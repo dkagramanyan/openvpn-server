@@ -45,6 +45,7 @@ type relayServer struct {
 	maxH2Streams     int
 	h2ReadIdle       time.Duration
 	h2PingTimeout    time.Duration
+	h3Idle           time.Duration // tests: QUIC's idle timeout
 	proxyConfig      string
 	udpRefused       []netip.Prefix
 	proxied          []netip.Prefix // the LAN router's proxy range (FakeIP): sni.go
@@ -77,12 +78,14 @@ func (s *relayServer) watch(ctx context.Context, token string, addr netip.Addr, 
 					continue
 				}
 				flowFrom(ctx).reason("authorization_unavailable")
+				flowFrom(ctx).end("relay", "policy")
 				closeFlow()
 				return
 			}
 			unavailableSince = time.Time{}
 			if err != nil || p.URL != origin || !(p.allows(addr) || s.portalFlow(ctx, addr, p) || dnsFlow(ctx)) {
 				flowFrom(ctx).reason("access_revoked")
+				flowFrom(ctx).end("relay", "policy")
 				closeFlow()
 				return
 			}
@@ -105,6 +108,7 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			flow.event.Method = "OTHER"
 		}
 	}
+	connFrom(r.Context()).flow(flow, r.RemoteAddr)
 	if r.Method != http.MethodConnect {
 		w.Header().Set("Allow", "CONNECT")
 		reject(w, r, 405, "unsupported_method", "CONNECT required", "http_request_error")
@@ -132,6 +136,7 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if flow != nil {
 		flow.event.Client, flow.event.Guest = p.Client, p.Guest
 		flow.identity = p.CredentialID
+		flow.conn.setClient(p.Client)
 	}
 	identity := p.Client
 	if identity == "" {
@@ -155,6 +160,7 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if protocol == "connect-udp" {
 		if flow != nil {
 			flow.event.Protocol = "UDP"
+			flow.sniffed = true // datagrams, not a TLS stream
 		}
 		template, err := uritemplate.New(p.URL + udpPath)
 		if err != nil {
@@ -192,6 +198,7 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		resolved := time.Now()
 		ctx, addresses, err = s.resolveDestination(ctx, target, p, udpReq == nil)
 		s.metrics.observe("dns_lookups", resolved)
+		flow.took(stepDNS, resolved)
 	}
 	r = r.WithContext(ctx)
 	// TCP to an IPv6 literal that cannot be used goes by its TLS server name (sni.go);
@@ -267,6 +274,7 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		dialStarted := time.Now()
 		conn, addr, err = s.connectTCP(ctx, addresses)
 		s.metrics.observe("tcp_dials", dialStarted)
+		flow.took(stepConnect, dialStarted)
 		if err != nil && connectionError(err) == "destination_ip_unroutable" && ipv6Literal(target) {
 			byName, unusable = true, "destination_unreachable"
 		} else if err != nil {
@@ -292,12 +300,19 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if literal {
 			wait = literalWait
 		}
+		waited := time.Now()
 		name, upload = helloWithin(upload, wait)
+		flow.took(stepHello, waited)
 		_, port, _ := net.SplitHostPort(target)
 		status, reason, proxyError := 502, unusable, "destination_ip_unroutable"
-		if literal && !s.proxiedName(ctx, name) {
+		looked := time.Now()
+		proxied := literal && s.proxiedName(ctx, name)
+		flow.took(stepDNS, looked)
+		if literal && !proxied {
 			name = "" // the address as asked
+			dialStarted := time.Now()
 			conn, addr, err = s.connectTCP(ctx, addresses)
+			flow.took(stepConnect, dialStarted)
 			if err != nil {
 				reason, proxyError = "destination_unreachable", connectionError(err)
 			}
@@ -367,12 +382,14 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer close(done)
 		_, err := io.Copy(trafficWriter{conn, flow, true}, upload)
+		flow.endErr("client", err)
 		_ = conn.(*net.TCPConn).CloseWrite()
 		if err != nil && !outputComplete.Load() {
 			closeFlow()
 		}
 	}()
 	_, err = io.Copy(trafficWriter{stream, flow, false}, conn)
+	flow.endErr("target", err)
 	if err != nil {
 		closeFlow()
 	} else {
@@ -455,6 +472,12 @@ func main() {
 	defer stop()
 	handler.activity = newActivity(mode)
 	handler.activity.runtime = handler.metrics
+	// A complete capture for debugging: every flow and connection line (no cap
+	// per second) and a progress line per open QUIC connection.
+	if value := os.Getenv("RELAY_DEBUG"); value != "" && value != "0" && value != "off" {
+		handler.activity.debug = true
+		log.Print("RELAY_DEBUG: log lines are not capped")
+	}
 	handler.activity.limits = map[string]int{"flows": maximum, "per_client": perClient, "auth_checks": authChecks, "h2_connections": h2Connections, "h2_streams": h2Streams}
 	// Ready = the policy answers AND a client listener is open. /readyz
 	// opens before the listeners, and waitForPolicy polls only once a second,

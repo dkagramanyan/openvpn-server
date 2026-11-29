@@ -19,10 +19,15 @@ import (
 // with the post-quantum key share it is larger than one packet.
 func helloBytes(t *testing.T, name string) []byte {
 	t.Helper()
+	return helloFrom(t, &tls.Config{ServerName: name, InsecureSkipVerify: true})
+}
+
+func helloFrom(t *testing.T, config *tls.Config) []byte {
+	t.Helper()
 	client, server := net.Pipe()
 	defer server.Close()
 	go func() {
-		tls.Client(client, &tls.Config{ServerName: name, InsecureSkipVerify: true}).Handshake()
+		tls.Client(client, config).Handshake()
 		client.Close()
 	}()
 	b := make([]byte, 16384)

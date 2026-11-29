@@ -45,7 +45,10 @@ type activityLog struct {
 	logSecond       int64
 	logCount        int
 	closedLogCount  int
+	connLogCount    int
 	logsSuppressed  uint64
+	debug           bool // RELAY_DEBUG: no cap on log lines, progress lines (diagnostics.go)
+	connSequence    uint64
 }
 
 type flowEvent struct {
@@ -68,6 +71,27 @@ type flowEvent struct {
 	BytesUp       int64  `json:"bytes_up"`
 	BytesDown     int64  `json:"bytes_down"`
 	Counted       bool   `json:"bytes_counted"`
+	// Diagnostics (diagnostics.go); absent when there is nothing to say.
+	Conn       string    `json:"conn,omitempty"`   // the client's connection: see the "relay conn" lines
+	Remote     string    `json:"remote,omitempty"` // the client's address as the relay sees it
+	DNS        int64     `json:"dns_ms,omitempty"`
+	Connect    int64     `json:"connect_ms,omitempty"`
+	Hello      int64     `json:"hello_ms,omitempty"`      // waited for the client's first bytes before connecting (sni.go)
+	FirstByte  *int64    `json:"first_byte_ms,omitempty"` // from the flow's start to the destination's first byte
+	UpLast     *int64    `json:"up_last_ms,omitempty"`    // ... to the last byte passed on, each way
+	DownLast   *int64    `json:"down_last_ms,omitempty"`
+	DownSent   int64     `json:"down_sent,omitempty"`    // of bytes_down, taken by the client's stream
+	DownWait   int64     `json:"down_wait_ms,omitempty"` // time spent in writes towards the client
+	UpWait     int64     `json:"up_wait_ms,omitempty"`   // ... towards the destination
+	ClosedBy   string    `json:"closed_by,omitempty"`    // client, target or relay: who ended the flow first
+	Close      string    `json:"close,omitempty"`        // eof, reset, cancel, timeout, idle, policy, shutdown, error
+	TLS        *tlsHello `json:"tls,omitempty"`          // the client's ClientHello
+	TLSServer  string    `json:"tls_server,omitempty"`   // the destination's first bytes after one
+	DgramsUp   int64     `json:"dgrams_up,omitempty"`
+	DgramsDown int64     `json:"dgrams_down,omitempty"`
+	DgramMaxUp int64     `json:"dgram_max_up,omitempty"`
+	DgramMaxDn int64     `json:"dgram_max_down,omitempty"`
+	DgramDrops int64     `json:"dgram_drops,omitempty"` // larger than the client's path takes
 }
 
 type flowLog struct {
@@ -78,8 +102,9 @@ type flowLog struct {
 	start    time.Time
 	opened   bool
 	ended    bool
-	up       atomic.Int64
-	down     atomic.Int64
+	up       atomic.Int64 // written to the destination
+	down     atomic.Int64 // read from the destination
+	flowDiagnostics
 }
 
 // The UI saves finished flows from this ring every few seconds (?since=<id>);
@@ -171,6 +196,7 @@ func (f *flowLog) snapshot(kind string) flowEvent {
 		e.Reason, e.Time = "connection_opened", f.start.Unix()
 	}
 	e.BytesUp, e.BytesDown = f.up.Load(), f.down.Load()
+	f.diagnose(&e)
 	return e
 }
 
@@ -188,14 +214,14 @@ func (a *activityLog) record(e flowEvent) {
 	// of closed flows must not stall the relay on its log, nor crowd out failures.
 	second := time.Now().Unix()
 	if a.logSecond != second {
-		a.logSecond, a.logCount, a.closedLogCount = second, 0, 0
+		a.logSecond, a.logCount, a.closedLogCount, a.connLogCount = second, 0, 0, 0
 	}
 	emit := e.Kind != "connected"
 	count, limit := &a.logCount, failureLogLines
 	if e.Kind == "closed" {
 		count, limit = &a.closedLogCount, closedLogLines
 	}
-	if emit && *count >= limit {
+	if emit && !a.debug && *count >= limit {
 		a.logsSuppressed++
 		emit = false
 	}
@@ -220,7 +246,11 @@ func (f *flowLog) finish() {
 		return
 	}
 	f.ended = true
+	if f.event.ClosedBy == "" && !f.opened {
+		f.event.ClosedBy, f.event.Close = refusedBy(f.event)
+	}
 	f.mu.Unlock()
+	f.conn.flowEnded(f)
 	kind := "closed"
 	f.log.mu.Lock()
 	delete(f.log.active, f.event.ID)
