@@ -248,8 +248,10 @@ How it behaves:
   device-bound profile needs its certificate, so not through the gateway's
   port 8444); the queries are not in the Relay page's list, `/metrics` counts
   them (`relay_doh_queries_total`, `..._failures_total`, `..._denied_total`).
-  When the relay does not answer, iOS falls back to the network's DNS
-  (`AllowFailover`). Profiles installed before keep working unchanged; download
+  The profile sets `AllowFailover` (the network's DNS when the relay's does
+  not work), a key Apple lists for iOS 26 and later; an earlier iOS has no
+  such fallback, so there names do not resolve while the relay is unreachable
+  or refuses the profile. Not tested on a phone yet. Profiles installed before keep working unchanged; download
   a new one to get the DNS settings. The gateway's profile signer must be the
   one from 2.13.6 or later: an older one refuses these profiles.
 * **IPv4 addresses on 443**: apps that resolve names themselves (on a relay

@@ -250,7 +250,7 @@ func (fx *relayFixture) doh(path, method, credential string, query []byte, cert 
 	if cert != nil {
 		clientTLS.Certificates = []tls.Certificate{*cert}
 	}
-	address := fx.origin + "/dns-query/" + url.PathEscape(credential)
+	address := fx.origin + "/dns-query/" + url.QueryEscape(credential) // as the profile has it: ":" is %3A
 	var rt http.RoundTripper
 	switch path {
 	case "h3":
