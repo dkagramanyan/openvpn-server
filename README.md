@@ -331,6 +331,25 @@ HTTP/3, a path that drops packets by size shows `lost_large` close to `lost`
 and large packets alike; `failed` lines with `handshake_timeout` and no `open`
 mean the first full-size packets never arrived.
 
+Settings to check first (the capture's "relay settings" block shows them):
+
+* `RELAY_UDP_REFUSED` must be the router's FakeIP range (`198.18.0.0/15`, the
+  default). With `off`, an app that tries QUIC first (Instagram profiles and
+  Reels) is not refused and waits instead of going to TCP: other sites load,
+  these do not.
+* `RELAY_TRANSPORT` should be `http2+http3` (the default). A profile keeps the
+  relay addresses it was downloaded with: after changing
+  `APPLE_RELAY_TRANSPORT`, run `docker compose up -d apple-relay openvpn-ui`
+  and install the profile again on each phone. Before installing, remove a
+  profile whose device was deleted: while it is active the phone does not
+  reach the server for the new certificate (`NSURLErrorDomain -1004`).
+* `RELAY_CLIENT_CERTS` must stay `request`: with `off` every one-device
+  profile is refused (`authorization_denied`).
+* A destination that works on the LAN but not through the relay: the relay
+  resolves names on this host, so the router's rules for this host apply, not
+  those for the phone. In the flow's line, an `address` outside the FakeIP
+  range means the router sent that name directly.
+
 ### HTTP/3 and HTTP/2 straight to this server
 
 The relay serves both transports itself, with its own certificate, on one port
