@@ -1472,10 +1472,13 @@ def test_share_links_use_the_public_website_hostname(client, monkeypatch):
 class FakeTelegram:
     def __init__(self):
         self.sent, self.edits, self.deleted, self.calls = [], [], [], []
-        self.answered, self.notes = [], []
+        self.answered, self.notes, self.log = [], [], []
 
     def call(self, method, http_timeout=15, **params):
         self.calls.append(method)
+        self.log.append((method, params))
+        if method == "editMessageReplyMarkup":
+            return True
         if method == "answerCallbackQuery":
             self.answered.append(params["callback_query_id"])
             self.notes.append(params.get("text"))
@@ -1498,6 +1501,24 @@ class FakeTelegram:
     def text(self):
         return self.sent[-1]["text"]
 
+    @property
+    def screen(self):
+        """The menu shown last: a new screen or an edit of one (not the message that drops the old keyboard)."""
+        return next(p for m, p in reversed(self.log) if m in ("sendMessage", "editMessageText")
+                    and "remove_keyboard" not in (p.get("reply_markup") or {}))
+
+    def screens(self):
+        """First lines of the menus sent (not edits), in order."""
+        return [p["text"].split("\n")[0] for p in self.sent if "remove_keyboard" not in (p.get("reply_markup") or {})]
+
+
+def labels(message):
+    return [b["text"] for row in (message.get("reply_markup") or {}).get("inline_keyboard", []) for b in row]
+
+
+def data_of(message, label):
+    return next(b["callback_data"] for row in message["reply_markup"]["inline_keyboard"] for b in row if b["text"] == label)
+
 
 def tg(text, sender=1001, username="Alice_TG", kind="private"):
     return {"chat": {"id": sender, "type": kind}, "text": text,
@@ -1511,7 +1532,8 @@ def telegram(client, monkeypatch):
     monkeypatch.setattr(main.settings, "profile_base_url", "https://vpn.example.test")
     api = FakeTelegram()
     bot = telegram_bot.Bot(api, db, link=main.bot_link, password=main.portal_password, info=main.bot_info,
-                           configs=main.bot_configs, remove=main.bot_remove_config, add_client=main.bot_add_client)
+                           configs=main.bot_configs, remove=main.bot_remove_config, add_client=main.bot_add_client,
+                           admin=main.BotAdmin())
     bot.username = "access_bot"
     monkeypatch.setattr(main, "bot", bot)
     yield bot, api
@@ -1529,27 +1551,32 @@ def test_telegram_bot_binds_a_username_once_then_trusts_the_id(client, configure
     r = client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
     assert r.status_code == 200 and r.json()["telegram"] == "alice_tg" and not r.json()["telegram_linked"]
     assert r.json()["bot_username"] == "access_bot"
-    bot.handle(tg("/start"))                                      # usernames match without regard to case
-    assert "получить доступ" in api.text
-    assert [b["text"] for row in api.sent[-1]["reply_markup"]["keyboard"] for b in row] == [
-        "OpenVPN", "Apple Relay", "Пароль от сайта", "Мой доступ", "Помощь"]
+    db.execute("DELETE FROM telegram_screens WHERE chat_id = 1001")
+    bot.handle({**tg("/start"), "message_id": 55})               # usernames match without regard to case
+    # The first menu takes the old reply keyboard away, then the person's own message goes.
+    assert api.sent[-2]["reply_markup"] == {"remove_keyboard": True} and (1001, len(api.sent) - 1) in api.deleted
+    assert (1001, 55) in api.deleted
+    screen = api.screen
+    assert screen["text"].startswith("alice\n") and "полный" in screen["text"] and "Действует до: 01.01.2036" in screen["text"]
+    assert labels(screen) == ["Подключить устройство", "Мои устройства", "Пароль от сайта", "Помощь"]
+    assert screen["protect_content"] is True
     info = client.get("/api/clients/alice/portal").json()
     assert info["telegram_linked"] and info["telegram_name"] == "Alice"
     assert any(e["kind"] == "telegram_linked" for e in client.get("/api/events").json()["events"])
     # Someone who takes the username later is not the bound account.
     bot.handle(tg("/start", sender=2002))
     assert "нет доступа" in api.text
-    # The bound account keeps working after it changes its username.
+    # The bound account keeps working after it changes its username; the labels of the old keyboard still work.
     bot.handle(tg("OpenVPN", username="renamed"))
-    url = re.search(r"https://vpn\.example\.test(/p/\S+)", api.text)
-    assert url and "OpenVPN Connect" in api.text and "одноразовая" in api.text
+    url = re.search(r"https://vpn\.example\.test(/p/\S+)", api.screen["text"])
+    assert url and "OpenVPN Connect" in api.screen["text"] and "одноразовая" in api.screen["text"]
     assert "<cert>" in client.get(url.group(1) + "/download").text
     bot.handle(tg("🍏 Apple Relay"))                             # a button of 2.9.2 still works
-    assert "Safari" in api.text
-    url = re.search(r"https://vpn\.example\.test(/p/\S+)", api.text)
+    assert "Safari" in api.screen["text"]
+    url = re.search(r"https://vpn\.example\.test(/p/\S+)", api.screen["text"])
     assert plistlib.loads(client.get(url.group(1) + "/download").content)["PayloadContent"][0]["Relays"]
     bot.handle(tg("Portal password"))                             # an old English button still works
-    login = dict(re.findall(r"(Логин|Пароль): (\S+)", api.text))
+    login = dict(re.findall(r"(Логин|Пароль): (\S+)", api.screen["text"]))
     browser = TestClient(app)
     try:
         assert browser.post("/api/portal/login", json={"username": login["Логин"], "password": login["Пароль"]}, headers=H).status_code == 200
@@ -1557,10 +1584,10 @@ def test_telegram_bot_binds_a_username_once_then_trusts_the_id(client, configure
     finally:
         browser.close()
     bot.handle(tg("ℹ️ Мой доступ"))
-    assert "Учётная запись: alice" in api.text and "полный" in api.text and "Действует до: 01.01.2036" in api.text
-    sent = len(api.sent)
+    assert api.screen["text"].startswith("alice\n") and "Действует до: 01.01.2036" in api.screen["text"]
+    calls = len(api.calls)
     bot.handle(tg("Status", kind="group"))                       # groups are ignored
-    assert len(api.sent) == sent
+    assert len(api.calls) == calls
     # A new username from the admin unbinds the old account.
     assert not client.put("/api/clients/alice/telegram", json={"username": "someone_else"}, headers=H).json()["telegram_linked"]
     bot.handle(tg("Status"))
@@ -1665,9 +1692,15 @@ def test_telegram_bot_offers_xray_when_on(client, telegram, xray_on):
     bot, api = telegram
     assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
     bot.handle(tg("/start"))
-    assert "Xray" in [b["text"] for row in api.sent[-1]["reply_markup"]["keyboard"] for b in row]
-    bot.handle(tg("🚀 Xray"))
-    assert "/p/" in api.text and "Показать мой ключ" in api.text and "v2RayTun" in api.text and len(api.text) < 600
+    menu = len(api.sent)
+    bot.handle_button(press("connect"))
+    assert "Xray" in labels(api.screen) and api.screen["message_id"] == menu
+    bot.handle_button(press("get:xray"))
+    text = api.screen["text"]
+    assert "/p/" in text and "Показать мой ключ" in text and "v2RayTun" in text and len(text) < 700
+    assert labels(api.screen) == ["Другой способ", "Главное меню"]
+    bot.handle(tg("🚀 Xray"))                                   # the old keyboard's label opens a link at once
+    assert "/p/" in api.screen["text"]
 
 
 def test_xray_rule_sits_after_the_api_rule_and_is_written_once(monkeypatch):
@@ -1743,14 +1776,18 @@ def test_unknown_telegram_accounts_learn_their_id_and_the_admin_hears_once(clien
     reply, notice = api.sent[-2], api.sent[-1]
     assert reply["chat_id"] == 5555 and "Ваш Telegram ID: 5555" in reply["text"]
     assert notice["chat_id"] == 4242 and "@stranger" in notice["text"] and "5555" in notice["text"]
+    assert data_of(notice, "Добавить") == "add:stranger"          # the owner adds them from the notice
+    bot.handle_button(press("add:stranger", sender=4242, username="the_admin", message_id=len(api.sent)))
+    assert api.screen["chat_id"] == 4242 and "Telegram: @stranger" in api.screen["text"] and api.screen["protect_content"] is True
+    assert (4242, len(api.sent) - 1) in api.deleted
     sent = len(api.sent)
     bot.handle(tg("hello", sender=5555, username="stranger"))
     assert len(api.sent) == sent                      # one answer an hour: a flood gets no flood back
-    bot.handle(tg("/start", sender=4242, username="the_admin"))
-    assert api.sent[-1]["chat_id"] == 4242 and "4242" in api.text and len(api.sent) == sent + 1   # the admin learns their own ID
+    bot.handle(tg("/start", sender=4242, username="the_admin"))     # the owner: the admin's menu
+    assert api.screen["chat_id"] == 4242 and "администратор бота" in api.screen["text"] and "Пользователи" in labels(api.screen)
     assert client.put("/api/clients/alice/telegram", json={"username": "stranger"}, headers=H).status_code == 200
     bot.handle(tg("/start", sender=5555, username="stranger"))
-    assert any(m["chat_id"] == 4242 and "привязан к клиенту alice" in m["text"] for m in api.sent[-2:])
+    assert any(m["chat_id"] == 4242 and "привязан к клиенту alice" in m["text"] for m in api.sent[-3:])
 
 
 def test_the_3x_ui_panel_goes_into_the_gateway_file_and_the_sidebar(client, monkeypatch):
@@ -2199,12 +2236,18 @@ def test_bot_says_when_the_number_is_used_up(client, panel, telegram):
     client.post("/api/clients/alice/xray-keys", json={}, headers=H)
     client.post("/api/clients/alice/xray-keys", json={}, headers=H)
     bot.handle(tg("/xray"))
-    assert "сколько разрешено" in api.text and "/p/" not in api.text
+    text = api.screen["text"]
+    assert "заняты (2 из 2)" in text and "Мои устройства" in text and "администратор" not in text and "/p/" not in text
+    assert labels(api.screen)[0] == "Мои устройства"
 
 
-def press(data, sender=1001, username="Alice_TG", date=None):
+def press(data, sender=1001, username="Alice_TG", date=None, message_id=None):
+    """A press on a button of the chat's current menu (or of the message given)."""
+    if message_id is None:
+        row = db.one("SELECT message_id FROM telegram_screens WHERE chat_id = ?", (sender,))
+        message_id = row["message_id"] if row else 7
     return {"id": "cb-" + data, "data": data, "from": {"id": sender, "username": username, "first_name": "Alice"},
-            "message": {"message_id": 7, "date": date or int(time.time()), "chat": {"id": sender, "type": "private"}}}
+            "message": {"message_id": message_id, "date": date or int(time.time()), "chat": {"id": sender, "type": "private"}}}
 
 
 def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram, tmp_path, monkeypatch):
@@ -2213,7 +2256,7 @@ def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram,
     bot, api = telegram
     client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
     bot.handle(tg("/start"))
-    assert "Мои подключения" in [b["text"] for row in api.sent[-1]["reply_markup"]["keyboard"] for b in row]
+    assert "Подключения Apple Relay и Xray: 0 из 2" in api.screen["text"]
     _, code, device = bound_download(client)
     db.set_setting("telegram_enrolled", str(int(time.time()) - 100))
     assert Phone(client, tmp_path / "phone").enrol(code, "relay-device-" + device)[0].status_code == 200
@@ -2225,26 +2268,26 @@ def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram,
     bot.notice_enrolments()
     assert len(api.sent) == sent
     client.post("/api/clients/alice/xray-keys", json={}, headers=H)
-    bot.handle(tg("Мои подключения"))
-    message = api.sent[-1]
-    assert "2 из 2" in message["text"] and "1. Apple Relay — установлен" in message["text"] and "2. Xray — выдан" in message["text"]
+    bot.handle(tg("Мои подключения"))                            # the old keyboard's label
+    message = api.screen
+    assert "Занято 2 из 2" in message["text"] and "1. Apple Relay — установлен" in message["text"] and "2. Xray — выдан" in message["text"]
+    assert labels(message)[:2] == ["Удалить 1", "Удалить 2"] and labels(message)[-1] == "Назад"
     buttons = [b for row in message["reply_markup"]["inline_keyboard"] for b in row]
-    assert [b["text"] for b in buttons] == ["Удалить 1", "Удалить 2"]
     assert all(len(b["callback_data"].encode()) <= 64 for b in buttons)
     sent = len(api.sent)
-    # The bot asks first, in the same message; "Нет" keeps everything and takes the buttons away.
+    # The bot asks first, in the same message; "Нет" keeps everything and goes back to the list.
     bot.handle_button(press(buttons[1]["callback_data"], date=int(time.time()) - 600))     # a list of 10 minutes ago
     edit = api.edits[-1]
-    confirm = [b for row in edit["reply_markup"]["inline_keyboard"] for b in row]
-    assert edit["message_id"] == 7 and "Удалить Xray" in edit["text"] and [b["text"] for b in confirm] == ["Да, удалить", "Нет"]
-    assert confirm[0]["style"] == "danger" and api.notes[-1] == "Подтвердите удаление"
+    assert edit["message_id"] == len(api.sent) and "Удалить Xray" in edit["text"] and labels(edit) == ["Да, удалить", "Нет"]
+    assert edit["reply_markup"]["inline_keyboard"][0][0]["style"] == "danger" and api.notes[-1] == "Подтвердите удаление"
+    confirm = data_of(edit, "Да, удалить")
     bot.handle_button(press("keep"))
-    assert "ничего не удалено" in api.edits[-1]["text"] and "reply_markup" not in api.edits[-1] and len(panel.clients) == 1
+    assert "Мои устройства" in api.edits[-1]["text"] and api.notes[-1] == "Ничего не удалено" and len(panel.clients) == 1
     # Someone else's button data cannot remove alice's config.
-    bot.handle_button(press(confirm[0]["callback_data"], sender=2002, username="mallory_tg"))
+    bot.handle_button(press(confirm, sender=2002, username="mallory_tg"))
     assert len(panel.clients) == 1 and api.notes[-1] == "У вас нет доступа"
-    bot.handle_button(press(confirm[0]["callback_data"]))
-    assert panel.clients == {} and "1 из 2" in api.edits[-1]["text"] and "reply_markup" not in api.edits[-1]
+    bot.handle_button(press(confirm))
+    assert panel.clients == {} and "Удалено" in api.edits[-1]["text"] and "Занято 1 из 2" in api.edits[-1]["text"]
     assert api.notes[-1] == "Удалено"
     assert client.post("/api/clients/alice/xray-keys", json={}, headers=H).status_code == 200      # room again
     # The relay device too: removed, it stops working.
@@ -2253,16 +2296,18 @@ def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram,
     # An old button pressed again changes nothing: the message shows what is left.
     edits = len(api.edits)
     bot.handle_button(press(f"rm:relay:{device}"))
-    assert api.notes[-1] == "Уже удалено" and len(api.edits) == edits + 1 and "1 из 2" in api.edits[-1]["text"]
+    assert api.notes[-1] == "Уже удалено" and len(api.edits) == edits + 1 and "Занято 1 из 2" in api.edits[-1]["text"]
     assert len(api.sent) == sent and len(api.answered) == len(api.notes) == 6     # no new messages; every press answered
 
 
 def test_bot_hides_configs_when_nothing_is_counted(client, configured, telegram):
     bot, api = telegram
     client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
+    bot.handle(tg("/start"))
+    assert "Apple Relay и Xray" not in api.screen["text"]
     bot.handle(tg("/configs"))
-    labels = [b["text"] for row in api.sent[-1]["reply_markup"]["keyboard"] for b in row]
-    assert "Мои подключения" not in labels and "Привет" in api.text
+    assert "OpenVPN — один профиль на все устройства" in api.screen["text"] and "Apple Relay и Xray" not in api.screen["text"]
+    assert "Удалить 1" not in labels(api.screen)
 
 
 def test_a_spent_link_gives_the_same_config_without_a_second_slot(client, panel):
@@ -2319,7 +2364,8 @@ def tg_update(update_id, text, sender=1001, age=0):
 def new_bot(api):
     from app import main, telegram_bot
     bot = telegram_bot.Bot(api, db, link=main.bot_link, password=main.portal_password, info=main.bot_info,
-                           configs=main.bot_configs, remove=main.bot_remove_config, add_client=main.bot_add_client)
+                           configs=main.bot_configs, remove=main.bot_remove_config, add_client=main.bot_add_client,
+                           admin=main.BotAdmin())
     api.bot = bot
     return bot
 
@@ -2336,14 +2382,16 @@ def test_bot_poller_keeps_its_place_across_a_restart_and_drops_old_messages(clie
     run_bot(new_bot(first))
     assert first.calls[:2] == ["getMe", "setMyCommands"]
     assert first.polls[0]["timeout"] == 0 and "offset" not in first.polls[0] and first.polls[1]["timeout"] == 50
-    assert "/p/" in first.text and first.sent[-1]["protect_content"] is True
+    assert "/p/" in first.screen["text"] and first.screen["protect_content"] is True
     assert json.loads(db.get_setting("telegram_offset")) == {"bot": 1, "offset": 11}
     # A restart: no update handed out again, and a press made while the bot was down is dropped.
-    again = PolledTelegram([[tg_update(10, "OpenVPN"), tg_update(11, "OpenVPN", age=600), tg_update(12, "Мой доступ")]])
+    old_press = {"update_id": 13, "callback_query": press("home", date=int(time.time()) - 600) | {"id": "old-press"}}
+    again = PolledTelegram([[tg_update(10, "OpenVPN"), tg_update(11, "OpenVPN", age=600), tg_update(12, "Мой доступ"), old_press]])
     run_bot(new_bot(again))
     assert again.polls[0]["offset"] == 11
-    assert [m["text"].split("\n")[0] for m in again.sent] == ["Учётная запись: alice"]
-    assert json.loads(db.get_setting("telegram_offset"))["offset"] == 13
+    assert again.screens() == ["alice"]
+    assert again.answered == ["old-press"] and "Нажмите ещё раз" in again.notes[-1]     # a dropped press is still answered
+    assert json.loads(db.get_setting("telegram_offset"))["offset"] == 14
 
 
 def test_bot_poller_survives_errors_and_waits_as_telegram_asks(client, telegram, monkeypatch):
@@ -2363,8 +2411,7 @@ def test_bot_poller_survives_errors_and_waits_as_telegram_asks(client, telegram,
     monkeypatch.setattr(bot._stop, "wait", waits.append)
     run_bot(bot)
     assert waits == [5, 30]
-    assert [m["text"].split("\n")[0] for m in api.sent] == ["Не получилось выполнить запрос. Попробуйте ещё раз через минуту.",
-                                                           "Учётная запись: alice"]
+    assert api.screens() == ["Не получилось выполнить запрос. Попробуйте ещё раз через минуту.", "alice"]
 
 
 def test_bot_waits_out_a_429_and_then_sends(client, telegram, monkeypatch):
@@ -2392,7 +2439,7 @@ def test_bot_waits_out_a_429_and_then_sends(client, telegram, monkeypatch):
     waits = []
     monkeypatch.setattr(bot._stop, "wait", waits.append)
     bot.process(api, tg_update(30, "Мой доступ"))
-    assert waits == [2] and [m["text"].split("\n")[0] for m in api.sent] == ["Учётная запись: alice"]
+    assert waits == [2] and api.screens() == ["alice"]
 
 
 def test_bot_answers_through_the_bot_that_got_the_message(client, telegram):
@@ -2401,10 +2448,10 @@ def test_bot_answers_through_the_bot_that_got_the_message(client, telegram):
     new = FakeTelegram()
     bot.configure(new, None, "new_bot")
     bot.process(old, tg_update(40, "Мой доступ"))
-    assert "Учётная запись: alice" in old.text and new.sent == []
+    assert old.screen["text"].startswith("alice\n") and new.sent == []
     bot.configure(None, None)                  # the token removed while the update was in hand
     bot.process(old, tg_update(41, "Мой доступ"))
-    assert len(old.sent) == 2
+    assert len(old.screens()) == 2 and new.calls == []
     # A token saved at runtime: the poller asks who it is and sets its command menu.
     polled = PolledTelegram()
     polled.bot = bot
@@ -2425,29 +2472,33 @@ def test_bot_password_once_per_press_and_valid_only_once_delivered(client, teleg
         finally:
             browser.close()
     bot.handle(tg("Пароль от сайта"))
-    message, message_id = api.sent[-1], len(api.sent)
+    message, message_id = api.screen, len(api.sent)
     first = re.search(r"Пароль: (\S+)", message["text"]).group(1)
-    assert message["protect_content"] is True and "удалится через 10 минут" in message["text"]
-    assert message["reply_markup"]["inline_keyboard"][0][0]["copy_text"] == {"text": first}
+    assert message["protect_content"] is True and "исчезнет с экрана" in message["text"]
+    assert message["reply_markup"]["inline_keyboard"][0][0]["copy_text"] == {"text": first} and labels(message)[-1] == "Назад"
     # A second press, or the same update again, within a minute makes no other password.
     bot.handle(tg("Пароль от сайта"))
-    assert "уже отправлен" in api.text and login(first)
+    assert "меньше минуты назад" in api.screen["text"] and login(first)
     # A message Telegram does not take leaves the old password working.
     bot._passwords.clear()
     def refuse(method, http_timeout=15, **params):
-        if params.get("protect_content"):
+        if method == "sendMessage" and params.get("protect_content"):
             raise telegram_bot.ApiError("sendMessage: Bad Gateway")
         return FakeTelegram.call(api, method, http_timeout, **params)
     monkeypatch.setattr(api, "call", refuse)
     bot.process(api, tg_update(50, "Пароль от сайта"))
     assert "Не получилось" in api.text and login(first)
-    # The message with the password is deleted after 10 minutes, also by the bot after a restart.
+    monkeypatch.undo()
+    # The password comes off the screen after 10 minutes, also by the bot after a restart, if the
+    # screen still shows it.
     assert [1001, message_id] in [p[1:3] for p in json.loads(db.get_setting("telegram_delete"))]
+    db.execute("UPDATE telegram_screens SET message_id = ?, view = 'password' WHERE chat_id = 1001", (message_id,))
     later = FakeTelegram()
     new_bot(later).delete_due(now=time.time() + 300)
-    assert (1001, message_id) not in later.deleted
+    assert later.edits == []
     new_bot(later).delete_due(now=time.time() + 601)
-    assert (1001, message_id) in later.deleted and json.loads(db.get_setting("telegram_delete")) == []
+    assert later.edits[-1]["message_id"] == message_id and "убран с экрана" in later.edits[-1]["text"]
+    assert first not in later.edits[-1]["text"] and json.loads(db.get_setting("telegram_delete")) == []
 
 
 def test_admin_adds_a_client_from_the_bot_and_its_start_link_binds_once(client, telegram, monkeypatch):
@@ -2477,8 +2528,8 @@ def test_admin_adds_a_client_from_the_bot_and_its_start_link_binds_once(client, 
         # The link binds whoever opens it, whatever their username; then it is dead.
         bot.handle(tg("/start " + link.group(1), sender=6006, username="someone"))
         assert db.one("SELECT telegram_id FROM clients WHERE name = 'erin'")["telegram_id"] == 6006
-        assert api.sent[-2]["chat_id"] == 4242 and "привязан к клиенту erin" in api.sent[-2]["text"]
-        assert api.sent[-1]["chat_id"] == 6006 and "Привет" in api.text
+        assert any(m["chat_id"] == 4242 and "привязан к клиенту erin" in m["text"] for m in api.sent[-3:])
+        assert api.screen["chat_id"] == 6006 and api.screen["text"].startswith("erin\n")
         bot.handle(tg("/start " + link.group(1), sender=7007, username="another"))
         assert api.sent[-2]["chat_id"] == 7007 and "уже использована" in api.sent[-2]["text"]     # then the admin hears of it
         # A client bound by its username first cannot be taken over with its link.
@@ -2527,6 +2578,161 @@ def test_bot_notify_client_never_raises(client, telegram):
         assert bot.notify_client("alice", "x") is False and bot.notify_client("nobody", "x") is False
     finally:
         db.execute("UPDATE clients SET telegram_id = NULL WHERE name = 'alice'")
+
+
+# -- 2.14: one screen per chat, bot admins, devices ---------------------------------------------
+def test_bot_keeps_one_menu_message_per_chat(client, telegram, monkeypatch):
+    from app import telegram_bot
+    bot, api = telegram
+    client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H)
+    bot.handle(tg("/start"))
+    first = len(api.sent)
+    # A press edits the menu; Back brings the main menu into the same message.
+    bot.handle_button(press("help"))
+    assert api.edits[-1]["message_id"] == first and "Помощь" in api.edits[-1]["text"] and len(api.sent) == first
+    bot.handle_button(press("home"))
+    assert api.edits[-1]["text"].startswith("alice\n") and api.notes[-1] is None
+    # A button of any other message (a list of 2.13, sent without protection) gets a new, protected
+    # menu, and that message goes: a link or a password never shows in a message that can be forwarded.
+    bot.handle_button(press("password", message_id=5))
+    assert api.screen is api.sent[-1] and api.sent[-1]["protect_content"] is True and "Пароль:" in api.sent[-1]["text"]
+    assert (1001, 5) in api.deleted and (1001, first) in api.deleted
+    # A typed command sends the menu anew (it stays at the bottom) and the old one goes.
+    menu = len(api.sent)
+    bot.handle({**tg("/devices"), "message_id": 90})
+    assert api.screen["text"].startswith("Мои устройства") and (1001, menu) in api.deleted and (1001, 90) in api.deleted
+    # Telegram lets a bot delete only messages of the last 48 hours: an older menu loses its buttons.
+    def old_menu(method, http_timeout=15, **params):
+        if method == "deleteMessage":
+            raise telegram_bot.ApiError("deleteMessage: Bad Request: message can't be deleted")
+        return FakeTelegram.call(api, method, http_timeout, **params)
+    monkeypatch.setattr(api, "call", old_menu)
+    shown = len(api.sent)
+    bot.handle(tg("/start"))
+    assert ("editMessageReplyMarkup", {"chat_id": 1001, "message_id": shown, "reply_markup": {"inline_keyboard": []}}) in api.log
+    assert db.one("SELECT message_id FROM telegram_screens WHERE chat_id = 1001")["message_id"] == len(api.sent)
+
+
+def test_bot_admins_add_users_with_rights_and_manage_only_their_own(client, telegram, monkeypatch):
+    from app import main, telegram_bot
+    bot, api = telegram
+    bot.admin_chat = 4242
+    made, index = {}, (TMP / "pki" / "index.txt").read_text()
+    def create(name, days, passphrase, static_ip):      # easy-rsa is not here: a test certificate instead
+        made.update(name=name, days=days)
+        issue(TMP / "pki", name, "client", "20260101000000Z", "20360101000000Z")
+    monkeypatch.setattr(main.pki, "create_client", create)
+    monkeypatch.setattr(main.pki, "set_static_ip", lambda *args, **kwargs: None)
+    real_guest = main.pki.set_guest
+    monkeypatch.setattr(main.pki, "set_guest", lambda name, guest: (made.update(guest=guest) if name == "newbie_tg" else None, real_guest(name, guest)))
+    monkeypatch.setattr(main.mgmt, "kill", lambda name: "SUCCESS")
+    boss = lambda: {"id": 3003, "username": "Boss_TG", "first_name": "Boss"}
+    def tap(data, sender=None):
+        who = sender or boss()
+        bot.handle_button(press(data, who["id"], who.get("username")) | {"from": who})
+        return next(iter([p for m, p in api.log if m in ("sendMessage", "editMessageText")][-1:]), None) and api.screen
+    # Settings: admins by username (bound on the first message) or by ID; no doubles, no junk.
+    assert client.post("/api/telegram/admins", json={"account": "@boss_tg"}, headers=H).status_code == 200
+    assert client.post("/api/telegram/admins", json={"account": "@Boss_TG"}, headers=H).status_code == 409
+    assert client.post("/api/telegram/admins", json={"account": "not valid!"}, headers=H).status_code == 400
+    r = client.post("/api/telegram/admins", json={"account": "7007"}, headers=H).json()["admins"]
+    other = next(a["id"] for a in r if a["telegram_id"] == 7007)
+    try:
+        tap("users", {"id": 8008, "username": "nobody_tg"})
+        assert api.notes[-1] == "У вас нет доступа"
+        bot.handle(tg("/start", sender=3003, username="Boss_TG"))
+        assert "клиентами, которых вы добавили" in api.screen["text"] and labels(api.screen) == ["Пользователи", "Добавить пользователя"]
+        assert client.get("/api/telegram/admins").json()["admins"][0]["telegram_id"] == 3003
+        # Add: the username (and a client name), then the rights, then "Создать".
+        tap("add")
+        assert "Пришлите его имя в Telegram" in api.screen["text"]
+        bot.handle({**tg("@Newbie_TG", sender=3003, username="Boss_TG"), "message_id": 91})
+        assert (3003, 91) in api.deleted and "Telegram: @newbie_tg" in api.screen["text"] and "Имя клиента: newbie_tg" in api.screen["text"]
+        tap("wa:g:1")
+        tap("wa:d:30")
+        screen = tap("wa:l:+")
+        assert "гостевой" in screen["text"] and "Срок: 30 дн." in screen["text"] and "[Гость]" in labels(screen) and "[30 дн.]" in labels(screen)
+        assert "Подключений Apple Relay и Xray: 3" in screen["text"]
+        tap("wa:ok")
+        row = db.one("SELECT telegram, added_by, config_limit FROM clients WHERE name = 'newbie_tg'")
+        assert made == {"name": "newbie_tg", "days": 30, "guest": True} and row == {"telegram": "newbie_tg", "added_by": 3003, "config_limit": 3}
+        invite = next(m for m in reversed(api.sent) if "Приглашение для newbie_tg" in m["text"])
+        assert "protect_content" not in invite and "https://t.me/access_bot?start=" in invite["text"]
+        assert "Пользователь добавлен" in api.screen["text"] and "Добавил: @boss_tg" in api.screen["text"]
+        # Their list holds what they added; the owner's list holds everyone.
+        screen = tap("users")
+        assert [label.split(" · ")[0] for label in labels(screen)[:-2]] == ["newbie_tg"]
+        bot.handle(tg("/users", sender=4242, username="the_admin"))
+        assert {"alice", "newbie_tg"} <= {label.split(" · ")[0] for label in labels(api.screen)}
+        # Managing: number of configs, access, extend, revoke - through the web UI's own code.
+        db.execute("INSERT INTO clients (name, created_at, added_by) VALUES ('alice', 1, 3003) "
+                   "ON CONFLICT (name) DO UPDATE SET added_by = excluded.added_by")
+        key = telegram_bot.Bot.key("alice")
+        assert "alice" in tap("u:" + key)["text"]
+        assert "Подключения Apple Relay и Xray: 0 из 3" in tap(f"ul:{key}:+")["text"]
+        assert "Теперь гость" in tap("ug:" + key)["text"] and (TMP / "guests" / "alice").exists()
+        assert "Теперь полный доступ" in tap("ug:" + key)["text"]
+        renewed = []
+        monkeypatch.setattr(main.pki, "renew_client", lambda name, days=None: renewed.append((name, days)))
+        monkeypatch.setattr(main.relay, "renewed", lambda db, name, serial: None)
+        # A renewal runs from today: it never shortens the access (alice's runs to 2036).
+        assert "дольше года" in tap("ux:" + key)["text"] and tap(f"ux:{key}:90") and api.notes[-1] == "Кнопка устарела" and renewed == []
+        card = bot.admin.card
+        monkeypatch.setattr(bot.admin, "card", lambda name: {**card(name), "expires_at": int(time.time()) + 10 * 86400})
+        assert labels(tap("ux:" + key))[:3] == ["30 дн.", "90 дн.", "1 год"]
+        assert "Продлено" in tap(f"ux:{key}:90")["text"] and renewed == [("alice", 90)]
+        revoked = []
+        monkeypatch.setattr(main.pki, "revoke_client", lambda name, reason=None: revoked.append((name, reason)))
+        assert "Отозвать доступ alice?" in tap(f"ur:{key}")["text"] and revoked == []
+        tap(f"ur:{key}:yes")
+        assert revoked == [("alice", "Telegram")]
+        events = client.get("/api/events").json()["events"]
+        assert any(e["kind"] == "client_renewed" and e["actor"] == "telegram:@Boss_TG" for e in events)
+        # Another bot admin sees none of it.
+        assert tap("u:" + key, {"id": 7007, "username": "x_admin"})["text"].startswith("Этого пользователя нет") and revoked == [("alice", "Telegram")]
+        # The admin's other buttons are refused to a client.
+        tap("users", {"id": 1001, "username": "alice_tg"})
+        assert api.notes[-1] in ("У вас нет доступа", "Это только для администраторов")
+    finally:
+        db.execute("UPDATE clients SET added_by = NULL, config_limit = NULL WHERE name = 'alice'")
+        (TMP / "guests" / "alice").unlink(missing_ok=True)
+        db.execute("DELETE FROM clients WHERE name = 'newbie_tg'")
+        db.execute("DELETE FROM telegram_admins")
+        (TMP / "pki" / "index.txt").write_text(index)
+        for path in ("issued/newbie_tg.crt", "private/newbie_tg.key", "reqs/newbie_tg.req"):
+            (TMP / "pki" / path).unlink(missing_ok=True)
+        real_guest("newbie_tg", False)
+    assert client.delete(f"/api/telegram/admins/{other}", headers=H).status_code == 404
+
+
+def test_clients_list_counts_devices_now_and_configs(client, panel, monkeypatch):
+    from app import main, xray
+    client.post("/api/clients/alice/xray-keys", json={}, headers=H)
+    live = main.collector.snapshot()
+    live["clients"] = [{"cn": "alice", "proto": "udp"}, {"cn": "alice", "proto": "tcp"}]
+    live["relay"] = [{"client": "alice", "active": 4, "devices": 1}]
+    monkeypatch.setattr(main.collector, "snapshot", lambda: live)
+    monkeypatch.setattr(xray, "online", lambda: {"alice": 1})
+    row = next(c for c in client.get("/api/clients").json()["clients"] if c["name"] == "alice")
+    assert row["devices"]["vpn"] == 2 and row["devices"]["relay"] == 1 and row["devices"]["xray"] == 1
+    assert row["devices"]["configs"] == {"relay": 0, "waiting": 0, "xray": 1, "limit": 2} and row["online_via"] == ["vpn", "relay", "xray"]
+    monkeypatch.setattr(xray, "online", lambda: None)               # 3x-ui does not answer: unknown, not 0
+    row = next(c for c in client.get("/api/clients").json()["clients"] if c["name"] == "alice")
+    assert row["devices"]["xray"] is None and "xray" not in row["online_via"]
+
+
+def test_xray_online_keys_are_counted_per_client(client, panel, monkeypatch):
+    from app import xray
+    client.post("/api/clients/alice/xray-keys", json={}, headers=H)
+    keys = [k["id"] for k in xray.keys(db, "alice")]
+    monkeypatch.setattr(xray, "call", lambda method, path, **kw: keys + ["hand-made-in-panel"] if path == "panel/api/clients/onlines" else None)
+    xray.poll_online(db)
+    assert xray.online() == {"alice": 1}
+    def down(*args, **kwargs):
+        raise pki.PkiError("3x-ui is not reachable")
+    monkeypatch.setattr(xray, "call", down)
+    xray.poll_online(db)
+    assert xray.online() is None
 
 
 # -- 2.13: access fixes -------------------------------------------------------------------------

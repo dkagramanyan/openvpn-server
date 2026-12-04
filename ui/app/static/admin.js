@@ -196,7 +196,7 @@ function sparkline(values) {
 }
 function clientsView(el) {
   const saved = (() => { try { return JSON.parse(localStorage.getItem('clients:view') || '{}') || {}; } catch (_) { return {}; } })();
-  const FILTERS = [['all', 'All'], ['online', 'Online'], ['vpn', 'On OpenVPN'], ['relay', 'On relay'], ['valid', 'Valid'], ['expiring', 'Expiring'], ['revoked', 'Revoked']];
+  const FILTERS = [['all', 'All'], ['online', 'Online'], ['vpn', 'On OpenVPN'], ['relay', 'On relay'], ['xray', 'On Xray'], ['valid', 'Valid'], ['expiring', 'Expiring'], ['revoked', 'Revoked']];
   const SORTS = ['default', 'name', 'expires', 'seen', 'dl', 'ul', 'sessions'];
   let rows = [], search = '', showInactive = false;
   let filter = FILTERS.some(f => f[0] === saved.filter) ? saved.filter : 'all';
@@ -215,7 +215,7 @@ function clientsView(el) {
   phone.addEventListener('change', onPhone);
 
   const matches = {
-    all: () => true, online: c => c.online, vpn: c => (c.online_via || []).includes('vpn'), relay: c => (c.online_via || []).includes('relay'),
+    all: () => true, online: c => c.online, vpn: c => (c.online_via || []).includes('vpn'), relay: c => (c.online_via || []).includes('relay'), xray: c => (c.online_via || []).includes('xray'),
     valid: c => c.state === 'valid', expiring: c => c.state === 'valid' && c.days_left !== null && c.days_left < 30,
     revoked: c => c.state === 'revoked' || c.state === 'expired' };
   const inactive = c => c.state !== 'valid';
@@ -229,14 +229,22 @@ function clientsView(el) {
   }
   function activity(c) {
     if (!c.online) return h('span', { title: c.total.last_seen ? 'Last seen ' + fmtDateTime(c.total.last_seen) : '' }, c.total.last_seen ? fmtAgo(c.total.last_seen) : 'never');
-    const via = c.online_via || [], tags = [];
-    if (via.includes('vpn')) {
-      const protos = [...new Set((c.sessions_live || []).map(s => s.proto).filter(Boolean))];
-      tags.push(h('span', { class: 'via-tag', title: `${(c.sessions_live || []).length} OpenVPN device(s) connected` }, 'OpenVPN' + (protos.length === 1 ? ' ' + protos[0] : '')));
-    }
-    if (via.includes('relay')) tags.push(h('span', { class: 'via-tag relay', title: c.relay_live ? `${fmtNum(c.relay_live.active)} open relay connections` : 'Apple relay' }, 'Relay'));
     return h('span', { class: 'activity' }, h('span', { class: 'ink2' }, h('span', { class: 'dot-live' }),
-      c.online_since ? fmtDur(Date.now() / 1000 - c.online_since) : c.relay_live ? `${fmtNum(c.relay_live.active)} conn.` : 'now'), tags);
+      c.online_since ? fmtDur(Date.now() / 1000 - c.online_since) : c.relay_live ? `${fmtNum(c.relay_live.active)} conn.` : 'now'));
+  }
+  // Devices connected now, by kind, and the configs the client holds (relay devices and Xray keys share one number).
+  function devices(c) {
+    const d = c.devices || {}, k = d.configs || {}, tags = [];
+    if (d.vpn) {
+      const protos = [...new Set((c.sessions_live || []).map(s => s.proto).filter(Boolean))];
+      tags.push(h('span', { class: 'via-tag', title: `${d.vpn} OpenVPN connection${d.vpn === 1 ? '' : 's'} now, one per device` + (protos.length ? ` (${protos.join(', ')})` : '') }, `OpenVPN ${d.vpn}`));
+    }
+    if (d.relay) tags.push(h('span', { class: 'via-tag relay', title: `Apple relay devices with an open connection (${fmtNum((c.relay_live || {}).active || 0)} connections); an unbound profile counts once` }, `Relay ${d.relay}`));
+    if (d.xray) tags.push(h('span', { class: 'via-tag xray', title: 'Xray keys that 3x-ui reports online (recent traffic)' }, `Xray ${d.xray}`));
+    const used = (k.relay || 0) + (k.waiting || 0) + (k.xray || 0);
+    const held = [k.relay ? `${k.relay} relay` : '', k.waiting ? `${k.waiting} relay not installed` : '', k.xray ? `${k.xray} Xray` : ''].filter(Boolean).join(' · ');
+    return h('span', { class: 'devices' }, tags.length ? h('span', { class: 'row', style: 'gap:4px' }, tags) : h('span', { class: 'muted' }, 'none online'),
+      used ? h('span', { class: 'sub', title: 'Configs: Apple relay devices and Xray keys, one device each. OpenVPN is one profile for every device.' }, `${held} · ${used} of ${k.limit}`) : null);
   }
   function badges(c) {
     return h('div', { class: 'row', style: 'gap:6px' }, stateBadge(c), c.tfa ? h('span', { class: 'badge plain', title: 'Two-factor authentication enabled' }, '2FA') : null,
@@ -317,6 +325,7 @@ function clientsView(el) {
       show(h('div', { class: 'client-cards' }, list.map(c => h('div', { class: 'client-card' + (inactive(c) ? ' inactive' : ''), onClick: open(c) },
         h('div', { class: 'cc-h' }, check(c), h('div', { class: 'name-cell' }, c.name, c.note ? h('span', { class: 'sub' }, c.note) : null), download(c)),
         h('div', { class: 'cc-b' }, badges(c), h('span', { class: 'small' }, activity(c))),
+        h('div', { class: 'cc-d small' }, devices(c)),
         h('div', { class: 'cc-t' }, sparkline(c.spark),
           h('span', { class: 'num', title: splitText(c.traffic, 'out') }, '↓ ' + fmtBytes(trafficOf(c.traffic, 'out'))),
           h('span', { class: 'num', title: splitText(c.traffic, 'in') }, '↑ ' + fmtBytes(trafficOf(c.traffic, 'in'))), topSection(c))))), more);
@@ -326,7 +335,7 @@ function clientsView(el) {
     const pickAll = h('input', { type: 'checkbox', class: 'pick pick-all', 'aria-label': 'Select all shown', checked: list.length > 0 && list.every(c => selected.has(c.name)),
       onChange: e => { list.forEach(c => e.target.checked ? selected.add(c.name) : selected.delete(c.name)); draw(); } });
     show(h('div', { class: 'table-wrap' }, h('table', { class: 'tbl clients' },
-      h('thead', null, h('tr', null, h('th', { class: 'pick-cell' }, pickAll), th('Name', 'name'), th('Status'), th('Expires', 'expires'), th('Activity', 'seen'),
+      h('thead', null, h('tr', null, h('th', { class: 'pick-cell' }, pickAll), th('Name', 'name'), th('Status'), th('Expires', 'expires'), th('Activity', 'seen'), th('Devices'),
         th('Traffic · ' + rl), th('Download', 'dl', 'r'), th('Upload', 'ul', 'r'), th('Sessions', 'sessions', 'r'), h('th', null))),
       h('tbody', null, list.map(c => h('tr', { class: 'clickable' + (inactive(c) ? ' inactive' : '') + (selected.has(c.name) ? ' picked' : ''), onClick: open(c) },
         h('td', { class: 'pick-cell' }, check(c)),
@@ -334,6 +343,7 @@ function clientsView(el) {
         h('td', null, badges(c)),
         h('td', { class: 'num' }, c.expires ? [fmtDate(c.expires), h('span', { class: 'muted small' }, ' · ' + fmtDays(c.days_left))] : '—'),
         h('td', null, activity(c)),
+        h('td', { class: 'devices-cell' }, devices(c)),
         h('td', { class: 'spark-cell' }, sparkline(c.spark), topSection(c)),
         trafficCell(c.traffic, 'out'), trafficCell(c.traffic, 'in'),
         h('td', { class: 'r num', title: `All time: ${fmtNum(c.total.vpn_visits)} OpenVPN visits (${fmtNum(c.total.vpn_connections)} connections) · ${fmtNum(c.total.relay_sessions)} relay sessions` }, fmtNum(c.total.sessions)),
@@ -348,9 +358,16 @@ function clientsView(el) {
   every(30000, load);
   return { onLive: live => {
     const on = onlineClients(live); let changed = false;
+    const vpn = new Map(), relay = new Map();
+    for (const x of (live && live.clients) || []) vpn.set(x.cn, (vpn.get(x.cn) || []).concat([x]));
+    for (const x of (live && live.relay) || []) relay.set(x.client, x);
     rows.forEach(r => {
-      const v = on.get(r.name), via = v ? ['vpn', 'relay'].filter(k => v[k]) : [];
-      if (via.join() !== (r.online_via || []).join()) { r.online = via.length > 0; r.online_via = via; changed = true; }
+      const v = on.get(r.name), via = (v ? ['vpn', 'relay'].filter(k => v[k]) : []).concat((r.online_via || []).filter(k => k === 'xray'));
+      const d = r.devices || {}, nv = (vpn.get(r.name) || []).length, nr = relay.has(r.name) ? relay.get(r.name).devices || 1 : 0;
+      if (via.join() !== (r.online_via || []).join() || d.vpn !== nv || d.relay !== nr) {
+        r.online = via.length > 0; r.online_via = via; r.devices = { ...d, vpn: nv, relay: nr };
+        r.sessions_live = vpn.get(r.name) || []; r.relay_live = relay.get(r.name) || null; changed = true;
+      }
     });
     if (changed) draw();
   } };
@@ -450,6 +467,7 @@ function clientDetailView(el) {
           await withToast(api(`/api/clients/${enc}/access`, { method: 'PUT', body: { guest: g } }), 'Access changed'); load();
         } } }, label)));
     const kv = (pairs) => h('dl', { class: 'kv' }, pairs.map(([k, v]) => [h('dt', null, k), h('dd', null, v)]));
+    const onlineDevices = [['vpn', 'OpenVPN'], ['relay', 'relay'], ['xray', 'Xray']].filter(([k]) => (c.devices || {})[k]);
     const dailyEl = h('div');
     sourceSeg.querySelectorAll('button').forEach((b, i) => b.classList.toggle('active', SOURCES[i][0] === src));
     const noteIn = h('textarea', { class: 'input', style: 'min-height:60px', placeholder: 'Notes about this client…' }, c.note || '');
@@ -457,7 +475,8 @@ function clientDetailView(el) {
       h('div', { class: 'grid kpi' },
         tile('Download · total', fmtBytes(t.bytes_out), splitText(t, 'out')), tile('Upload · total', fmtBytes(t.bytes_in), splitText(t, 'in')),
         tile('Sessions', fmtNum(t.sessions), `${fmtNum(t.vpn_visits)} OpenVPN visits (${fmtNum(t.vpn_connections)} connections) · ${fmtNum(t.relay_sessions)} relay sessions`),
-        tile(c.online ? 'Online now' : 'Last seen', c.online ? viaLabel({ vpn: c.online_via.includes('vpn'), relay: c.online_via.includes('relay') }) : fmtAgo(t.last_seen),
+        tile(c.online ? 'Online now' : 'Last seen', c.online ? `${onlineDevices.reduce((n, [k]) => n + c.devices[k], 0) || 1} device${onlineDevices.reduce((n, [k]) => n + c.devices[k], 0) === 1 ? '' : 's'}` : fmtAgo(t.last_seen),
+          (c.online ? onlineDevices.map(([k, l]) => `${l} ${c.devices[k]}`).join(' · ') + ' · ' : '') +
           (t.first_seen ? 'first seen ' + fmtDate(t.first_seen) : 'never connected') + (t.online_seconds ? ` · ${fmtDur(t.online_seconds)} on OpenVPN` : ''))),
       h('div', { class: 'grid two' },
         h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Traffic · last 30 days'), sourceSeg), h('div', { class: 'card-b' }, dailyEl)),
@@ -488,7 +507,7 @@ function clientDetailView(el) {
     body.classList.remove('loading');
   }
   load();
-  return { onLive: live => { if (!c) return; const v = onlineClients(live).get(name), via = v ? ['vpn', 'relay'].filter(k => v[k]) : []; if (via.join() !== (c.online_via || []).join()) load(); } };
+  return { onLive: live => { if (!c) return; const v = onlineClients(live).get(name), via = v ? ['vpn', 'relay'].filter(k => v[k]) : []; if (via.join() !== (c.online_via || []).filter(k => k !== 'xray').join()) load(); } };
 }
 // The client's configs: device-bound Apple relay profiles and Xray keys, which share one
 // number per client, and the older unbound relay profiles (one shared credential, not counted).

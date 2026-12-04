@@ -60,12 +60,24 @@ maintenance = Maintenance(db, [lambda: pki.ensure_crl_fresh(), backup.ensure_rec
                                  lambda: expire_relay_devices()])
 
 
+def online_now(name: str) -> dict:
+    """Devices of the client connected now: OpenVPN connections, relay credentials with an open
+    flow, Xray keys with recent traffic (None: unknown)."""
+    live = collector.snapshot()
+    relay_now = next((c for c in live.get("relay", []) if c["client"] == name), None)
+    xray_now = xray.online() if xray.enabled(db) else None
+    return {"openvpn": sum(1 for c in live["clients"] if c["cn"] == name),
+            "relay": (relay_now or {}).get("devices", 0), "xray": None if xray_now is None else xray_now.get(name, 0)}
+
+
 def bot_info(name: str) -> dict:
     cert = relay.eligible(name)
     gateway = network.get_settings(db)["gateway"]
     config = relay.get_settings(db)
     return {"valid": bool(cert), "guest": relay.is_guest(name), "expires_at": cert["not_after"] if cert else None,
-            "relay": config["enabled"], "xray": xray.enabled(db), "configs": (config["enabled"] and config["devices"]) or xray.enabled(db), "portal_url": f"https://{gateway['openvpn_host']}/portal" if gateway["openvpn_host"] else "the website of this server"}
+            "relay": config["enabled"], "xray": xray.enabled(db), "configs": (config["enabled"] and config["devices"]) or xray.enabled(db),
+            "portal_url": f"https://{gateway['openvpn_host']}/portal" if gateway["openvpn_host"] else "the website of this server",
+            "online": online_now(name), "used": configs.used(db, name), "limit": configs.limit(db, name)}
 
 
 def bot_link(name: str, kind: str) -> dict:
@@ -77,7 +89,7 @@ def bot_link(name: str, kind: str) -> dict:
 
 
 def bot_configs(name: str) -> dict:
-    """The client's relay devices and Xray keys for "Мои подключения", oldest first. key: what the
+    """The client's relay devices and Xray keys for "Мои устройства", oldest first. key: what the
     bot's buttons carry (64 bytes at most): the device id, or the part of the Xray key after "~"."""
     items = [{"kind": "relay", "id": d["id"], "key": d["id"], "state": d["state"],
               "since": d["enrolled_at"] or d["created_at"], "last_seen": d["last_seen"]}
@@ -101,15 +113,18 @@ def bot_remove_config(name: str, kind: str, key: str) -> bool:
     return False
 
 
-def bot_add_client(name: str, username: str) -> str:
-    """/add in the admin chat: a client made as POST /api/clients makes it, with this Telegram username."""
+def bot_add_client(name: str, username: str, guest: bool = False, days: int | None = None, limit: int | None = None,
+                   added_by: int | None = None) -> str:
+    """A client added in the bot (/add, or a bot admin's "Добавить пользователя"): made as POST
+    /api/clients makes it, with this Telegram username, access, validity and number of configs.
+    added_by: the bot admin's Telegram ID (None: the owner), who then manages it."""
     # Asked before the client is made: a refusal leaves no certificate behind. A revoked client of
     # this name keeps its row and username until it is made again: that is no conflict.
     taken = db.one("SELECT name FROM clients WHERE telegram = ? AND name != ?", (username, name.strip()))
     if taken:
         raise telegram_bot.AddRefused("username_taken", taken["name"])
     try:
-        body = NewClientBody(name=name)
+        body = NewClientBody(name=name, guest=guest, days=days)
         name = pki.validate_name(body.name.strip())
     except (ValueError, PkiError):          # pydantic's ValidationError is a ValueError
         raise telegram_bot.AddRefused("name") from None
@@ -121,7 +136,7 @@ def bot_add_client(name: str, username: str) -> str:
             raise telegram_bot.AddRefused("name_taken") from None
         raise
     try:
-        db.execute("UPDATE clients SET telegram = ? WHERE name = ?", (username, name))
+        db.execute("UPDATE clients SET telegram = ?, added_by = ?, config_limit = ? WHERE name = ?", (username, added_by, limit, name))
     except psycopg.errors.UniqueViolation:  # the same username saved for another client at the same moment
         other = db.one("SELECT name FROM clients WHERE telegram = ?", (username,))
         raise telegram_bot.AddRefused("username_taken", other["name"] if other else "?") from None
@@ -136,12 +151,63 @@ def telegram_config() -> dict:
             "token_from_env": not saved.get("token") and bool(settings.telegram_token)}
 
 
+class BotAdmin:
+    """What bot admins do from the bot, through the same code as the web UI's endpoints.
+    scope None: every client (the owner); a Telegram ID: the clients that admin added."""
+
+    @staticmethod
+    def default_limit() -> int:
+        return configs.default_limit(db)
+
+    @staticmethod
+    def clients(scope: int | None) -> list[dict]:
+        own = None if scope is None else {r["name"] for r in db.query("SELECT name FROM clients WHERE added_by = ?", (scope,))}
+        rows = [r for r in clients_payload() if own is None or r["name"] in own]
+        rows.sort(key=lambda r: ({"valid": 0, "expired": 1}.get(r["state"], 2), r["name"].lower()))
+        return [{"name": r["name"], "state": r["state"], "guest": r["guest"], "expires_at": r["expires"]} for r in rows]
+
+    @staticmethod
+    def card(name: str) -> dict:
+        row = find_client(name)
+        tg = db.one("SELECT telegram, telegram_id, added_by FROM clients WHERE name = ?", (name,)) or {}
+        admin = db.one("SELECT username, telegram_id FROM telegram_admins WHERE telegram_id = ?", (tg["added_by"],)) \
+            if tg.get("added_by") is not None else None
+        return {"state": row["state"], "guest": row["guest"], "expires_at": row["expires"], "previous": row["previous"],
+                "telegram": tg.get("telegram"), "telegram_linked": tg.get("telegram_id") is not None,
+                "online": online_now(name), "used": configs.used(db, name), "limit": configs.limit(db, name),
+                "added_by": ("@" + admin["username"] if admin and admin["username"] else f"ID {tg['added_by']}")
+                if tg.get("added_by") is not None else None}
+
+    @staticmethod
+    def _run(call):
+        try:
+            return call()
+        except HTTPException as exc:
+            raise telegram_bot.Refused(str(exc.detail)) from None
+        except PkiError as exc:
+            raise telegram_bot.Refused(str(exc)) from None
+
+    def renew(self, name: str, days: int, actor: dict) -> int:
+        """The new end of the client's access."""
+        return self._run(lambda: renew(name, DaysBody(days=days), actor))["client"]["expires"]
+
+    def access(self, name: str, guest: bool, actor: dict) -> None:
+        self._run(lambda: set_access(name, AccessBody(guest=guest), actor))
+
+    def limit(self, name: str, value: int, actor: dict) -> None:
+        self._run(lambda: set_config_limit(name, ConfigLimitBody(limit=value), actor))
+
+    def revoke(self, name: str, actor: dict) -> None:
+        self._run(lambda: revoke(name, ReasonBody(reason="Telegram"), actor))
+
+
 _tg = telegram_config()
 bot = telegram_bot.Bot(telegram_bot.Api(_tg["token"]) if _tg["token"] else None, db, link=bot_link,
                        password=lambda name: portal_password(name), info=bot_info, admin_chat=_tg["admin_chat_id"],
-                       configs=bot_configs, remove=bot_remove_config, add_client=bot_add_client)
+                       configs=bot_configs, remove=bot_remove_config, add_client=bot_add_client, admin=BotAdmin())
 relay_collector = relay_history.RelayCollector(db, collector.set_relay)
 section_collector = sections.SectionCollector(db)
+xray_watch = xray.OnlineWatcher(db)
 limiter = auth.LoginLimiter()
 
 
@@ -218,6 +284,7 @@ async def lifespan(_: FastAPI):
     maintenance.start()
     relay_collector.start()
     section_collector.start()
+    xray_watch.start()
     dog = watchdog.start()
     bot.start()
     yield
@@ -228,6 +295,7 @@ async def lifespan(_: FastAPI):
     maintenance.stop()
     relay_collector.stop()
     section_collector.stop()
+    xray_watch.stop()
     mgmt.close()
 
 
@@ -614,6 +682,8 @@ def clients_payload(period: Period | None = None, extras: bool = False, name: st
     for c in live["clients"]:
         online.setdefault(c["cn"], []).append(c)
     relay_live = {c["client"]: c for c in live.get("relay", [])}
+    xray_online = xray.online() if xray_enabled else None
+    issued = configs.by_client(db)
     traffic = db.traffic_by_client(period.start, period.end, name)
     totals = db.session_stats_by_client(name)
     relay_totals = relay_history.stats_by_client(db, name)
@@ -623,7 +693,8 @@ def clients_payload(period: Period | None = None, extras: bool = False, name: st
     for name, c in certs.items():
         cert = c["cert"]
         t, r = totals.get(name, {}), relay_totals.get(name, {})
-        via = [source for source, on in (("vpn", name in online), ("relay", name in relay_live)) if on]
+        xray_now = None if xray_online is None else xray_online.get(name, 0)
+        via = [source for source, on in (("vpn", name in online), ("relay", name in relay_live), ("xray", bool(xray_now))) if on]
         seen = [x for x in (t.get("last_seen"), r.get("last_seen")) if x]
         first = [x for x in (t.get("first_seen"), r.get("first_seen")) if x]
         rows.append({
@@ -646,6 +717,10 @@ def clients_payload(period: Period | None = None, extras: bool = False, name: st
             # The oldest OpenVPN connection that is still open (the relay reports no start).
             "online_since": min((x["connected_since"] for x in online.get(name, []) if x.get("connected_since")), default=None),
             "relay_live": relay_live.get(name),
+            # Devices connected now by kind (xray None: unknown), and the configs issued: relay
+            # devices installed and waiting, Xray keys, and the client's number of them.
+            "devices": {"vpn": len(online.get(name, [])), "relay": (relay_live.get(name) or {}).get("devices", 0), "xray": xray_now,
+                        "configs": issued.get(name) or {"relay": 0, "waiting": 0, "xray": 0, "limit": configs.default_limit(db)}},
             "traffic": split(traffic.get(name, {})),
             # All time. "sessions" = OpenVPN visits (reconnects merged) + relay sessions.
             "total": {**split({"vpn": (t.get("bytes_in", 0), t.get("bytes_out", 0)),
@@ -1061,7 +1136,7 @@ def _create_client(body: NewClientBody, user: dict[str, Any]) -> dict[str, Any]:
     db.execute("INSERT INTO clients (name, note, created_at) VALUES (?, ?, ?) "
                # A reused name is a new person: the old Telegram binding and number of configs must not carry over.
                "ON CONFLICT(name) DO UPDATE SET note = excluded.note, created_at = excluded.created_at, "
-               "telegram = NULL, telegram_id = NULL, telegram_name = NULL, config_limit = NULL",
+               "telegram = NULL, telegram_id = NULL, telegram_name = NULL, config_limit = NULL, added_by = NULL",
                (name, body.note.strip(), int(time.time())))
     tfa_uri = None
     if body.tfa:
@@ -1266,6 +1341,51 @@ def test_telegram(user: dict[str, Any] = Authed):
     except telegram_bot.ApiError as exc:
         raise HTTPException(400, f"Telegram did not deliver it ({exc}). Open the bot and press Start first.")
     return {"sent": True}
+
+
+class TelegramAdminBody(BaseModel):
+    account: str = Field(min_length=1, max_length=64)     # @username or numeric Telegram ID
+
+
+def telegram_admins() -> list[dict]:
+    return db.query("SELECT a.id, a.username, a.telegram_id, a.name, a.added_at, "
+                    "(SELECT COUNT(*) FROM clients c WHERE c.added_by = a.telegram_id) AS clients "
+                    "FROM telegram_admins a ORDER BY a.added_at, a.id")
+
+
+@app.get("/api/telegram/admins")
+def get_telegram_admins(user: dict[str, Any] = Authed):
+    """Bot admins: they add clients in the bot and manage the ones they added."""
+    return {"admins": telegram_admins()}
+
+
+@app.post("/api/telegram/admins", dependencies=[Csrf])
+def add_telegram_admin(body: TelegramAdminBody, user: dict[str, Any] = Authed):
+    account = body.account.strip()
+    if re.fullmatch(r"\d{1,15}", account):
+        username, telegram_id = None, int(account)
+    else:
+        try:
+            username, telegram_id = telegram_bot.normalize(account), None
+        except ValueError as exc:
+            raise HTTPException(400, f"{exc}, or a numeric Telegram ID") from None
+    try:
+        db.execute("INSERT INTO telegram_admins (username, telegram_id, added_at) VALUES (?, ?, ?)",
+                   (username, telegram_id, int(time.time())))
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(409, "This account is a bot admin already") from None
+    event("telegram_admin_added", user, None, "@" + username if username else str(telegram_id))
+    return {"admins": telegram_admins()}
+
+
+@app.delete("/api/telegram/admins/{admin_id}", dependencies=[Csrf])
+def remove_telegram_admin(admin_id: int, user: dict[str, Any] = Authed):
+    """The clients this admin added stay; from now on only the web UI and the owner's chat manage them."""
+    row = db.execute("DELETE FROM telegram_admins WHERE id = ? RETURNING username, telegram_id", (admin_id,)).fetchone()
+    if not row:
+        raise HTTPException(404, "No such bot admin")
+    event("telegram_admin_removed", user, None, "@" + row["username"] if row["username"] else str(row["telegram_id"]))
+    return {"admins": telegram_admins()}
 
 
 @app.get("/api/xray/settings")
@@ -1817,8 +1937,8 @@ SHARE_ERRORS = {
     429: ("Слишком много попыток", "Подождите немного и откройте ссылку снова."),
 }
 SHARE_LIMIT = ("Слишком много устройств", "У вас уже столько подключений (Apple Relay и Xray), сколько разрешено. "
-               "Каждый профиль и ключ работает на одном устройстве. Попросите администратора удалить старое "
-               "и откройте ссылку снова.")
+               "Каждый профиль и ключ работает на одном устройстве. Удалите ненужное в Telegram-боте "
+               "(«Мои устройства») и откройте ссылку снова.")
 SHARE_FAILED = ("Профиль сейчас не готов", "Попробуйте ещё раз через минуту. Если не получится — напишите администратору.")
 
 

@@ -56,3 +56,18 @@ def check(db, client: str, conn=None) -> None:
     allowed = limit(db, client)
     if used(db, client, conn=conn) >= allowed:
         raise ConfigLimit(f"{client} already has {allowed} configs (Apple relay devices and Xray keys): remove one first")
+
+
+def by_client(db) -> dict[str, dict]:
+    """For the Clients page, every client in one query: installed relay devices, relay profiles
+    downloaded but not installed yet, Xray keys, and its number of configs."""
+    rows = db.query("""SELECT c.name, c.config_limit,
+        (SELECT COUNT(*) FROM relay_devices d WHERE d.client_name = c.name AND d.revoked_at IS NULL
+                                              AND d.enrolled_at IS NOT NULL) AS relay,
+        (SELECT COUNT(*) FROM relay_devices d WHERE d.client_name = c.name AND d.revoked_at IS NULL
+                                              AND d.enrolled_at IS NULL AND d.expires_at >= ?) AS waiting,
+        (SELECT COUNT(*) FROM xray_keys k WHERE k.client_name = c.name) AS xray
+        FROM clients c""", (int(time.time()),))
+    default = default_limit(db)
+    return {r["name"]: {"relay": r["relay"], "waiting": r["waiting"], "xray": r["xray"],
+                        "limit": r["config_limit"] if r["config_limit"] is not None else default} for r in rows}

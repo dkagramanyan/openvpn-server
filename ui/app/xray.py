@@ -314,6 +314,54 @@ def ensure_rule(inbound_tag: str) -> bool:
     return True
 
 
+# -- who is online ----------------------------------------------------------------------
+# 3x-ui counts a key as online while Xray saw its traffic lately (POST clients/onlines: emails).
+ONLINE_EVERY = 20                   # seconds between two looks
+_online: dict = {"at": None, "clients": None}
+
+
+def poll_online(db) -> None:
+    """Our keys that are online, counted per client. Unknown (None) while Xray is off or 3x-ui
+    does not answer: the Clients page then shows no number rather than a wrong 0."""
+    counts = None
+    if enabled(db):
+        try:
+            emails = call("POST", "panel/api/clients/onlines") or []
+            known = {r["email"]: r["client_name"] for r in db.query("SELECT email, client_name FROM xray_keys")}
+            counts = {}
+            for email in emails:
+                if isinstance(email, str) and email in known:
+                    counts[known[email]] = counts.get(known[email], 0) + 1
+        except PkiError as exc:
+            if _online["clients"] is not None or _online["at"] is None:     # once per outage, not every 20 s
+                log.info("xray: online keys unknown: %s", exc)
+            counts = None
+    _online.update(at=time.monotonic(), clients=counts)
+
+
+def online() -> dict | None:
+    """{client: keys online} from the last look, or None when unknown (no look in the last 2 minutes)."""
+    at = _online["at"]
+    return _online["clients"] if at is not None and time.monotonic() - at < 120 else None
+
+
+class OnlineWatcher(threading.Thread):
+    def __init__(self, db) -> None:
+        super().__init__(name="xray-online", daemon=True)
+        self.db, self._stop = db, threading.Event()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                poll_online(self.db)
+            except Exception:
+                log.exception("xray: online keys not read")
+            self._stop.wait(ONLINE_EVERY)
+
+
 def reconcile(db) -> None:
     """Every hour and after settings change: the rule is in place, and clients whose certificate
     ended lose their Xray access; renewed ones get the new end date."""

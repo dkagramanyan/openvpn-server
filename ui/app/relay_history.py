@@ -204,6 +204,12 @@ class RelayCollector(threading.Thread):
         # Events of an older relay have no "seq": every poll then reads the last 500 again and
         # the (instance, id) key drops what is already stored.
         self._cursor = max([self._cursor] + [int(e['seq']) for e in events if e.get('seq') is not None])
+        # Devices: the credentials with an open flow. An unbound relay profile is one credential
+        # however many devices use it, so it counts once.
+        devices = {}
+        for row in status.get('sessions', []):
+            if row.get('client') and int(row.get('active') or 0) > 0:
+                devices.setdefault(row['client'], set()).add(row.get('credential_id') or row.get('id'))
         live = []
         for c in status.get('clients', []):
             if not c.get('client') or not c.get('active'):
@@ -214,6 +220,7 @@ class RelayCollector(threading.Thread):
             live.append({'client': c['client'], 'guest': bool(c.get('guest')), 'active': int(c['active']),
                          'tcp': int(c.get('tcp') or 0), 'udp': int(c.get('udp') or 0),
                          'destinations': int(c.get('destinations') or 0), 'bytes_up': up, 'bytes_down': down,
+                         'devices': max(len(devices.get(c['client'], ())), 1),
                          'rate_up': max(up - last_up, 0) / dt if clock > at else 0.0,
                          'rate_down': max(down - last_down, 0) / dt if clock > at else 0.0})
             self._rates[c['client']] = (clock, up, down)

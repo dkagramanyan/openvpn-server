@@ -43,7 +43,7 @@ def test_import_preserves_every_table_accounts_credentials_history_and_source(tm
     db = Database()
     result = import_sqlite(path, db)
     legacy_tables = set(TABLES) - {'relay_sessions', 'relay_flows', 'section_traffic', 'section_domains', 'section_pending',
-                                     'relay_devices', 'xray_keys', 'xray_removals'}
+                                     'relay_devices', 'xray_keys', 'xray_removals', 'telegram_admins', 'telegram_screens'}
     assert result['verified'] and set(result['imported']) == legacy_tables
     assert db.query('SELECT * FROM relay_sessions') == []
     with sqlite3.connect(path) as source:
@@ -54,8 +54,8 @@ def test_import_preserves_every_table_accounts_credentials_history_and_source(tm
                 rows = [{**row, 'source': 'vpn'} for row in rows]
             if table == 'share_tokens':             # legacy links are OpenVPN profile links
                 rows = [{**row, 'kind': 'openvpn', 'content': None, 'served_until': None, 'claimed_at': None} for row in rows]
-            if table == 'clients':                  # no Telegram usernames before 2.7, no own config number before 2.11
-                rows = [{**row, 'telegram': None, 'telegram_id': None, 'telegram_name': None, 'config_limit': None} for row in rows]
+            if table == 'clients':                  # no Telegram usernames before 2.7, no own config number before 2.11, no bot admin before 2.14
+                rows = [{**row, 'telegram': None, 'telegram_id': None, 'telegram_name': None, 'config_limit': None, 'added_by': None} for row in rows]
             assert result['imported'][table] == len(rows)
             actual = db.query(f'SELECT * FROM {table}' + (" WHERE key NOT LIKE 'migration:%'" if table == 'settings' else ''))
             assert sorted(actual, key=str) == sorted(rows, key=str)

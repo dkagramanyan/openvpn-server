@@ -232,6 +232,24 @@ CREATE INDEX IF NOT EXISTS xray_keys_client ON xray_keys (client_name);
 CREATE TABLE IF NOT EXISTS xray_removals (
     client_name TEXT PRIMARY KEY
 );
+-- 2.14: Telegram accounts that may add and manage clients in the bot (Settings → Telegram).
+-- Entered by username or numeric ID. A username gets its ID on the account's first message.
+CREATE TABLE IF NOT EXISTS telegram_admins (
+    id          BIGSERIAL PRIMARY KEY,
+    username    TEXT UNIQUE,
+    telegram_id BIGINT UNIQUE,
+    name        TEXT,
+    added_at    BIGINT NOT NULL,
+    CHECK (username IS NOT NULL OR telegram_id IS NOT NULL)
+);
+-- 2.14: the bot's one menu message in each chat: buttons edit it, a typed command replaces it.
+CREATE TABLE IF NOT EXISTS telegram_screens (
+    chat_id     BIGINT PRIMARY KEY,
+    bot_id      BIGINT,
+    message_id  BIGINT NOT NULL,
+    view        TEXT NOT NULL,
+    at          BIGINT NOT NULL
+);
 """
 
 # Columns added to vpn_sessions after 1.4: an existing database gets them on start.
@@ -347,6 +365,8 @@ class Database:
                 conn.execute(f"ALTER TABLE clients ADD COLUMN IF NOT EXISTS {column} {kind}")
             # 2.11: the client's own number of configs (relay devices + Xray keys); NULL = the default.
             conn.execute("ALTER TABLE clients ADD COLUMN IF NOT EXISTS config_limit INTEGER")
+            # 2.14: the Telegram ID of the bot admin who added the client (a bot admin manages only those).
+            conn.execute("ALTER TABLE clients ADD COLUMN IF NOT EXISTS added_by BIGINT")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS clients_telegram ON clients(telegram) WHERE telegram IS NOT NULL")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS clients_telegram_id ON clients(telegram_id) WHERE telegram_id IS NOT NULL")
             if not conn.execute("SELECT 1 FROM information_schema.columns WHERE table_schema = ? AND "

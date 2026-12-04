@@ -587,7 +587,30 @@ function telegramCard() {
         h('button', { class: 'btn', onClick: async () => { try { await withToast(api('/api/telegram/test', { method: 'POST', body: {} }), 'Test message sent'); } catch (_) {} } }, 'Send test message'),
         info.configured && !info.token_from_env ? h('button', { class: 'btn danger', onClick: async () => {
           if (await confirmDialog('Remove the bot token', 'The bot stops answering until a token is saved again.', 'Remove', true)) save('');
-        } }, 'Remove token') : null));
+        } }, 'Remove token') : null),
+      botAdmins());
+  };
+  // Bot admins: Telegram accounts that add users in the bot and manage the users they added.
+  const botAdmins = () => {
+    const list = h('div', { class: 'stack', style: 'gap:6px' }, h('div', { class: 'small muted' }, 'Loading…'));
+    const account = h('input', { class: 'input', placeholder: '@username or Telegram ID', 'aria-label': 'Bot admin', style: 'max-width:16rem' });
+    const draw = r => setChildren(list, r.admins.length ? r.admins.map(a => h('div', { class: 'row', style: 'gap:10px;align-items:center' },
+      h('span', null, a.username ? '@' + a.username : 'ID ' + a.telegram_id),
+      h('span', { class: 'small muted' }, (a.telegram_id ? (a.username ? `linked${a.name ? ' · ' + a.name : ''}` : 'by ID') : 'not linked yet: writes /start to the bot') + ` · ${a.clients} client${a.clients === 1 ? '' : 's'} added`),
+      h('button', { class: 'btn sm danger', onClick: async () => {
+        if (await confirmDialog('Remove bot admin', `${a.username ? '@' + a.username : a.telegram_id} can no longer add or manage users in the bot. The clients they added stay; you manage them here.`, 'Remove', true))
+          try { draw(await withToast(api(`/api/telegram/admins/${a.id}`, { method: 'DELETE' }), 'Bot admin removed')); } catch (_) {}
+      } }, 'Remove'))) : [h('div', { class: 'small muted' }, 'None yet.')]);
+    const add = async () => {
+      if (!account.value.trim()) return;
+      try { draw(await withToast(api('/api/telegram/admins', { method: 'POST', body: { account: account.value.trim() } }), 'Bot admin added')); account.value = ''; } catch (_) {}
+    };
+    api('/api/telegram/admins').then(draw, e => setChildren(list, h('div', { class: 'small muted' }, e.message)));
+    return h('div', { class: 'stack', style: 'gap:8px;margin-top:8px' },
+      h('strong', null, 'Bot admins'),
+      h('p', { class: 'small muted', style: 'margin:0' }, 'They add users in the bot (Пользователи → Добавить пользователя: access, validity, number of configs) and manage the users they added: extend, guest or full access, configs, invite link, revoke. Your chat above manages every client.'),
+      list,
+      h('div', { class: 'row', style: 'gap:8px' }, account, h('button', { class: 'btn', onClick: add }, 'Add')));
   };
   api('/api/telegram/settings').then(render, e => setChildren(body, h('div', { class: 'notice', role: 'alert' }, e.message)));
   return body;

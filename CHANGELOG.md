@@ -1,6 +1,35 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 2.14.0 - 2026-12-04
+
+* **Clients page: devices.** A new *Devices* column (and line on phones): the
+  devices connected now by kind - OpenVPN connections, Apple relay devices with
+  an open connection (an unbound profile counts once), Xray keys with recent
+  traffic - and under them the configs the client holds ("1 relay · 1 Xray ·
+  2 of 3"). Xray comes from 3x-ui's list of online keys, read every 20 s; when
+  3x-ui does not answer it shows no number rather than 0. A client online only
+  over Xray is online, and there is an *On Xray* filter. The client page's
+  *Online now* tile gives the same count.
+* **Telegram bot: one menu message.** Buttons under the bot's message change it
+  in place, with *Назад* and *Главное меню*; a typed command sends the menu anew
+  and deletes the old one (older than Telegram's 48 hours: its buttons go) and
+  the typed message. The first menu takes away the keyboard of 2.7-2.13, whose
+  labels and commands still work. Links and passwords are shown in the menu
+  (protected) and leave with *Назад*; a password is taken off the screen after
+  10 minutes. Main menu: access, end date, devices now and the configs number;
+  *Подключить устройство*, *Мои устройства* (OpenVPN devices now, relay devices
+  and Xray keys with *Удалить*), *Пароль от сайта*, *Помощь*. Texts tell people
+  to free a place themselves; the one-time page says the same.
+* **Bot admins** (Settings → Telegram → Bot admins, by @username or ID): in the
+  bot they add users with rights (full or guest, 30/90/365 days, number of
+  configs; a one-time start link to forward) and manage the users they added:
+  extend (only to a later date), guest or full, configs number, invite link,
+  revoke. Your own chat manages every client, and an access request arrives with
+  an *Добавить* button. Actions run through the web UI's code; the event log
+  names the admin (`telegram:@name`). New table `telegram_admins`, column
+  `clients.added_by`; the bot's menu messages are kept in `telegram_screens`.
+
 ## 2.13.6 - 2026-11-29
 
 On mobile data a relay phone resolves names with the carrier's DNS before it

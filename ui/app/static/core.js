@@ -361,8 +361,9 @@ function warnings(list, cls) {
 function stateBadge(c) {
   if (c.online) {
     const via = c.online_via || ['vpn'];
-    return h('span', { class: 'badge online', title: 'Connected now over ' + viaLabel({ vpn: via.includes('vpn'), relay: via.includes('relay') }) },
-      'online', h('span', { class: 'via' }, via.length > 1 ? 'VPN + relay' : via[0] === 'relay' ? 'relay' : 'VPN'));
+    const names = { vpn: 'VPN', relay: 'relay', xray: 'Xray' };
+    return h('span', { class: 'badge online', title: 'Connected now over ' + via.map(k => k === 'vpn' ? 'OpenVPN' : names[k]).join(' + ') },
+      'online', h('span', { class: 'via' }, via.map(k => names[k]).join(' + ')));
   }
   if (c.state === 'valid' && c.days_left !== null && c.days_left < 30) return h('span', { class: 'badge expiring' }, 'expiring');
   return h('span', { class: 'badge ' + c.state }, c.state);

@@ -92,3 +92,17 @@ def test_old_relay_sessions_go_with_the_hourly_rollup():
     db.rollup(later)
     assert [r['id'] for r in relay_history.sessions(db, now=later)] == ['boot2:1']
     assert db.one("SELECT 1 AS x FROM pg_indexes WHERE schemaname = ? AND indexname = 'relay_sessions_last_seen'", (db.schema,))
+
+
+def test_live_relay_clients_count_their_devices(monkeypatch):
+    """A device = a credential with an open flow; an unbound profile (one credential) counts once."""
+    from app import relay_services
+    db = Database()
+    status = sample()
+    status['sessions'] += [dict(status['sessions'][0], id='boot:2', credential_id='device:a'),
+                           dict(status['sessions'][0], id='boot:3', credential_id='device:b', active=0)]
+    status.update(events=[], clients=[{'client': 'alice', 'active': 3, 'bytes_up': 1, 'bytes_down': 2}])
+    monkeypatch.setattr(relay_services, 'runtime_status', lambda since=0: status)
+    seen = []
+    relay_history.RelayCollector(db, lambda clients, ready: seen.append(clients)).poll()
+    assert seen[-1][0]['client'] == 'alice' and seen[-1][0]['devices'] == 2

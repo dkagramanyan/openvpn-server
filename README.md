@@ -585,8 +585,9 @@ connections).
   removed, or expires unused after 7 days. An Xray key holds one from the moment
   it is issued. Removing a device or a key frees the place.
 * With every place taken, a new download, key or one-time link is refused: the
-  UI says so, the bot and the one-time page tell the person to ask you. A
-  profile downloaded earlier does not install either.
+  UI says so, the bot and the one-time page tell the person to remove one in
+  the bot's **Мои устройства**. A profile downloaded earlier does not install
+  either.
 * Relay profiles without device binding (one shared credential) are not
   counted: they are not tied to devices. Revoke them on the client page.
 * The single Xray key a client had before 2.11 stays valid and counts as one.
@@ -594,8 +595,8 @@ connections).
 ## Telegram bot
 
 Clients get access themselves from a Telegram bot: a one-time link to their
-OpenVPN profile, to their Apple relay profile (when relay profiles are on), a
-new portal password, and their status.
+OpenVPN profile, Apple relay profile (when relay profiles are on) or Xray key
+(when Xray is on), a new portal password, their status and their devices.
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`) and
    paste its token in **Settings → Telegram** (or set `OVPN_TELEGRAM_BOT_TOKEN`
@@ -620,13 +621,53 @@ website hostname in Settings → Network and traefik 1.2.0 or later (see
 client's earlier portal sign-ins. Everything the bot does is in the event log
 with the actor `telegram`.
 
-**Мои подключения** (`/configs`, shown when relay profiles are bound to one
-device or Xray is on) lists the person's Apple relay devices and Xray keys with
-"N из K", when each was installed or issued and last seen. Each has a
-*Удалить* button; after a confirmation the config stops working on its device
-and its place is free for a new one, without asking you. A removal counts
-toward the 20 actions an hour and is in the event log
-(`config_removed_by_client`).
+The bot keeps **one menu message** per chat. A button under it changes that
+message in place (*Назад* / *Главное меню* go back); a typed command (`/start`,
+`/connect`, `/devices`, `/password`, `/help`, or a label of the keyboard of
+2.7-2.13) sends the menu anew at the bottom and deletes the old one and the
+typed message. Telegram lets a bot delete only messages of the last 48 hours:
+an older menu keeps its text and loses its buttons. The first menu after the
+upgrade also takes away the old keyboard. Menus are protected (no forwarding or
+saving): a link or a password shown in one leaves the chat when the person goes
+back, and a password is taken off the screen after 10 minutes.
+
+* The main menu shows the access (full or guest), its end date, the devices
+  connected now and "Apple Relay и Xray: N из K".
+* **Подключить устройство**: OpenVPN, Apple Relay or Xray, then the one-time
+  link with three steps.
+* **Мои устройства**: the OpenVPN devices connected now (one profile for all),
+  then the Apple relay devices and Xray keys with when each was installed or
+  issued and last seen. Each has an *Удалить N* button; after a confirmation
+  the config stops working on its device and its place is free for a new one,
+  without asking you. A removal counts toward the 20 actions an hour and is in
+  the event log (`config_removed_by_client`).
+
+### Bot admins
+
+**Settings → Telegram → Bot admins** lists Telegram accounts (by `@username`, or
+by numeric ID) that add and manage users in the bot. A username gets its
+account's ID on the first message, like a client's. In the bot such an admin has
+**Пользователи**:
+
+* **Добавить пользователя**: the person's Telegram username (and optionally a
+  client name: `@ivan_petrov ivan-phone`; otherwise the username is the name),
+  then the rights: full access or guest, 30 days, 90 days or a year, and the
+  number of Apple relay and Xray configs. *Создать* makes the client as the web
+  UI does and sends a one-time start link (7 days) as a separate message to
+  forward; the person can also just write to the bot from that username.
+* The list of the users **this admin added**, and a card for each: access,
+  end date, Telegram link state, devices now and configs in use, with
+  *Продлить* (a new certificate for 30/90/365 days from today, offered only
+  when it ends later than now; the person is told to fetch a new OpenVPN
+  profile), guest / full access, one config more or less, a new invite link and
+  *Отозвать доступ* (after a confirmation).
+
+Your own chat (*Your chat ID*) manages every client the same way, and an access
+request from an unknown account arrives there with an *Добавить* button. Bot
+admins act through the same code as the web UI; the event log names them as
+`telegram:@username`. Removing an admin keeps the clients they added.
+`/add <name> @username` (full access, the usual validity) still works from your
+chat and from bot admins.
 
 ## Upgrading to 2.10
 
@@ -865,7 +906,10 @@ both, with the split shown next to each number.
   last 24 h; warnings (unreachable server, expiring certificates/CRL, 2FA
   enforced without secrets).
 * **Clients** - state (online and over what, valid, expiring, expired,
-  revoked), expiry, last seen, traffic in the period, session count. A client's
+  revoked), expiry, last seen, **devices** (connected now: OpenVPN
+  connections, Apple relay devices with an open connection, Xray keys with
+  recent traffic as 3x-ui reports it; under them the relay devices and Xray
+  keys the client holds, "N of K"), traffic in the period, session count. A client's
   page has its traffic, one list of its OpenVPN visits and relay sessions, and
   **Relay connections**: every finished relay connection of the last 7 days
   with time, destination, result, duration and bytes, with a destination

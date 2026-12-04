@@ -377,6 +377,10 @@ details.relay-session[open] > summary { margin-bottom: 12px; }
 .badge .via { font-weight: 500; opacity: .8; }
 .via-tag { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--surface-2); color: var(--ink-2); white-space: nowrap; }
 .via-tag.relay { background: rgba(42,120,214,.12); color: var(--accent); }
+.via-tag.xray { background: rgba(120,90,200,.12); color: var(--ink); }
+.devices { display: flex; flex-direction: column; gap: 2px; }
+.devices .sub { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.cc-d { margin-top: 4px; }
 .split { display: block; font-size: 11px; color: var(--muted); font-weight: 400; white-space: nowrap; }
 @media (max-width: 860px) { .period { align-items: flex-start; width: 100%; } .period > .row { justify-content: flex-start !important; } }
 .period > .row { max-width: 100%; min-width: 0; }
