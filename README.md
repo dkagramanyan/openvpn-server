@@ -345,10 +345,6 @@ Settings to check first (the capture's "relay settings" block shows them):
   reach the server for the new certificate (`NSURLErrorDomain -1004`).
 * `RELAY_CLIENT_CERTS` must stay `request`: with `off` every one-device
   profile is refused (`authorization_denied`).
-* A destination that works on the LAN but not through the relay: the relay
-  resolves names on this host, so the router's rules for this host apply, not
-  those for the phone. In the flow's line, an `address` outside the FakeIP
-  range means the router sent that name directly.
 
 ### HTTP/3 and HTTP/2 straight to this server
 
