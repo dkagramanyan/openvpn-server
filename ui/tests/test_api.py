@@ -1573,7 +1573,7 @@ def test_telegram_bot_refuses_ended_access_and_limits_requests(client, telegram,
     assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
     r = client.put("/api/clients/old/telegram", json={"username": "ALICE_TG"}, headers=H)
     assert r.status_code == 400 and "already set for alice" in r.json()["detail"]
-    monkeypatch.setattr(telegram_bot, "ACTIONS_PER_HOUR", 2)
+    monkeypatch.setattr(telegram_bot.bot, "ACTIONS_PER_HOUR", 2)
     for _ in range(2):
         bot.handle(tg("OpenVPN"))
         assert "/p/" in api.text
@@ -2538,12 +2538,13 @@ def test_bot_poller_survives_errors_and_waits_as_telegram_asks(client, telegram,
 def test_bot_waits_out_a_429_and_then_sends(client, telegram, monkeypatch):
     import io
     import urllib.error
+    import urllib.request
     from app import telegram_bot
     client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H)
     def urlopen(request, timeout):
         raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", {}, io.BytesIO(
             b'{"ok": false, "error_code": 429, "description": "Too Many Requests: retry after 7", "parameters": {"retry_after": 7}}'))
-    monkeypatch.setattr(telegram_bot.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     with pytest.raises(telegram_bot.ApiError) as error:
         telegram_bot.Api("1:SECRET").call("sendMessage", chat_id=1, text="x")
     assert error.value.retry_after == 7 and "SECRET" not in str(error.value)
