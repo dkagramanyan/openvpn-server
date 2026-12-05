@@ -64,8 +64,8 @@ def _state() -> dict:
 
 
 def panel(gateway: dict) -> dict | None:
-    """{"path", "backend", "url"} of the 3x-ui panel for the gateway, which routes its base path on
-    the OpenVPN hostname to this server (trusted networks only), or None before 3x-ui has started."""
+    """{"path", "backend", "url"} of the 3x-ui panel, or None before 3x-ui has started. The UI serves
+    it at its base path on the website hostname (xui_proxy.py, trusted networks only)."""
     try:
         base = _state()["base_path"]
     except PkiError:

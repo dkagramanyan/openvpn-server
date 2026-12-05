@@ -59,8 +59,7 @@ reverse proxy for anything but a LAN, with `OVPN_UI_SECURE_COOKIES=true`.
 
 ```
                  ┌──────────── reverse proxy (Zoraxy, Traefik, nginx …) ─────────────┐
- browser ─ 443 ► │ openvpn.<domain> → UI :8080              (trusted networks only)   │
- phone ─── 443 ► │ get.<domain>     → UI :8080 + X-OpenVPN-Portal-Only: 1 (anyone)    │
+ browser ─ 443 ► │ access.<domain> → UI :8080 (anyone; the UI decides what answers)  │
                  └───────────────────────────────────────────────────────────────────┘
  iPhone ── 8443 tcp/udp ──────────► this server: apple-relay (own certificate)
  VPN client ── 1197/udp, 1196/tcp ► this server: openvpn · openvpn-ui :8080
@@ -78,20 +77,27 @@ reverse proxy for anything but a LAN, with `OVPN_UI_SECURE_COOKIES=true`.
   compose profile `profile-signing`).
 * **postgres** - the UI's database, on `127.0.0.1:5433` only.
 
-Any reverse proxy with TLS works in front of the UI. It needs two hostnames
-for the same backend:
+Any reverse proxy with TLS works in front of the UI. One hostname open to the
+internet is enough (`access.<domain>`: the website hostname, and
+`OVPN_PROFILE_BASE_URL` in `.env`); the UI decides what answers a request that
+came through the proxy:
 
-* **the website** (`openvpn.<domain>`), reachable from trusted networks only:
-  the administrators' UI;
-* **the link address** (`get.<domain>`, `OVPN_PROFILE_BASE_URL` in `.env`), open
-  to the internet, which adds the request header `X-OpenVPN-Portal-Only: 1`.
-  With that header the UI answers only the one-time links (`/p/`) and device
-  enrolment (`/acme/`); everything else is 404, sign-in included, even for a
-  browser holding an administrator cookie.
+* from anywhere: the one-time links (`/p/`) and device enrolment (`/acme/`);
+* from the **trusted networks** only (Settings → Network, e.g. your LAN and the
+  VPN subnet): the administrators' UI, its API and the
+  [3x-ui panel](#xray-3x-ui) at its path. Elsewhere they are 404, sign-in
+  included, even for a browser holding an administrator cookie.
 
-Put the proxy's own address (only that one) in **Settings → Network → Gateway
-addresses**, so the UI believes its `X-Forwarded-For` and the failure
-limits count real clients. The
+The UI takes the client's address from the proxy's `X-Forwarded-For`, so put
+the proxy's own source address (only that one) in **Settings → Network →
+Gateway addresses**. A request with forwarding headers from any other address
+gets only the links, so set both lists first on the LAN at
+`http://<this server>:8080`. Requests straight to port 8080 (LAN, VPN) are not
+restricted: never forward that port on the router.
+
+A separate link hostname also works: have the proxy add the header
+`X-OpenVPN-Portal-Only: 1` there, and it answers only `/p/` and `/acme/` for
+everyone. The
 [Traefik repository](https://github.com/dkagramanyan/traefik) still imports the
 gateway file (see [Network settings](#network-settings-and-the-gateway-file)),
 but Traefik is no longer required.
@@ -119,9 +125,11 @@ How it is enforced (`bin/guest-portal.sh`):
 * **Relay guests**: any destination is resolved with this host's DNS and
   allowed unless it is local: private ranges, `100.64/10`, the relay host's own
   networks and the routes in Settings → Network.
-* **Your public address**: a guest who opens your public IP reaches the reverse
-  proxy through your router (hairpin NAT). Keep the address your router uses
-  for that out of the proxy's trusted networks, or guests count as trusted there.
+* **Your public address**: a device that opens your public hostname from
+  inside reaches the reverse proxy through your router (hairpin NAT), from the
+  router's address. Keep that address out of the trusted networks, or guests
+  count as trusted; point the hostname at this server in the router's local
+  DNS, so LAN and VPN devices arrive from their own addresses.
 
 Access is one rule per client, set in this UI, and it holds for OpenVPN and
 the relay alike: a guest reaches the same things either way, a revoked or
@@ -136,7 +144,7 @@ because the relay has no place for them: the 2FA code and custom rules in
 
 **Settings → Network** is one form:
 
-* **Public addresses** - domain, website hostname (`openvpn.<domain>`), the
+* **Public addresses** - domain, website hostname (`access.<domain>`), the
   address and ports in VPN profiles, the Apple relay URL and whether relay
   profiles are offered. Empty fields use the value shown in grey.
 * **Gateway** - this server's web and relay addresses as the gateway reaches
@@ -144,8 +152,9 @@ because the relay has no place for them: the 2FA code and custom rules in
   **Detect addresses** suggests them from this server's interfaces, the proxy
   connection and DNS; it only fills empty fields.
 * **VPN network** - VPN subnet, guest subnet, client pool, DNS servers, pushed routes.
-* **Advanced** - replace the gateway's list of trusted networks or its
-  additional websites (off: the gateway keeps its own).
+* **Trusted networks and additional websites** - the networks that reach the
+  admin pages and the 3x-ui panel through the reverse proxy (a Traefik gateway
+  gets the same list), and the gateway's additional websites.
 
 **Save** writes `config/network/settings.conf` (mode 0600, not in Git) and the
 network lines of `server.conf`; **Save and restart VPN** applies them.
@@ -513,8 +522,9 @@ Only administrators sign in, at `/` on the website hostname. Clients have no
 web account: they get their profiles from the Telegram bot (below), from a
 one-time link (**Share link**) or by email (**Send by email** on the client
 page, or *Отправить ссылки на почту* in the bot). Client accounts from
-earlier versions are deleted on the first start of 3.0. On the link address
-(`X-OpenVPN-Portal-Only: 1`) nobody can sign in.
+earlier versions are deleted on the first start of 3.0. Through the reverse
+proxy, sign-in answers only the trusted networks; on a link hostname with
+`X-OpenVPN-Portal-Only: 1` nobody can sign in.
 
 ## Email
 
@@ -542,12 +552,11 @@ The UI gives clients their own Xray keys on one inbound, one key per issued
 link, and takes them away with the certificate.
 
 1. `sudo docker compose up -d xui`, then `sudo docker compose logs xui`: the
-   first start prints the panel login and its random path once. Download the
-   gateway file (Settings → Gateway) and apply it on the gateway (traefik 1.3.0
-   or later): the panel then opens at `https://<OpenVPN hostname>/<panel path>/`
-   from trusted networks, and as **3x-ui ↗** in the sidebar. It listens on
-   `XUI_LISTEN` (default every address, port `XUI_PORT=2053`); set
-   `127.0.0.1` to keep it off the LAN and use `ssh -L 2053:127.0.0.1:2053`.
+   first start prints the panel login and its random path once. The web UI
+   serves the panel at `https://<website hostname>/<panel path>/` (WebSockets
+   included) to the trusted networks, and as **3x-ui ↗** in the sidebar; the
+   panel keeps its own login. It listens on `XUI_LISTEN` (default `127.0.0.1`,
+   port `XUI_PORT=2053`); `0.0.0.0` also opens it on the LAN.
    Its subscription server is switched off at the first start.
 2. In the panel, add an inbound: VLESS, TCP, security REALITY (pick a target
    with *Scan*, generate the keys), on a free port such as 8445. Forward that
@@ -748,19 +757,20 @@ start; installed OpenVPN, relay and Xray profiles keep working.
 
 ```shell
 cd ~/openvpn-server && git pull --ff-only
-# .env: OVPN_PROFILE_BASE_URL=https://get.<domain>, RELAY_PROFILE_SIGNING_TOKEN
+# .env: OVPN_PROFILE_BASE_URL=https://access.<domain>, RELAY_PROFILE_SIGNING_TOKEN, XUI_LISTEN=127.0.0.1
 sudo docker compose up -d --build
 sudo docker compose --profile profile-signing up -d --build profile-signer   # signer on this server
 ```
 
 Then:
 
-1. Reverse proxy: the website hostname to the UI (trusted networks only), the
-   link address to the same UI with the header `X-OpenVPN-Portal-Only: 1`
-   (open to the internet). With a 3x-ui panel, route its base path on the
-   website hostname to port 2053 as before.
-2. **Settings → Network → Gateway addresses**: the proxy's source address
-   only (`/32`).
+1. On the LAN at `http://<this server>:8080`, **Settings → Network**: the
+   website hostname (`access.<domain>`), **Gateway addresses** = the proxy's
+   source address only (`/32`), and **Trusted networks** (your LAN, the VPN
+   subnet). Until both are set, the proxy gets only the links.
+2. Reverse proxy: that one hostname to the UI, open to the internet. The 3x-ui
+   panel is now served by the UI at its path: drop any separate route to port
+   2053.
 3. **Relay → Profile signing**: `http://127.0.0.1:8085/internal/relay-sign`
    and the token.
 4. **Settings → Email** for *Send by email*.
@@ -1113,8 +1123,8 @@ profile installer), without a new relay device or Xray key; then it is dead.
 
 Links use the link address `OVPN_PROFILE_BASE_URL` (empty: `https://<website
 hostname>` from Settings → Network). The reverse proxy serves that hostname
-from anywhere with the header `X-OpenVPN-Portal-Only: 1`, which keeps it to
-`/p/` and `/acme/` (see [How the pieces fit](#how-the-pieces-fit)). Set
+from anywhere; outside the trusted networks only `/p/` and `/acme/` answer
+there (see [How the pieces fit](#how-the-pieces-fit)). Set
 Settings → Network → Gateway addresses to the proxy's address, so failed
 attempts are rate limited per visitor, not per proxy.
 

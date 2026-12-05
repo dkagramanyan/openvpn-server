@@ -34,7 +34,7 @@ function networkForm(saved, relay, general) {
   const backend = text(gw.openvpn_backend, { placeholder: 'http://192.0.2.20:8080' });
   const relayBackend = text(gw.relay_backend);
   const proxies = text(listText(saved.proxy_cidrs));
-  const trusted = text(listText(gw.trusted_cidrs), { placeholder: 'Keep the gateway’s current list' });
+  const trusted = text(listText(gw.trusted_cidrs), { placeholder: 'e.g. 192.168.1.0/24, 10.8.0.0/24' });
   const vpn = {
     vpn_subnet: text(saved.vpn_subnet), guest_subnet: text(saved.guest_subnet),
     pool_first: text(saved.pool_first), pool_last: text(saved.pool_last),
@@ -226,9 +226,9 @@ function networkForm(saved, relay, general) {
           field('Gateway addresses', proxies, 'Its source addresses here. Only they may set a request’s client address.')),
         detection,
         h('div', null, h('button', { class: 'btn', type: 'button', onClick: detect }, 'Detect addresses'))),
-      more('Advanced: trusted networks and additional websites',
-        field('Networks allowed into private websites', trusted,
-          'Replaces the gateway’s list of networks trusted with its private websites. Empty keeps its current list.'),
+      more('Trusted networks and additional websites',
+        field('Trusted networks', trusted,
+          'Through the reverse proxy, the admin pages and the 3x-ui panel answer only these (your LAN, the VPN subnet); one-time links answer everyone. Empty: links only. A Traefik gateway gets this list too.'),
         services.element),
       more('Applying the gateway file',
         h('ol', { class: 'setup-steps' },

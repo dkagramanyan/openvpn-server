@@ -33,7 +33,8 @@ from .collector import Collector, Maintenance
 from .db import Database, HOUR_RETENTION, MINUTE_RETENTION, RELAY_FLOW_RETENTION, _TRAFFIC_UNION, empty_point
 from .mgmt import Management, ManagementError
 from .pki import PkiError
-from .portal_boundary import PortalBoundary
+from .portal_boundary import PortalBoundary, restricted
+from .xui_proxy import PanelProxy
 from .settings import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -422,8 +423,6 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="OpenVPN UI", version=__version__, lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
-app.add_middleware(network.NetworkProxyHeaders)
-app.add_middleware(PortalBoundary)
 
 
 @app.middleware("http")
@@ -441,6 +440,13 @@ async def security_headers(request: Request, call_next):
     elif request.url.path.startswith("/static/"):
         h["Cache-Control"] = "no-cache"
     return response
+
+
+# The last added runs first: proxy headers (the real client), then the boundary (links only unless
+# trusted), then the 3x-ui panel at its path, then the security headers above (not on panel pages).
+app.add_middleware(PanelProxy)
+app.add_middleware(PortalBoundary)
+app.add_middleware(network.NetworkProxyHeaders)
 
 
 @app.exception_handler(RequestValidationError)
@@ -506,9 +512,9 @@ def cookie_secure(request: Request) -> bool:
 
 
 def portal_only(request: Request) -> bool:
-    """A request through the public address of the one-time links: the reverse proxy there sets this
-    header, and only /p/ and /acme/ answer (PortalBoundary)."""
-    return "x-openvpn-portal-only" in request.headers   # any value: the header never grants
+    """A request that may reach only /p/ and /acme/ (PortalBoundary): through the reverse proxy from
+    outside the trusted networks, or with the link address's X-OpenVPN-Portal-Only header."""
+    return restricted(request.scope)
 
 
 def current_user(request: Request) -> dict[str, Any]:

@@ -12,11 +12,19 @@ web UI is for administrators only, and no Traefik gateway is needed any more.
   guest portal listener, guest links and **Check guest access**. Client web
   accounts are deleted on the first start. The sign-in form is for
   administrators only.
-* **Public link address**: a request carrying `X-OpenVPN-Portal-Only: 1` (set
-  by the reverse proxy on the internet-facing hostname, e.g.
-  `get.<domain>`) reaches only the one-time links (`/p/`) and device
-  enrolment (`/acme/`); everything else, sign-in included, is 404, even with
-  an administrator cookie. `OVPN_PROFILE_BASE_URL` names that hostname.
+* **One public hostname** (e.g. `access.<domain>`) for the website and the
+  links: through the reverse proxy, only the one-time links (`/p/`) and device
+  enrolment (`/acme/`) answer everyone; the admin pages, their API and the
+  3x-ui panel answer only the **trusted networks** of Settings → Network (the
+  client from `X-Forwarded-For` of a gateway address). Everything else,
+  sign-in included, is 404, even with an administrator cookie; a request with
+  forwarding headers from an address that is not a gateway address, or with
+  no trusted networks set, gets only the links. A separate link hostname can
+  instead get `X-OpenVPN-Portal-Only: 1` from the proxy (links only, for
+  everyone).
+* **The 3x-ui panel through the UI** at `https://<website hostname>/<panel
+  path>/`, WebSockets included (new dependency: `wsproto`); the UI's session
+  cookie is not passed on. `XUI_LISTEN` now defaults to `127.0.0.1`.
 * **Guests**: internet only, over OpenVPN and the Apple relay. The firewall no
   longer redirects guests' HTTPS to a portal listener, and the relay no longer
   carries guest connections to it.

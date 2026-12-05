@@ -43,7 +43,7 @@ class Gateway(BaseModel):
     relay_host: str = ""
     relay_backend: str = ""       # this server's relay listener, e.g. 192.0.2.20:8444
     relay_public_url: str = ""
-    trusted_cidrs: list[str] = Field(default_factory=list, max_length=100)   # empty keeps the gateway's own list
+    trusted_cidrs: list[str] = Field(default_factory=list, max_length=100)   # admin pages + 3x-ui through the proxy; empty: links only
     replace_services: bool = False
     services: list[Service] = Field(default_factory=list, max_length=100)
 
@@ -341,7 +341,7 @@ class NetworkProxyHeaders:
 
     async def __call__(self, scope, receive, send):
         from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
-        if scope["type"] == "http":
+        if scope["type"] in ("http", "websocket"):
             scope.setdefault("state", {})["network_peer"] = (scope.get("client") or (None,))[0]
         config = settings.read_network()
         trusted = config.get("proxy_cidrs", os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1").split(","))
