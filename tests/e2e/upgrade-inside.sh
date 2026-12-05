@@ -20,6 +20,42 @@ up() {
 use_old() { for image in openvpn-server openvpn-ui openvpn-apple-relay; do docker tag "$image:old" "$image:local"; done; }
 use_new() { for image in access-openvpn access-web access-relay; do docker tag "$image:e2e" "$image:local"; done; }
 
+# Apple relay profiles: the old UI makes them (unsigned, no signer here) and prints each one's
+# Authorization header; relay_check asks the relay policy, as the relay does, what each header gets.
+cat > /srv/relay-profiles.py <<'PY'
+import http.cookiejar, json, plistlib, sys, urllib.request
+opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+def call(path, body=None, method=None):
+    req = urllib.request.Request("http://127.0.0.1:8080" + path, data=None if body is None else json.dumps(body).encode(), method=method,
+                                 headers={"X-Requested-With": "fetch", "Content-Type": "application/json"})
+    with opener.open(req, timeout=30) as res:
+        return res.read()
+call("/api/login", {"username": "admin", "password": "e2e-password"})
+call("/api/relay/signing", {"url": "", "required": False}, "PUT")
+call("/api/relay/settings", {"enabled": True, "url": "https://" + sys.argv[1] + ":8443"}, "PUT")
+for name in sys.argv[2:]:
+    profile = plistlib.loads(call(f"/api/clients/{name}/relay.mobileconfig", {}, "POST"))
+    print(name, profile["PayloadContent"][0]["Relays"][0]["AdditionalHTTPHeaderFields"]["Authorization"])
+PY
+cat > /srv/relay-check.py <<'PY'
+import json, urllib.error, urllib.request
+for line in open("/srv/relay-tokens"):
+    name, token = line.split(" ", 1)
+    req = urllib.request.Request("http://127.0.0.1:8447/api/relay/authorize", data=b"", method="POST", headers={"Authorization": token.strip()})
+    try:
+        status, body = 200, json.load(urllib.request.urlopen(req, timeout=5))
+    except urllib.error.HTTPError as exc:
+        status, body = exc.code, {}
+    print(name, status, body.get("client"), body.get("guest"))
+PY
+relay_check() {
+    for _ in $(seq 60); do
+        wget -qO- http://127.0.0.1:8446/readyz 2>/dev/null | has '"ok":true' && break
+        sleep 1
+    done
+    python3 /srv/relay-check.py
+}
+
 apk add -q --no-cache git python3 >/dev/null
 [ -c /dev/net/tun ] || { mkdir -p /dev/net; mknod /dev/net/tun c 10 200; }
 git clone -q /srv/repo.bundle /srv/openvpn
@@ -38,13 +74,20 @@ docker network create --subnet $NET.0/24 e2e >/dev/null
 up
 api create alice
 api profile alice > /srv/alice.ovpn
+api create bob guest
+api create carol
+docker exec -i "$UI" python - "$NET.1" alice bob carol < /srv/relay-profiles.py > /srv/relay-tokens || fail "the $FROM server made no relay profiles"
+api suspend carol on
+relay_check > /srv/relay-before
+printf 'alice 200 alice False\nbob 200 bob True\ncarol 403 None None\n' > /srv/relay-expected
+cmp -s /srv/relay-before /srv/relay-expected || { cat /srv/relay-before >&2; fail "the $FROM relay policy does not answer as expected (the test is wrong)"; }
 api summary > /srv/before.json
 (cd pki && sha256sum ca.crt private/ca.key issued/server.crt) > /srv/ca.sum
 echo '# a rule of this server, written in the web UI' >> fw-rules.sh      # a tracked file, changed here
 echo '# a line of this server' >> server.conf
 mkdir -p relay-tls && echo marker > relay-tls/marker && chown 65532:65532 relay-tls/marker && chmod 600 relay-tls/marker
 OLD_PROJECT=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$UI")
-echo "    alice made; Compose project: $OLD_PROJECT"
+echo "    alice, bob (guest) and carol (suspended) made, with relay profiles; Compose project: $OLD_PROJECT"
 
 say "Upgrade as README says"
 docker compose down 2>&1 | sed 's/^/    /'
@@ -77,6 +120,8 @@ for _ in $(seq 40); do
 done
 docker exec alice-phone ip -4 addr show tun0 2>/dev/null | has 'inet 10\.8\.0\.' \
     || { docker logs alice-phone 2>&1 | tail -20 >&2; fail "alice's $FROM profile does not connect"; }
-echo "    CA, clients, history, server.conf, fw-rules.sh, relay-tls and the Compose project kept; alice's old profile connects"
+relay_check > /srv/relay-after
+cmp -s /srv/relay-after /srv/relay-expected || { cat /srv/relay-after >&2; fail "relay profiles made by $FROM get another answer after the upgrade"; }
+echo "    CA, clients, history, server.conf, fw-rules.sh, relay-tls and the Compose project kept; alice's old profile connects; the old relay profiles get the same access (full, guest, suspended)"
 
 printf '\nUPGRADE TEST PASSED\n'
