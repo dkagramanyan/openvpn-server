@@ -409,46 +409,123 @@ function clientsView(el) {
   } };
 }
 
-function newClientDialog(after) {
+// What a new client can be sent, and how. The certificate is always issued; the ticked
+// profiles are the ones delivered. Relay and Xray are offered only while they are set up.
+const PROFILE_KINDS = [['openvpn', 'OpenVPN profile', 'Any device with OpenVPN Connect · .ovpn file'], ['relay', 'Apple relay', 'iPhone, iPad, Mac · built in, no app needed'], ['xray', 'Xray key', 'For networks that block VPNs · one key per device']];
+const DELIVERIES = [['telegram', 'Telegram bot', 'They open the bot and take the profiles there'], ['link', 'One-time link', 'A link for each profile; each opens once'], ['email', 'Email', 'The one-time links, sent to an address'], ['download', 'Download now', 'The files, to this computer']];
+const kindName = k => ({ openvpn: 'OpenVPN', relay: 'Apple relay', xray: 'Xray' }[k]);
+
+async function newClientDialog(after) {
+  if (!state.attention) await loadAttention();
+  const svc = Object.fromEntries(((state.attention || {}).services || []).map(s => [s.key, s]));
+  const offered = PROFILE_KINDS.filter(([k]) => k === 'openvpn' || (svc[k] && svc[k].up !== null));
+  const botOn = !!svc.telegram && svc.telegram.detail !== 'off';
   const name = h('input', { class: 'input', placeholder: 'e.g. alice-laptop', pattern: '[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}', required: true, autofocus: true });
+  const note = h('input', { class: 'input', placeholder: 'optional · only you see it' });
   const days = h('input', { class: 'input', type: 'number', min: 1, max: 3650, placeholder: 'default from easy-rsa vars' });
   const ip = h('input', { class: 'input' });
-  let guest = false;
-  const accessHelp = h('div', { class: 'help' });
-  const access = h('div', { class: 'seg', role: 'group', 'aria-label': 'Access', style: 'align-self:flex-start' });
-  const setAccess = g => {
-    guest = g;
-    access.querySelectorAll('button').forEach((b, i) => b.classList.toggle('active', (i === 1) === g));
-    accessHelp.textContent = g ? 'The internet only: no LAN, not this server or other VPN clients.' : 'Internet, your LAN and this server.';
-    ip.disabled = g;
-    if (g) ip.value = '';
-    ip.placeholder = g ? 'a free guest address per device' : 'optional - dynamic if empty';
-  };
-  access.append(h('button', { type: 'button', onClick: () => setAccess(false) }, 'Full access'), h('button', { type: 'button', onClick: () => setAccess(true) }, 'Guest'));
-  setAccess(false);
   const pass = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', placeholder: 'optional' });
-  const note = h('input', { class: 'input', placeholder: 'optional' });
+  const limit = h('input', { class: 'input', type: 'number', min: 0, max: 100, placeholder: 'the default of Settings' });
   const tfa = h('input', { type: 'checkbox' });
-  const body = h('div', { class: 'form cols' },
-    h('div', { class: 'full' }, field('Client name', name, 'Letters, digits, _ . @ - (becomes the certificate common name)')),
-    h('div', { class: 'full field' }, h('label', null, 'Access'), access, accessHelp),
-    field('Validity (days)', days), field('Static IP', ip),
-    field('Key passphrase', pass, 'Encrypts the private key inside the profile'), field('Note', note),
-    h('label', { class: 'check full' }, tfa, 'Require a TOTP code (two-factor authentication)'));
-  dialog({ title: 'New client', body, buttons: [{ label: 'Cancel', value: null }, { label: 'Create', cls: 'primary', onClick: async () => {
-    if (!name.checkValidity()) { name.reportValidity(); return false; }
-    try {
-      const r = await api('/api/clients', { method: 'POST', body: { name: name.value.trim(), days: days.value ? Number(days.value) : null, passphrase: pass.value || null, static_ip: ip.value.trim() || null, guest, tfa: tfa.checked, note: note.value } });
-      toast(`Client ${r.client.name} created`, 'ok');
-      after && after();
-      if (r.tfa_uri) tfaDialog(r.client.name, r.tfa_uri);
-      return true;
-    } catch (e) { toast(e.message, 'err'); return false; }
+  const tgUser = h('input', { class: 'input', placeholder: '@username', autocomplete: 'off', spellcheck: 'false', required: true });
+  const to = h('input', { class: 'input', type: 'email', placeholder: 'name@example.com', autocomplete: 'off', spellcheck: 'false', required: true });
+  const hours = h('select', { class: 'input' }, [['24', '24 hours'], ['72', '3 days'], ['168', '7 days']].map(([v, l]) => h('option', { value: v, selected: v === '168' }, l)));
+  let guest = false, via = botOn ? 'telegram' : 'link';
+  const ticks = Object.fromEntries(offered.map(([k]) => [k, h('input', { type: 'checkbox', checked: k === 'openvpn', onChange: () => summarize() })]));
+  const radios = (label, list, isOn, pick) => h('div', { class: 'choice big', role: 'radiogroup', 'aria-label': label }, list.map(([v, title, hint, disabled]) =>
+    h('button', { type: 'button', role: 'radio', 'aria-checked': String(isOn(v)), class: isOn(v) ? 'active' : '', disabled: !!disabled, onClick: () => pick(v), 'aria-label': title, 'aria-describedby': 'hint-' + (++fieldNumber) },
+      h('b', null, title), h('span', { class: 'small muted', id: 'hint-' + fieldNumber }, hint))));
+  const accessBox = h('div'), viaBox = h('div'), viaDetail = h('div', { class: 'form' }), summary = h('p', { class: 'small summary-line', 'aria-live': 'polite' });
+  const picked = () => offered.map(([k]) => k).filter(k => ticks[k].checked);
+  function summarize() {
+    const kinds = picked().map(kindName).join(' + '), who = `${name.value.trim() || 'the client'} ${guest ? 'as a guest' : 'with full access'}`;
+    summary.textContent = via !== 'telegram' && !kinds ? 'Tick at least one profile to send.'
+      : `Creates ${who}` + ({ telegram: ` and links Telegram ${tgUser.value.trim() || '@…'}: the bot gives them the profiles.`,
+        link: ` and makes one-time links for ${kinds}, valid ${hours.selectedOptions[0].textContent}.`,
+        email: ` and emails one-time links for ${kinds} to ${to.value.trim() || '…'}.`,
+        download: ` and offers ${kinds} for download.` }[via]);
+  }
+  function draw() {
+    accessBox.replaceChildren(radios('Access', [[false, 'Full access', 'Internet, your LAN and this server'], [true, 'Guest', 'The internet only: no LAN, no other clients']], g => g === guest, g => { guest = g; draw(); }));
+    ip.disabled = guest;
+    if (guest) ip.value = '';
+    ip.placeholder = guest ? 'a free guest address per device' : 'optional · dynamic if empty';
+    viaBox.replaceChildren(radios('Delivery', DELIVERIES.map(([v, t, hint]) => [v, t, v === 'telegram' && !botOn ? 'The bot is off: set it up in .env' : hint, v === 'telegram' && !botOn]), v => v === via, v => { via = v; draw(); }));
+    viaDetail.replaceChildren(...({ telegram: [field('Telegram username', tgUser, 'Only that account gets answers once they press Start.')], link: [field('Links valid for', hours)],
+      email: [field('Email address', to), field('Links valid for', hours)], download: [] }[via]));
+    summarize();
+  }
+  [name, tgUser, to, hours].forEach(i => i.addEventListener('input', summarize));
+  draw();
+  const body = h('div', { class: 'new-client' },
+    h('div', { class: 'form' },
+      field('Name', name, 'Letters, digits and _ . @ -; it becomes the certificate common name'), field('Note', note),
+      h('div', { class: 'field' }, h('span', { class: 'label' }, 'Access'), accessBox),
+      h('div', { class: 'field' }, h('span', { class: 'label' }, 'Send these profiles'),
+        h('div', { class: 'check-list' }, offered.map(([k, title, hint]) => h('label', { class: 'check-card' }, ticks[k], h('span', null, h('b', null, title), h('span', { class: 'small muted' }, hint))))),
+        h('div', { class: 'help' }, 'The certificate is always issued; relay and Xray use it too.')),
+      h('details', { class: 'advanced' }, h('summary', null, 'Advanced: validity, passphrase, 2FA, static IP' + (offered.length > 1 ? ', config limit' : '')),
+        h('div', { class: 'form cols' }, field('Validity (days)', days), field('Static IP', ip),
+          field('Key passphrase', pass, 'Encrypts the private key inside the profile'),
+          offered.length > 1 ? field('Config limit', limit, 'Apple relay devices and Xray keys together') : null,
+          h('label', { class: 'check full' }, tfa, 'Require a TOTP code (two-factor authentication)')))),
+    h('div', { class: 'deliver-side' }, h('span', { class: 'label' }, 'Then deliver it'), viaBox, viaDetail, summary));
+  let busy = false;
+  const done = await dialog({ title: 'New client', wide: true, body, buttons: [{ label: 'Cancel', value: null }, { label: 'Create and send', cls: 'primary', onClick: async () => {
+    if (busy) return false;
+    const kinds = picked();
+    // Everything that can be checked here is checked before the client exists.
+    for (const input of [name, days, limit].concat(via === 'telegram' ? [tgUser] : via === 'email' ? [to] : [])) {
+      if (!input.checkValidity()) { input.closest('details')?.setAttribute('open', ''); input.reportValidity(); return false; }
+    }
+    if (via !== 'telegram' && !kinds.length) { toast('Tick at least one profile to send', 'err'); return false; }
+    busy = true;
+    let r;
+    try { r = await api('/api/clients', { method: 'POST', body: { name: name.value.trim(), days: days.value ? Number(days.value) : null, passphrase: pass.value || null, static_ip: ip.value.trim() || null, guest, tfa: tfa.checked, note: note.value } }); }
+    catch (e) { busy = false; toast(e.message, 'err'); return false; }
+    // From here the client exists: whatever fails is reported, never retried with a second create.
+    const c = r.client, enc = encodeURIComponent(c.name), failed = [], links = [];
+    try { after && after(); } catch (_) {}
+    if (limit.value !== '') {
+      try { await api(`/api/clients/${enc}/config-limit`, { method: 'PUT', body: { limit: Number(limit.value) } }); } catch (e) { failed.push('config limit: ' + e.message); }
+    }
+    const send = kinds.filter(k => k === 'openvpn' || c[k + '_available']);
+    kinds.filter(k => !send.includes(k)).forEach(k => failed.push(kindName(k) + ': not available'));
+    if (via === 'telegram') {
+      try { await api(`/api/clients/${enc}/telegram`, { method: 'PUT', body: { username: tgUser.value } }); } catch (e) { failed.push('Telegram: ' + e.message); }
+    } else if (via === 'link') {
+      for (const kind of send) {
+        try { links.push(await api(`/api/clients/${enc}/share`, { method: 'POST', body: { hours: Number(hours.value), kind } })); } catch (e) { failed.push(`${kindName(kind)} link: ${e.message}`); }
+      }
+    } else if (via === 'email' && send.length) {
+      try { const m = await api(`/api/clients/${enc}/email`, { method: 'POST', body: { to: to.value.trim(), kinds: send, hours: Number(hours.value) } }); m.skipped.forEach(x => failed.push(`${kindName(x.kind) || x.kind} by email: ${x.reason}`)); }
+      catch (e) { failed.push('Email: ' + e.message); }
+    }
+    return { c, failed, links, send, tfa_uri: r.tfa_uri };
   } }] });
+  if (!done) return;
+  const { c, failed, links, send } = done;
+  if (failed.length) { toast(`Client ${c.name} created, but not done: ${failed.join('; ')}`, 'err'); go('#/clients/' + encodeURIComponent(c.name)); }
+  else toast(`Client ${c.name} created` + ({ telegram: ', Telegram linked', email: ', email sent' }[via] || ''), 'ok');
+  if (done.tfa_uri) await tfaDialog(c.name, done.tfa_uri);
+  if ((via === 'link' && links.length) || (via === 'download' && send.length)) createdDialog(c, via, links, send);
+}
+// After "Create and send": the one-time links, or a button for each file (one click each, so the
+// browser allows every download).
+function createdDialog(c, via, links, kinds) {
+  const enc = encodeURIComponent(c.name);
+  const newKey = async () => { try { xrayKeyDialog(c.name, await api(`/api/clients/${enc}/xray-keys`, { method: 'POST', body: {} })); } catch (e) { toast(e.message, 'err'); } };
+  const body = via === 'link'
+    ? h('div', { class: 'stack' }, links.map(r => h('div', { class: 'stack', style: 'gap:8px' }, h('b', null, kindName(r.kind)), ...shareResult(r))))
+    : h('div', { class: 'stack', style: 'gap:10px' }, h('p', { style: 'margin:0' }, 'Download each profile:'), h('div', { class: 'deliver' }, kinds.map(k =>
+      k === 'openvpn' ? h('a', { class: 'btn', href: `/api/clients/${enc}/ovpn`, download: c.name + '.ovpn' }, icon('download'), 'OpenVPN profile')
+        : k === 'relay' ? relayButton(c) : h('button', { class: 'btn', onClick: newKey }, 'New Xray key'))));
+  return dialog({ title: 'Created · ' + c.name, wide: via === 'link', body, buttons: [
+    { label: 'Open client page', onClick: () => { go('#/clients/' + enc); return true; } }, { label: 'Done', cls: 'primary', value: true }] });
 }
 function tfaDialog(name, uri) {
   const img = h('img', { src: `/api/clients/${encodeURIComponent(name)}/tfa/qr.svg?t=${Date.now()}`, alt: 'TOTP enrolment QR code' });
-  dialog({ title: `Two-factor setup · ${name}`, body: h('div', { class: 'qr' }, h('div', { class: 'code' }, img),
+  return dialog({ title: `Two-factor setup · ${name}`, body: h('div', { class: 'qr' }, h('div', { class: 'code' }, img),
     h('div', { class: 'stack', style: 'flex:1;min-width:220px;gap:8px' },
       h('p', { style: 'margin:0' }, 'Scan the code with an authenticator app (Google Authenticator, Aegis, 1Password…). When connecting, the username is the client name and the password is the current 6-digit code.'),
       h('div', { class: 'uri mono muted' }, uri))), buttons: [{ label: 'Done', cls: 'primary', value: true }] });
@@ -743,21 +820,25 @@ function rejectionsTable(list, withName) {
       withName ? h('td', null, r.client || h('span', { class: 'muted' }, 'unknown')) : null,
       h('td', null, r.reason), h('td', { class: 'mono small' }, r.address), h('td', { class: 'r num' }, fmtNum(r.count)), h('td', { class: 'num' }, fmtAgo(r.last_ts)))))));
 }
+// A one-time link just made: its QR code, what to do with it, the link and the copy buttons.
+function shareResult(r) {
+  const copy = (text, what) => navigator.clipboard.writeText(text).then(() => toast(what + ' copied', 'ok'), () => toast('Copying needs HTTPS - select the link instead', 'err'));
+  return [h('div', { class: 'qr' }, h('div', { class: 'code' }, h('img', { src: 'data:image/svg+xml;base64,' + btoa(r.qr_svg), alt: 'QR code of the link' })),
+    h('div', { class: 'stack', style: 'flex:1;min-width:220px;gap:8px' },
+      h('p', { style: 'margin:0' }, `${{ relay: 'Scan it with the camera of the iPhone or iPad: Safari offers the relay profile.', xray: 'Scan it with the phone camera: the page shows the Xray key once.', openvpn: 'Scan it with the phone camera: OpenVPN Connect imports the profile.' }[r.kind]} Or send the link: it opens a page that offers the profile, so a messenger's link preview does not use it up. The profile can be fetched once; the link expires ${fmtDateTime(r.expires_at)}.`),
+      h('div', { class: 'uri mono muted' }, r.url),
+      h('div', { class: 'row' }, h('button', { class: 'btn sm', onClick: () => copy(r.url, 'Link') }, 'Copy link'), r.import_url ? h('button', { class: 'btn sm', onClick: () => copy(r.import_url, 'Import link') }, 'Copy import link') : null))),
+    r.public ? '' : warnings(['No website hostname is set in Settings → Network (nor OVPN_PROFILE_BASE_URL), so the link uses this admin address and only works where that is reachable.'])];
+}
 function shareDialog(name, relayAvailable, xrayAvailable, preset) {
   const hours = h('select', { class: 'input' }, [['1', '1 hour'], ['24', '24 hours'], ['168', '7 days']].map(([v, l]) => h('option', { value: v, selected: v === '24' }, l)));
   const kind = h('select', { class: 'input' }, [['openvpn', 'OpenVPN', true], ['relay', 'Apple relay', relayAvailable], ['xray', 'Xray', xrayAvailable]].filter(o => o[2]).map(([v, l]) => h('option', { value: v }, l)));
   if (preset) kind.value = preset;
   const out = h('div', { class: 'stack', style: 'gap:10px' });
-  const copy = (text, what) => navigator.clipboard.writeText(text).then(() => toast(what + ' copied', 'ok'), () => toast('Copying needs HTTPS - select the link instead', 'err'));
   const make = async () => {
     let r;
     try { r = await api(`/api/clients/${encodeURIComponent(name)}/share`, { method: 'POST', body: { hours: Number(hours.value), kind: kind.value } }); } catch (e) { toast(e.message, 'err'); return; }
-    out.replaceChildren(h('div', { class: 'qr' }, h('div', { class: 'code' }, h('img', { src: 'data:image/svg+xml;base64,' + btoa(r.qr_svg), alt: 'QR code of the link' })),
-      h('div', { class: 'stack', style: 'flex:1;min-width:220px;gap:8px' },
-        h('p', { style: 'margin:0' }, `${{ relay: 'Scan it with the camera of the iPhone or iPad: Safari offers the relay profile.', xray: 'Scan it with the phone camera: the page shows the Xray key once.', openvpn: 'Scan it with the phone camera: OpenVPN Connect imports the profile.' }[r.kind]} Or send the link: it opens a page that offers the profile, so a messenger's link preview does not use it up. The profile can be fetched once; the link expires ${fmtDateTime(r.expires_at)}.`),
-        h('div', { class: 'uri mono muted' }, r.url),
-        h('div', { class: 'row' }, h('button', { class: 'btn sm', onClick: () => copy(r.url, 'Link') }, 'Copy link'), r.import_url ? h('button', { class: 'btn sm', onClick: () => copy(r.import_url, 'Import link') }, 'Copy import link') : null))),
-      r.public ? '' : warnings(['No website hostname is set in Settings → Network (nor OVPN_PROFILE_BASE_URL), so the link uses this admin address and only works where that is reachable.']));
+    out.replaceChildren(...shareResult(r));
   };
   dialog({ title: `Share profile · ${name}`, wide: true, body: h('div', { class: 'stack' },
     h('div', { class: 'row', style: 'align-items:flex-end' }, relayAvailable || xrayAvailable ? field('Profile', kind) : null, field('Valid for', hours), h('button', { class: 'btn primary', onClick: make }, 'Create link')), out),

@@ -251,7 +251,7 @@ function closeStream() { if (state.stream) { state.stream.close(); state.stream 
 function signOut() { state.user = null; closeStream(); clearInterval(state.attentionTimer); state.attentionTimer = null; render(); }
 // Every page shows the number of errors and warnings on the Overview link: asked for every minute.
 async function loadAttention() {
-  try { state.attention = await api('/api/attention'); } catch (_) { return; }
+  try { state.attention = { attention: [], services: [], counts: {}, ...await api('/api/attention') }; } catch (_) { return; }
   drawAttentionPill();
   if (state.view && state.view.onAttention) state.view.onAttention(state.attention);
 }

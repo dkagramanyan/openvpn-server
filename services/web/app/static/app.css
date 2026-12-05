@@ -410,6 +410,24 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .danger-zone[open] > summary { padding-bottom: 6px; }
 .danger-zone > .stack { padding: 6px 16px 16px; }
 .danger-zone .btn { justify-content: flex-start; white-space: normal; text-align: left; }
+/* New client: the client on the left, how it is delivered on the right. */
+.new-client { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 18px; align-items: start; }
+.new-client .label { font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.choice.big { grid-template-columns: 1fr 1fr; }
+.deliver-side .choice.big { grid-template-columns: 1fr; }
+.choice.big button { padding: 10px 12px; }
+.check-list { display: grid; gap: 6px; }
+.check-card { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: start; padding: 9px 12px; border: 1px solid var(--border-strong); border-radius: 8px; cursor: pointer; font-size: 13px; }
+.field .check-card { font-weight: 400; color: var(--ink); font-size: 13px; }
+.check-card > span { display: flex; flex-direction: column; gap: 2px; }
+.check-card input { width: 16px; height: 16px; margin: 1px 0 0; accent-color: var(--accent); }
+.check-card:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.new-client .advanced > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink-2); padding: 2px 0; }
+.new-client .advanced[open] > summary { margin-bottom: 10px; }
+.deliver-side { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); }
+.deliver-side .choice button { background: var(--surface); }
+.summary-line { margin: 0; color: var(--ink-2); }
+@media (max-width: 700px) { .new-client { grid-template-columns: 1fr; } }
 .devices-list, .activity-list { list-style: none; margin: 0; padding: 0; }
 .device { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--grid); flex-wrap: wrap; }
 .device:last-child { border-bottom: 0; }
