@@ -1,5 +1,5 @@
 'use strict';
-/* Traffic by podkop section: the dashboard, a client's page and the personal portal. */
+/* Traffic by podkop section: the dashboard and a client's page. */
 
 function sectionName(s) {
   return s === '' ? 'Direct' : s === '?' ? 'Through podkop, section unknown' : s;

@@ -1,6 +1,41 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 3.0.0 - 2026-12-06
+
+Clients no longer have a website. They get and manage their access in the
+Telegram bot, or receive one-time links by email from an administrator. The
+web UI is for administrators only, and no Traefik gateway is needed any more.
+
+* **The personal portal is removed**: `/portal`, `/api/portal/*`, client
+  sign-in, portal passwords (the bot's *Пароль от сайта* and `/password`), the
+  guest portal listener, guest links and **Check guest access**. Client web
+  accounts are deleted on the first start. The sign-in form is for
+  administrators only.
+* **Public link address**: a request carrying `X-OpenVPN-Portal-Only: 1` (set
+  by the reverse proxy on the internet-facing hostname, e.g.
+  `get.<domain>`) reaches only the one-time links (`/p/`) and device
+  enrolment (`/acme/`); everything else, sign-in included, is 404, even with
+  an administrator cookie. `OVPN_PROFILE_BASE_URL` names that hostname.
+* **Guests**: internet only, over OpenVPN and the Apple relay. The firewall no
+  longer redirects guests' HTTPS to a portal listener, and the relay no longer
+  carries guest connections to it.
+* **Keys by email**: Settings → Email (SMTP), *Send by email*
+  on the client page and *Отправить ссылки на почту* on the bot's user card:
+  one-time links for the chosen profiles plus a bot invitation.
+* **First use of a key**: the first connection of each OpenVPN certificate,
+  relay credential and Xray key is written to the event log
+  (`key_first_used`) and sent to the owner's chat and the admin who added the
+  client. Keys used before the upgrade are recorded without messages.
+* **Profile signer on this server**: the `profile-signer` service (compose
+  profile `profile-signing`) signs relay profiles with the relay's own
+  certificate from `relay-cert`, on `127.0.0.1:8085`; the UI accepts an
+  `http://` signer URL on loopback only.
+* **Relay ports** on the Relay page and in Settings → Apple relay (UDP/TCP of
+  each listener, and the ports to forward on the router).
+* The gateway file still has `portal_listener` and `guest_links`, now always
+  empty, so an older gateway imports it.
+
 ## 2.17.0 - 2026-12-05
 
 * **Telegram bot: the owner's chat.** The main menu shows the server (OpenVPN,

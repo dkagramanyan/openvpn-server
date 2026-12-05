@@ -165,7 +165,7 @@ def test_login_is_throttled_per_user_and_per_address(client, monkeypatch):
 def test_every_route_needs_a_session_and_every_change_the_csrf_header(client):
     from fastapi.routing import APIRoute
     from app.main import app, limiter
-    public = {"/healthz", "/", "/portal", "/p/{token}", "/p/{token}/download"}
+    public = {"/healthz", "/", "/p/{token}", "/p/{token}/download"}
     # ACME for device-bound relay profiles: phones authenticate with signed requests (JWS), not sessions.
     acme = {"/acme/directory", "/acme/new-nonce", "/acme/{resource:path}"}
     cookies = dict(client.cookies)
@@ -184,9 +184,9 @@ def test_every_route_needs_a_session_and_every_change_the_csrf_header(client):
                 r = client.request(method, path, json={}, headers=H)
                 if route.path == "/api/relay/authorize":
                     assert r.status_code == 403  # machine endpoint requires a relay bearer credential
-                elif route.path in public or route.path in acme or route.path in ("/api/logout", "/api/portal/logout"):
+                elif route.path in public or route.path in acme or route.path == "/api/logout":
                     assert r.status_code != 401, (method, path)
-                elif route.path in ("/api/login", "/api/portal/login"):
+                elif route.path == "/api/login":
                     assert r.status_code == 422, (method, path)      # an empty body
                 else:
                     assert r.status_code == 401, (method, path)
@@ -400,7 +400,7 @@ def test_share_link_is_single_use(client):
             assert "<cert>" not in r.text and "alice" not in r.text
             assert f'href="{link["url"]}/download"' in r.text and f'href="{link["import_url"]}"' in r.text
             assert "script-src" not in r.headers["content-security-policy"] and r.headers["cache-control"] == "no-store"
-        # a guest connected through the portal listener can open the link too
+        # the link opens through the public address of the links too
         assert client.get(path, headers={"X-OpenVPN-Portal-Only": "1"}).status_code == 200
         # a profile that cannot be built leaves the link usable
         from app import pki
@@ -585,7 +585,7 @@ def test_page_asks_for_assets_by_content_hash(client):
     from app.main import STATIC_DIR
     page = client.get("/")
     assert page.headers["cache-control"] == "no-cache"
-    for asset in ("app.css", "core.js", "admin.js", "relay.js", "settings.js", "portal.js", "app.js"):
+    for asset in ("app.css", "core.js", "admin.js", "relay.js", "settings.js", "app.js"):
         digest = hashlib.sha256((STATIC_DIR / asset).read_bytes()).hexdigest()[:16]
         url = f'/static/{asset}?v={digest}'
         assert f'"{url}"' in page.text
@@ -657,7 +657,7 @@ def test_full_access_relay_routes_internet_and_lan(client, configured):
     assert "Internet and LAN" in profile["PayloadDescription"]
     policy = client.post("/api/relay/authorize", headers={"Authorization": token}).json()
     assert policy == {"client": "alice", "guest": False, "allowed_cidrs": ["0.0.0.0/0", "::/0"],
-                      "blocked_cidrs": [], "url": configured["url"], "portal": None,
+                      "blocked_cidrs": [], "url": configured["url"],
                       "credential_id": hashlib.sha256(token.removeprefix("Bearer ").partition(":")[2].encode()).hexdigest()}
 
 
@@ -766,14 +766,7 @@ def test_relay_fails_closed_without_pki_index(client, configured, monkeypatch):
     assert client.post("/api/clients/alice/relay.mobileconfig", headers=H).status_code == 400
 
 
-@pytest.fixture
-def guest_portal(monkeypatch):
-    portal = {"host": "openvpn.example.com", "target": "192.0.2.10:9443", "hosts": ["files.example.com"]}
-    monkeypatch.setattr(relay.network, "guest_portal", lambda: portal)
-    return portal
-
-
-def test_guest_and_non_guest_relay_profiles(client, configured, guest_portal):
+def test_guest_and_non_guest_relay_profiles(client, configured):
     _, full_token = download(client)
     try:
         assert client.put("/api/clients/alice/access", json={"guest": True}, headers=H).status_code == 200
@@ -784,24 +777,18 @@ def test_guest_and_non_guest_relay_profiles(client, configured, guest_portal):
         assert profile["PayloadContent"][0]["MatchDomains"] == []
         assert "Guest" in profile["PayloadDisplayName"] and "without your local network" in profile["PayloadDescription"]
         policy = client.post("/api/relay/authorize", headers={"Authorization": guest_token}).json()
-        assert policy["guest"] is True and policy["allowed_cidrs"] == ["0.0.0.0/0"] and policy["portal"] == guest_portal
+        assert policy["guest"] is True and policy["allowed_cidrs"] == ["0.0.0.0/0"] and "portal" not in policy
         assert client.get("/api/clients/alice").json()["relay_available"]
         # Saving the unchanged role must not invalidate a working profile.
         client.put("/api/clients/alice/access", json={"guest": True}, headers=H)
         assert client.post("/api/relay/authorize", headers={"Authorization": guest_token}).status_code == 200
         client.put("/api/clients/alice/access", json={"guest": False}, headers=H)
         policy = client.post("/api/relay/authorize", headers={"Authorization": guest_token}).json()
-        assert policy["guest"] is False and policy["portal"] is None
+        assert policy["guest"] is False
         assert download(client)[1] == full_token
         assert download(client)[0]["PayloadContent"][0]["MatchDomains"] == []
     finally:
         pki.set_guest("alice", False)
-
-
-def test_guest_relay_profile_works_without_the_portal_listener(client, configured, monkeypatch):
-    monkeypatch.setattr(relay.network, "guest_portal", lambda: None)
-    monkeypatch.setattr(relay, "is_guest", lambda name: True)
-    assert client.post("/api/clients/alice/relay.mobileconfig", headers=H).status_code == 200
 
 
 def test_ui_certificate_renewal_preserves_relay_profile(client, configured, monkeypatch):
@@ -817,124 +804,27 @@ def test_ui_certificate_renewal_preserves_relay_profile(client, configured, monk
     assert download(client)[0]["PayloadIdentifier"] == original["PayloadIdentifier"]
 
 
-PORTAL = {}     # the portal login the fixture got: {"username", "password"}
-
-
-@pytest.fixture
-def portal(client):
+def test_only_administrators_sign_in(client):
     from fastapi.testclient import TestClient
-    r = client.post("/api/clients/alice/portal/password", headers=H)
-    assert r.status_code == 200, r.text
-    PORTAL.update(username=r.json()["username"], password=r.json()["password"])
+    from app import auth, main
+    # A client web account of an earlier release: refused, and removed at the next start.
+    db.execute("INSERT INTO users (username, password_hash, created_at, client_name, client_serial) VALUES (?, ?, ?, ?, ?)",
+               ("alice-web", auth.hash_password("client-password-1"), int(time.time()), "alice", "00"))
     browser = TestClient(app)
-    assert browser.post("/api/portal/login", json=PORTAL, headers=H).status_code == 200
-    yield browser
-    browser.close()
-    client.delete("/api/clients/alice/portal", headers=H)
-
-
-def test_portal_downloads_only_own_profiles(client, configured, portal):
-    assert portal.get("/api/portal").json()["name"] == "alice"
-    me = portal.get("/api/portal/me").json()
-    assert me["role"] == "client" and me["client_name"] == "alice"
-    ovpn = portal.get("/api/portal/ovpn")
-    assert ovpn.status_code == 200 and "alice.ovpn" in ovpn.headers["content-disposition"]
-    response = portal.post("/api/portal/relay.mobileconfig", headers=H)
-    assert response.status_code == 200
-    assert "alice" in plistlib.loads(response.content)["PayloadDisplayName"]
-    assert portal.post("/api/portal/relay.mobileconfig").status_code == 403
-    assert portal.get("/api/portal?name=bob").json()["name"] == "alice"
-    assert portal.get("/api/portal/bob/ovpn").status_code == 404
-
-
-def test_portal_cannot_access_any_administrative_api(portal):
-    from fastapi.routing import APIRoute
-    personal = {"/api/login", "/api/logout", "/api/me", "/api/me/password", "/api/relay/authorize"}
-    checked = 0
-    for route in app.routes:
-        if not isinstance(route, APIRoute) or not route.path.startswith("/api/") or route.path in personal or route.path.startswith("/api/portal"):
-            continue
-        path = route.path.replace("{name}", "alice").replace("{which}", "server")
-        for method in route.methods - {"HEAD", "OPTIONS"}:
-            response = portal.request(method, path, json={}, headers=H)
-            assert response.status_code == 403, (method, path, response.status_code)
-            checked += 1
-    assert checked >= 30
-    assert portal.post("/api/relay/authorize").status_code == 403
-
-
-def test_portal_password_is_generated_reset_and_disabled(client, portal):
-    old = dict(PORTAL)
-    assert old["username"] == "alice" and re.fullmatch(r"[a-z2-9]{4}(-[a-z2-9]{4}){3}", old["password"])
-    # Clients do not choose their password: the Telegram bot (or the admin) issues a new one.
-    assert portal.post("/api/portal/password", json={"current": old["password"], "new": "my-new-test-password"}, headers=H).status_code != 200
-    assert portal.post("/api/me/password", json={"current": old["password"], "new": "my-new-test-password"}, headers=H).status_code == 403
-    r = client.post("/api/clients/alice/portal/password", headers=H)
-    assert r.status_code == 200 and r.json()["username"] == "alice" and r.json()["password"] != old["password"]
-    new = {"username": "alice", "password": r.json()["password"]}
-    assert portal.get("/api/portal").status_code == 401                  # earlier sign-ins ended
-    assert portal.post("/api/portal/login", json=old, headers=H).status_code == 401
-    assert portal.post("/api/portal/login", json=new, headers=H).status_code == 200
-    PORTAL.update(new)
-    assert client.delete("/api/clients/alice/portal", headers=H).status_code == 200
-    assert portal.get("/api/portal").status_code == 401
-    assert portal.post("/api/portal/login", json=new, headers=H).status_code == 401
-    assert client.post("/api/clients/old/portal/password", headers=H).status_code == 400   # expired cert
-
-
-def test_portal_rejects_revoked_or_replaced_client(client, portal, monkeypatch):
-    cert = relay.eligible("alice")
-    monkeypatch.setattr(relay, "eligible", lambda name: {**cert, "serial": "UNEXPECTED-REPLACEMENT"})
-    assert portal.get("/api/portal").status_code == 401
-    assert portal.post("/api/portal/login", json=PORTAL, headers=H).status_code == 401
-
-
-def test_portal_survives_normal_ui_renewal(client, portal, monkeypatch):
-    cert = relay.eligible("alice")
-    monkeypatch.setattr(pki, "renew_client", lambda name, days: None)
-    monkeypatch.setattr(relay, "eligible", lambda name: {**cert, "serial": "NORMAL-RENEWAL"})
-    assert client.post("/api/clients/alice/renew", json={"days": 365}, headers=H).status_code == 200
-    assert portal.get("/api/portal").status_code == 200
-
-
-def test_portal_signer_failure_never_returns_unsigned_profile(client, configured, portal, monkeypatch):
-    from app.settings import settings
-    monkeypatch.setattr(settings, "relay_signer_url", "https://signer.example.com/internal/relay-sign")
-    def failed(*args, **kwargs):
-        raise pki.PkiError("Signing service is offline")
-    monkeypatch.setattr(relay, "sign_profile", failed)
-    response = portal.post("/api/portal/relay.mobileconfig", headers=H)
-    assert response.status_code == 503
-    assert "contact the administrator" in response.json()["detail"]
-    assert not response.content.startswith(b"<?xml")
-    response = client.post("/api/clients/alice/relay.mobileconfig", headers=H)
-    assert response.status_code == 400 and "Signing service is offline" in response.json()["detail"]
-
-
-def test_one_sign_in_for_admins_and_clients(client, portal):
-    from fastapi.testclient import TestClient
-    restricted = {**H, "X-OpenVPN-Portal-Only": "1"}
-    for path in ("/api/login", "/api/portal/login"):
-        browser = TestClient(app)
-        try:
-            admin = browser.post(path, json={"username": "admin", "password": "test-password"}, headers=H)
-            assert admin.status_code == 200 and admin.json()["role"] == "admin"
-            user = TestClient(app)
-            answer = user.post(path, json=PORTAL, headers=H)
-            assert answer.status_code == 200 and answer.json()["role"] == "client"
-            assert user.get("/api/clients").status_code == 403
-            user.close()
-            # The guest portal listener neither accepts nor honours an administrator.
-            assert browser.get("/api/portal/me", headers=restricted).status_code == 401
-        finally:
-            browser.close()
-    guest_side = TestClient(app)
     try:
-        assert guest_side.post("/api/portal/login", json={"username": "admin", "password": "test-password"}, headers=restricted).status_code == 401
-        assert not guest_side.cookies
-        assert guest_side.post("/api/portal/login", json=PORTAL, headers=restricted).status_code == 200
+        assert browser.post("/api/login", json={"username": "alice-web", "password": "client-password-1"}, headers=H).status_code == 401
+        assert browser.post("/api/portal/login", json={"username": "admin", "password": "test-password"}, headers=H).status_code in (404, 405)
+        # The public address of the links accepts no sign-in at all.
+        restricted = {**H, "X-OpenVPN-Portal-Only": "1"}
+        assert browser.post("/api/login", json={"username": "admin", "password": "test-password"}, headers=restricted).status_code == 404
+        assert not browser.cookies
+        assert browser.post("/api/login", json={"username": "admin", "password": "test-password"}, headers=H).json()["role"] == "admin"
     finally:
-        guest_side.close()
+        browser.close()
+    main.migrate()
+    assert db.one("SELECT 1 FROM users WHERE username = 'alice-web'") is None
+    assert db.one("SELECT 1 FROM users WHERE username = 'admin'")
+    main.limiter._state.clear()
 
 
 def test_relay_diagnostics_require_admin_session(client, monkeypatch):
@@ -952,12 +842,12 @@ def test_relay_diagnostics_require_admin_session(client, monkeypatch):
         client.cookies.update(cookies)
 
 
-def test_guest_relay_denies_when_network_configuration_unreadable(client, configured, guest_portal, monkeypatch):
+def test_guest_relay_denies_when_network_configuration_unreadable(client, configured, monkeypatch):
     monkeypatch.setattr(relay, "is_guest", lambda name: True)
     _, token = download(client)
-    def unreadable():
+    def unreadable(db):
         raise ValueError("Network settings are incomplete")
-    monkeypatch.setattr(relay.network, "guest_portal", unreadable)
+    monkeypatch.setattr(relay, "guest_routes", unreadable)
     assert client.post("/api/relay/authorize", headers={"Authorization": token}).status_code == 403
 
 
@@ -1015,33 +905,15 @@ def test_admin_can_configure_signing_without_exposing_shared_token(client, monke
         else: db.set_setting(key, previous)
 
 
-def test_required_signing_blocks_unsigned_admin_and_portal_downloads(client, configured, portal, monkeypatch):
+def test_required_signing_blocks_unsigned_admin_downloads(client, configured, monkeypatch):
     from app import relay_services
     monkeypatch.setattr(relay_services.settings,'relay_signer_url','')
     monkeypatch.setattr(relay_services.settings,'relay_signing_required',True)
-    for browser,path in ((client,'/api/clients/alice/relay.mobileconfig'),(portal,'/api/portal/relay.mobileconfig')):
+    for browser,path in ((client,'/api/clients/alice/relay.mobileconfig'),):
         response = browser.post(path, headers=H)
         assert response.status_code == 503
         assert not response.content.startswith(b'<?xml')
         assert 'private' not in response.text
-
-
-def test_portal_relay_activity_never_exposes_another_client(client, portal, monkeypatch):
-    from app import relay_services
-    def status(client=None):
-        assert client == 'alice'
-        return {'ready':True,'policy_ready':True,
-                'clients':[{'client':'alice','active':2},{'client':'bob','active':3}],
-                'active':[{'client':'alice','target':'own.example:443'}, {'client':'bob','target':'private-bob.example:443'}],
-                'events':[{'client':'alice','kind':'closed'}, {'client':'bob','kind':'denied'}],
-                'metrics':{'sensitive':'not for portal'}}
-    monkeypatch.setattr(relay_services,'runtime_status',status)
-    response = portal.get('/api/portal/relay/status')
-    assert response.status_code == 200
-    assert response.json()['clients'] == [{'client':'alice','active':2}]
-    assert 'bob' not in response.text and 'metrics' not in response.text
-    assert portal.get('/api/relay/status').status_code == 403
-    assert portal.put('/api/relay/signing', headers=H, json={'url':'','required':False}).status_code == 403
 
 
 def test_network_api_is_admin_only_and_private(client):
@@ -1105,49 +977,51 @@ def test_combined_network_and_relay_save_validates_before_writing(client, monkey
             db.set_setting("apple_relay", previous_relay)
 
 
-def test_native_portal_relay_download_is_session_bound_and_csrf_protected(client, configured, portal):
-    download = portal.get('/api/portal').json()['relay_download']
-    response = portal.post(download['url'], data={'csrf': download['csrf']})
+def test_native_relay_download_is_session_bound_and_csrf_protected(client, configured):
+    from fastapi.testclient import TestClient
+    download = client.get('/api/clients/alice/relay-download').json()
+    response = client.post(download['url'], data={'csrf': download['csrf']})
     assert response.status_code == 200
     assert response.headers['content-type'].startswith('application/x-apple-aspen-config')
     assert 'alice-relay.mobileconfig' in response.headers['content-disposition']
     assert plistlib.loads(response.content)['PayloadContent'][0]['Relays']
     for token in ['', 'bad-token', 'неверный-токен']:
-        assert portal.post(download['url'], data={'csrf': token}).status_code == 403
-    assert portal.post(download['url'], data={'csrf': download['csrf']}, headers={'Origin': 'https://untrusted.example'}).status_code == 403
-    # The administrator's distinct session cannot use this client's form token.
-    assert client.post(download['url'], data={'csrf': download['csrf']}).status_code == 403
-    assert portal.get('/api/clients/alice/relay-download').status_code == 403
-    assert client.post('/api/clients/alice/relay.mobileconfig', data={'csrf': download['csrf']}).status_code == 403
-    administrator = client.get('/api/clients/alice/relay-download').json()
-    assert client.post(administrator['url'], data={'csrf': administrator['csrf']}).status_code == 200
-    cookies = dict(portal.cookies)
-    portal.cookies.clear()
+        assert client.post(download['url'], data={'csrf': token}).status_code == 403
+    assert client.post(download['url'], data={'csrf': download['csrf']}, headers={'Origin': 'https://untrusted.example'}).status_code == 403
+    # Another session of the administrator cannot use this form token.
+    other = TestClient(app)
     try:
-        expired = portal.post(download['url'], data={'csrf': download['csrf']})
+        assert other.post("/api/login", json={"username": "admin", "password": "test-password"}, headers=H).status_code == 200
+        assert other.post(download['url'], data={'csrf': download['csrf']}).status_code == 403
+    finally:
+        other.close()
+    cookies = dict(client.cookies)
+    client.cookies.clear()
+    try:
+        expired = client.post(download['url'], data={'csrf': download['csrf']})
         assert expired.status_code == 403 and expired.headers['content-type'].startswith('text/html')
         assert 'Refresh the page' in expired.text
     finally:
-        portal.cookies.update(cookies)
+        client.cookies.update(cookies)
 
 
-def test_native_download_failure_is_readable_and_does_not_return_unsigned_profile(client, configured, portal, monkeypatch):
+
+def test_native_download_failure_is_readable_and_does_not_return_unsigned_profile(client, configured, monkeypatch):
     from app.settings import settings
     monkeypatch.setattr(settings, 'relay_signing_required', True)
     def offline(*args, **kwargs):
         raise pki.PkiError('signer unavailable')
     monkeypatch.setattr(relay, 'sign_profile', offline)
-    download = portal.get('/api/portal').json()['relay_download']
-    response = portal.post(download['url'], data={'csrf': download['csrf']})
-    assert response.status_code == 503
+    download = client.get('/api/clients/alice/relay-download').json()
+    response = client.post(download['url'], data={'csrf': download['csrf']})
+    assert response.status_code in (400, 503)
     assert response.headers['content-type'].startswith('text/html')
     assert 'Your profile could not be downloaded' in response.text
-    assert 'Back to my profiles' in response.text
-    assert 'signer unavailable' not in response.text
+    assert 'Back to clients' in response.text
     assert response.headers['cache-control'] == 'no-store'
 
 
-def test_network_discovery_is_read_only_admin_only_and_uses_original_peer(client, portal, monkeypatch):
+def test_network_discovery_is_read_only_admin_only_and_uses_original_peer(client, monkeypatch):
     from app import network_discovery
     from app.settings import settings
     seen = {}
@@ -1158,7 +1032,6 @@ def test_network_discovery_is_read_only_admin_only_and_uses_original_peer(client
     body = client.get('/api/network/settings').json()
     before = settings.server_conf.read_bytes()
     assert client.post('/api/network/discovery', json=body).status_code == 403
-    assert portal.post('/api/network/discovery', json=body, headers=H).status_code == 403
     response = client.post('/api/network/discovery', json=body, headers={**H, 'X-Forwarded-For': '203.0.113.99', 'X-Forwarded-Proto': 'https'})
     assert response.status_code == 200
     assert seen['peer'] == 'testclient'
@@ -1167,46 +1040,17 @@ def test_network_discovery_is_read_only_admin_only_and_uses_original_peer(client
     assert response.headers['cache-control'] == 'no-store'
 
 
-def test_guest_check_is_admin_only(client, portal, monkeypatch):
-    from app import guest_check
-    monkeypatch.setattr(guest_check, 'check', lambda db=None: {'listener': '192.0.2.10:9443', 'targets': []})
-    assert client.post('/api/network/guest-check').status_code == 403
-    assert portal.post('/api/network/guest-check', headers=H).status_code == 403
-    response = client.post('/api/network/guest-check', headers=H)
-    assert response.status_code == 200 and response.json()['targets'] == []
-    assert response.headers['cache-control'] == 'no-store'
-
-
-def test_restricted_gateway_route_enforces_portal_boundary_even_for_admin(client, portal):
+def test_public_link_address_answers_only_links_and_enrolment_even_for_admin(client):
     restricted = {'X-OpenVPN-Portal-Only': '1'}
-    assert client.get('/', headers=restricted, follow_redirects=False).headers['location'] == '/portal'
-    for path in ('/api/clients', '/api/settings', '/api/relay/status', '/internal/relay-sign', '/portal-admin', '/api/portal-admin'):
-        assert client.get(path, headers=restricted).status_code == 404
+    for path in ('/', '/portal', '/api/me', '/api/clients', '/api/settings', '/api/relay/status', '/internal/relay-sign',
+                 '/static/app.js', '/api/portal'):
+        assert client.get(path, headers=restricted).status_code == 404, path
+    # The header only restricts: a client's own value, alone or before the proxy's, does not lift it.
+    for headers in ({'X-OpenVPN-Portal-Only': '0'}, [('X-OpenVPN-Portal-Only', '0'), ('X-OpenVPN-Portal-Only', '1')]):
+        assert client.get('/api/clients', headers=headers).status_code == 404
+        assert client.post('/api/login', json={'username': 'admin', 'password': 'x'}, headers=headers).status_code == 404
     assert client.get('/api/clients').status_code == 200
-    assert portal.get('/api/portal', headers=restricted).status_code == 200
-    assert portal.get('/api/portal/relay/status', headers=restricted).status_code == 200
-    assert portal.get('/portal', headers=restricted).status_code == 200
-    assert portal.get('/static/app.js', headers=restricted).status_code == 200
 
-
-def test_portal_relay_sessions_are_bound_to_current_credential(client, configured, portal, monkeypatch):
-    from app import relay, relay_history, relay_services
-    from app.main import db
-    download(client)
-    identity = relay.credential_id(db, 'alice')
-    def row(identifier, name, credential):
-        return dict(id=identifier, client=name, credential_id=credential, transport='http2', started_at=100,
-                    last_seen=110, active=0, accepted=4, denied=0, failed=0, bytes_up=10, bytes_down=20, uncounted_flows=0)
-    relay_history.record(db, dict(ready=True, sessions=[row('test:1','alice', identity),
-        row('test:2','alice','previous-profile'), row('test:3','bob','bob-profile')]), now=110)
-    monkeypatch.setattr(relay_services, 'runtime_status', lambda **kwargs: dict(ready=False))
-    try:
-        result = portal.get('/api/portal/relay/status').json()
-        assert [entry['id'] for entry in result['sessions']] == ['test:1']
-        assert 'credential_id' not in json.dumps(result)
-        assert 'bob' not in json.dumps(result)
-    finally:
-        db.execute("DELETE FROM relay_sessions WHERE id LIKE 'test:%'")
 
 
 # -- united clients: OpenVPN and the Apple relay together -------------------------
@@ -1335,25 +1179,6 @@ def test_http3_is_in_every_profile_when_the_relay_serves_it_and_installed_profil
     assert client.post("/api/clients/alice/relay.mobileconfig", headers=H).content == before
 
 
-def test_portal_sees_only_its_own_saved_relay_connections(client, configured, portal, monkeypatch):
-    import time
-    from app import relay_history, relay_services
-    download(client)                                    # alice now has a relay credential
-    credential, now = relay.credential_id(db, "alice"), int(time.time())
-    relay_history.record(db, dict(ready=True, instance="p1", sessions=[
-        relay_session("p1:1", "alice", now, credential_id=credential),
-        relay_session("p1:2", "alice", now, credential_id="an-earlier-credential"),
-        relay_session("p1:3", "dave", now)]), now=now)
-    relay_history.record_flows(db, "p1", [relay_event(1, "alice", "p1:1", now, target="mine.example:443"),
-                                          relay_event(2, "alice", "p1:2", now, target="earlier.example:443"),
-                                          relay_event(3, "dave", "p1:3", now, target="private-dave.example:443")], now=now)
-    monkeypatch.setattr(relay_services, "runtime_status", lambda client=None, since=None: {"ready": True, "policy_ready": True})
-    response = portal.get("/api/portal/relay/status")
-    assert [f["target"] for f in response.json()["flows"]] == ["mine.example:443"]
-    assert "dave" not in response.text and "earlier.example" not in response.text
-    assert portal.get("/api/clients/alice/relay-flows").status_code == 403
-
-
 def test_traffic_by_section_reports_and_router_settings(client, monkeypatch, tmp_path):
     import time
     from app import sections
@@ -1397,24 +1222,6 @@ def test_traffic_by_section_reports_and_router_settings(client, monkeypatch, tmp
     monkeypatch.setattr(sections, "ssh_call", refuse)
     assert client.post("/api/router/test", headers=H).json() == {"ok": False, "error": "router refused the call: Permission denied"}
     assert client.put("/api/router", json={"address": ""}, headers=H).json()["address"] == ""
-
-
-def test_portal_sees_only_its_own_sections(client, portal):
-    import time
-    now = int(time.time())
-    h = now - now % 3600
-    with db.tx() as conn:
-        conn.execute("INSERT INTO section_traffic (ts, client_name, source, section, bytes_in, bytes_out, flows) "
-                     "VALUES (?, 'dave', 'vpn', 'secret-section', 1, 1, 1) ON CONFLICT DO NOTHING", (h,))
-        conn.execute("INSERT INTO section_domains (ts, client_name, source, section, domain, bytes_in, bytes_out, flows) "
-                     "VALUES (?, 'dave', 'vpn', 'secret-section', 'dave-only.example', 1, 1, 1) ON CONFLICT DO NOTHING", (h,))
-        conn.execute("INSERT INTO section_traffic (ts, client_name, source, section, bytes_in, bytes_out, flows) "
-                     "VALUES (?, 'alice', 'relay', 'main', 2, 20, 1) ON CONFLICT DO NOTHING", (h,))
-    response = portal.get("/api/portal/sections?range=today&tz=0")
-    assert response.status_code == 200
-    assert "dave" not in response.text and "secret-section" not in response.text
-    assert any(s["section"] == "main" for s in response.json()["sections"])
-    assert portal.get("/api/sections").status_code == 403 and portal.get("/api/router").status_code == 403
 
 
 def test_relay_share_link_is_single_use(client, configured):
@@ -1537,14 +1344,13 @@ def telegram(client, monkeypatch):
     from app.main import limiter
     monkeypatch.setattr(main.settings, "profile_base_url", "https://vpn.example.test")
     api = FakeTelegram()
-    bot = telegram_bot.Bot(api, db, link=main.bot_link, password=main.portal_password, info=main.bot_info,
+    bot = telegram_bot.Bot(api, db, link=main.bot_link, info=main.bot_info,
                            configs=main.bot_configs, remove=main.bot_remove_config, add_client=main.bot_add_client,
                            admin=main.BotAdmin(), rename=main.bot_rename_config)
     bot.username = "access_bot"
     monkeypatch.setattr(main, "bot", bot)
     yield bot, api
     client.put("/api/clients/alice/telegram", json={"username": ""}, headers=H)
-    client.delete("/api/clients/alice/portal", headers=H)
     limiter._state.clear()
 
 
@@ -1569,8 +1375,8 @@ def test_telegram_bot_binds_a_username_once_then_trusts_the_id(client, configure
     bot.handle_button(press("home"))
     screen = api.screen
     assert screen["text"].startswith("alice") and "полный" in screen["text"] and "Действует до: 01.01.2036" in screen["text"]
-    assert labels(screen) == ["Мои устройства", "+ Устройство", "Пароль от сайта", "Помощь"]
-    info = client.get("/api/clients/alice/portal").json()
+    assert labels(screen) == ["Мои устройства", "+ Устройство", "Помощь"]
+    info = client.get("/api/clients/alice/telegram").json()
     assert info["telegram_linked"] and info["telegram_name"] == "Alice"
     assert any(e["kind"] == "telegram_linked" for e in client.get("/api/events").json()["events"])
     # Someone who takes the username later is not the bound account.
@@ -1585,14 +1391,8 @@ def test_telegram_bot_binds_a_username_once_then_trusts_the_id(client, configure
     assert "Safari" in api.screen["text"]
     url = re.search(r"https://vpn\.example\.test(/p/\S+)", api.screen["text"])
     assert plistlib.loads(client.get(url.group(1) + "/download").content)["PayloadContent"][0]["Relays"]
-    bot.handle(tg("Portal password"))                             # an old English button still works
-    login = dict(re.findall(r"(Логин|Пароль): (\S+)", api.screen["text"]))
-    browser = TestClient(app)
-    try:
-        assert browser.post("/api/portal/login", json={"username": login["Логин"], "password": login["Пароль"]}, headers=H).status_code == 200
-        assert browser.get("/api/portal").json()["telegram_bot"] == "access_bot"
-    finally:
-        browser.close()
+    bot.handle(tg("Portal password"))                   # the website password of earlier releases: the menu
+    assert api.screen["text"].startswith("alice") and "Пароль" not in api.screen["text"]
     bot.handle(tg("ℹ️ Мой доступ"))
     assert api.screen["text"].startswith("alice") and "Действует до: 01.01.2036" in api.screen["text"]
     calls = len(api.calls)
@@ -1617,7 +1417,7 @@ def test_telegram_bot_refuses_ended_access_and_limits_requests(client, telegram,
     bot.handle(tg("OpenVPN"))
     assert "Слишком много запросов" in api.text
     monkeypatch.setattr(relay, "eligible", lambda name: None)
-    bot.handle(tg("Portal password"))
+    bot.handle(tg("Status"))
     assert "закончился или отозван" in api.text
 
 
@@ -1774,7 +1574,7 @@ def test_telegram_token_and_admin_chat_are_set_in_the_ui(client, monkeypatch):
         sent.append((token, params))
         return {}
     monkeypatch.setattr(telegram_bot.Api, "call", call)
-    bot = telegram_bot.Bot(None, db, link=main.bot_link, password=main.issue_portal_password, info=main.bot_info)
+    bot = telegram_bot.Bot(None, db, link=main.bot_link, info=main.bot_info)
     monkeypatch.setattr(main, "bot", bot)
     monkeypatch.setattr(main.settings, "telegram_token", "")
     old = db.get_setting("telegram")
@@ -1929,7 +1729,7 @@ def test_telegram_bot_polls_and_answers_over_real_http():
         def tx(self):
             yield types.SimpleNamespace(execute=lambda *args: types.SimpleNamespace(fetchone=lambda: None))
     bot = telegram_bot.Bot(telegram_bot.Api("123:ABC", base=f"http://127.0.0.1:{server.server_port}"), NoClients(),
-                           link=None, password=None, info=None)
+                           link=None, info=None)
     bot.start()
     try:
         for _ in range(50):
@@ -2517,7 +2317,7 @@ def tg_update(update_id, text, sender=1001, age=0):
 
 def new_bot(api):
     from app import main, telegram_bot
-    bot = telegram_bot.Bot(api, db, link=main.bot_link, password=main.portal_password, info=main.bot_info,
+    bot = telegram_bot.Bot(api, db, link=main.bot_link, info=main.bot_info,
                            configs=main.bot_configs, remove=main.bot_remove_config, add_client=main.bot_add_client,
                            admin=main.BotAdmin(), rename=main.bot_rename_config)
     api.bot = bot
@@ -2614,47 +2414,6 @@ def test_bot_answers_through_the_bot_that_got_the_message(client, telegram):
     assert polled.calls[:2] == ["getMe", "setMyCommands"] and bot.username == "access_bot"
 
 
-def test_bot_password_once_per_press_and_valid_only_once_delivered(client, telegram, monkeypatch):
-    from fastapi.testclient import TestClient
-    from app import telegram_bot
-    bot, api = telegram
-    client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H)
-    def login(password):
-        browser = TestClient(app)
-        try:
-            return browser.post("/api/portal/login", json={"username": "alice", "password": password}, headers=H).status_code == 200
-        finally:
-            browser.close()
-    bot.handle(tg("Пароль от сайта"))
-    message, message_id = api.screen, len(api.sent)
-    first = re.search(r"Пароль: (\S+)", message["text"]).group(1)
-    assert message["protect_content"] is True and "исчезнет с экрана" in message["text"]
-    assert message["reply_markup"]["inline_keyboard"][0][0]["copy_text"] == {"text": first} and labels(message)[-1] == "Назад"
-    # A second press, or the same update again, within a minute makes no other password.
-    bot.handle(tg("Пароль от сайта"))
-    assert "меньше минуты назад" in api.screen["text"] and login(first)
-    # A message Telegram does not take leaves the old password working.
-    bot._passwords.clear()
-    def refuse(method, http_timeout=15, **params):
-        if method == "sendMessage" and params.get("protect_content"):
-            raise telegram_bot.ApiError("sendMessage: Bad Gateway")
-        return FakeTelegram.call(api, method, http_timeout, **params)
-    monkeypatch.setattr(api, "call", refuse)
-    bot.process(api, tg_update(50, "Пароль от сайта"))
-    assert "Не получилось" in api.text and login(first)
-    monkeypatch.undo()
-    # The password comes off the screen after 10 minutes, also by the bot after a restart, if the
-    # screen still shows it.
-    assert [1001, message_id] in [p[1:3] for p in json.loads(db.get_setting("telegram_delete"))]
-    db.execute("UPDATE telegram_screens SET message_id = ?, view = 'password' WHERE chat_id = 1001", (message_id,))
-    later = FakeTelegram()
-    new_bot(later).delete_due(now=time.time() + 300)
-    assert later.edits == []
-    new_bot(later).delete_due(now=time.time() + 601)
-    assert later.edits[-1]["message_id"] == message_id and "убран с экрана" in later.edits[-1]["text"]
-    assert first not in later.edits[-1]["text"] and json.loads(db.get_setting("telegram_delete")) == []
-
-
 def test_admin_adds_a_client_from_the_bot_and_its_start_link_binds_once(client, telegram, monkeypatch):
     from app import main
     bot, api = telegram
@@ -2699,7 +2458,7 @@ def test_admin_adds_a_client_from_the_bot_and_its_start_link_binds_once(client, 
 
 def test_bot_handles_chats_side_by_side_and_each_chat_in_order(monkeypatch):
     from app import telegram_bot
-    bot = telegram_bot.Bot(FakeTelegram(), None, link=None, password=None, info=None)
+    bot = telegram_bot.Bot(FakeTelegram(), None, link=None, info=None)
     seen, gate = [], threading.Event()
     def handle(message):
         if message["text"] == "a1":
@@ -2747,9 +2506,9 @@ def test_bot_keeps_one_menu_message_per_chat(client, telegram, monkeypatch):
     bot.handle_button(press("home"))
     assert api.edits[-1]["text"].startswith("alice\n") and api.notes[-1] is None
     # A button of any other message (a list of 2.13, sent without protection) gets a new, protected
-    # menu, and that message goes: a link or a password never shows in a message that can be forwarded.
-    bot.handle_button(press("password", message_id=5))
-    assert api.screen is api.sent[-1] and api.sent[-1]["protect_content"] is True and "Пароль:" in api.sent[-1]["text"]
+    # menu, and that message goes: a link never shows in a message that can be forwarded.
+    bot.handle_button(press("devices", message_id=5))
+    assert api.screen is api.sent[-1] and api.sent[-1]["protect_content"] is True and api.sent[-1]["text"].startswith("Мои устройства")
     assert (1001, 5) in api.deleted and (1001, first) in api.deleted
     # A typed command sends the menu anew (it stays at the bottom) and the old one goes.
     menu = len(api.sent)
@@ -3485,13 +3244,6 @@ def test_two_phones_finishing_at_once_get_one_place(client, bound, tmp_path, mon
     results = run_threads(*[lambda r=r, b=b: main.acme_handle(r, b) for r, b in finals])
     assert sorted(e is None for _, e in results) == [False, True], results
     assert relay_devices.active_count(db, "alice") == 1
-
-
-def test_portal_download_at_the_limit_is_refused(client, bound, portal):
-    bound_download(client)
-    bound_download(client)
-    response = portal.post("/api/portal/relay.mobileconfig", headers=H)
-    assert response.status_code == 409 and "remove one" in response.json()["detail"]
 
 
 def test_lowering_the_number_keeps_installed_devices_and_refuses_new_ones(client, bound, tmp_path):

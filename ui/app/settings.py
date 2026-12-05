@@ -59,7 +59,7 @@ class Settings:
         self.backup_recipient = _env("OVPN_BACKUP_RECIPIENT", "").strip()
         # Public base URL of the one-time profile links (a reverse proxy forwarding /p/ to the UI).
         self.profile_base_url = _env("OVPN_PROFILE_BASE_URL", "").strip().rstrip("/")
-        # Token of the Telegram bot clients use to get their links and portal password (from @BotFather).
+        # Token of the Telegram bot clients use to get their links and manage their devices (from @BotFather).
         self.telegram_token = _env("OVPN_TELEGRAM_BOT_TOKEN", "").strip()
         # Port of the 3x-ui panel (xui service, host network), reached at 127.0.0.1.
         self.xui_port = int(_env("XUI_PORT", "2053"))

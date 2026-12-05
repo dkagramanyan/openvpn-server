@@ -85,7 +85,7 @@ func (s *relayServer) watch(ctx context.Context, token string, addr netip.Addr, 
 				return
 			}
 			unavailableSince = time.Time{}
-			if err != nil || p.URL != origin || !(p.allows(addr) || s.portalFlow(ctx, addr, p) || dnsFlow(ctx)) {
+			if err != nil || p.URL != origin || !(p.allows(addr) || dnsFlow(ctx)) {
 				flowFrom(ctx).reason("access_revoked")
 				flowFrom(ctx).end("relay", "policy")
 				closeFlow()
@@ -206,7 +206,7 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.metrics.observe("dns_local", time.Time{})
 	} else {
 		resolved := time.Now()
-		ctx, addresses, err = s.resolveDestination(ctx, target, p, udpReq == nil)
+		addresses, err = resolveAll(ctx, target, p)
 		s.metrics.observe("dns_lookups", resolved)
 		flow.took(stepDNS, resolved)
 	}

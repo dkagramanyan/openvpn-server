@@ -1,4 +1,4 @@
-"""Telegram bot: a client gets its own profile links and portal password.
+"""Telegram bot: a client gets its own profile links and manages its devices.
 
 The admin writes the client's Telegram username on the client page. The first message from that
 username binds its numeric Telegram id, which alone is trusted from then on (usernames can be
@@ -35,10 +35,9 @@ from .configs import ConfigLimit
 log = logging.getLogger("telegram")
 
 USERNAME = re.compile(r"^[a-z0-9_]{5,32}$")
-ACTIONS_PER_HOUR = 20       # links and passwords one Telegram account may ask for
+ACTIONS_PER_HOUR = 20       # links one Telegram account may ask for
 STALE = 60                  # seconds: a message older than this, found after a start or an outage, is dropped
-PASSWORD_REPEAT = 60        # seconds in which a second press does not make another password
-DELETE_AFTER = 600          # seconds after which the bot deletes the message with a password
+DELETE_AFTER = 600          # seconds after which the bot deletes a message with a key
 START_DAYS = 7              # a start link from /add works this long, once
 MAX_RETRY_AFTER = 60        # a 429 asking to wait longer than this is not waited for
 WORKERS = 4
@@ -48,7 +47,7 @@ UNKNOWN_LIMIT = 10000       # unknown accounts remembered for an hour; beyond th
 ALIASES = {"openvpn": "openvpn", "/openvpn": "openvpn", "🔐 openvpn": "openvpn",
            "apple relay": "relay", "/relay": "relay", "🍏 apple relay": "relay",
            "xray": "xray", "/xray": "xray", "🚀 xray": "xray",
-           "пароль от сайта": "password", "portal password": "password", "🔑 пароль от портала": "password", "/password": "password",
+           "пароль от сайта": "home", "portal password": "home", "🔑 пароль от портала": "home", "/password": "home",
            "мой доступ": "home", "status": "home", "ℹ️ мой доступ": "home", "/status": "home",
            "мои подключения": "devices", "/configs": "devices", "/devices": "devices",
            "помощь": "help", "❓ помощь": "help", "/help": "help", "/start": "home", "/menu": "home",
@@ -56,7 +55,6 @@ ALIASES = {"openvpn": "openvpn", "/openvpn": "openvpn", "🔐 openvpn": "openvpn
 COMMANDS = [{"command": "start", "description": "Меню"},
             {"command": "connect", "description": "Подключить устройство"},
             {"command": "devices", "description": "Мои устройства"},
-            {"command": "password", "description": "Новый пароль от сайта"},
             {"command": "help", "description": "Помощь"}]
 KINDS = {"openvpn": "OpenVPN", "relay": "Apple Relay", "xray": "Xray"}
 HOME, BACK = ("Главное меню", "home"), ("Назад", "home")
@@ -226,8 +224,7 @@ class Api:
 
 class Bot:
     """link(name, kind, label=None) -> {"url", "expires_at", "public"}: label names the device;
-    password(name) -> (username, password, save): save() makes that password the valid one;
-    info(name) -> {"valid", "guest", "expires_at", "relay", "xray", "configs", "portal_url"};
+    info(name) -> {"valid", "guest", "expires_at", "relay", "xray", "configs", "suspended", "online", "used", "limit"};
     configs(name) -> {"used", "limit", "items": [{"kind", "id", "key", "state", "label", "since", "last_seen", "online"}]};
     remove(name, kind, key) -> bool: the client's relay device or Xray key ends (False: it was not there);
     rename(name, kind, key, label) -> bool: a new name for one of them;
@@ -236,11 +233,11 @@ class Bot:
     admin: the operations of bot admins (see main.BotAdmin): clients(scope), card(name), renew(name, days, actor),
     access(name, guest, actor), limit(name, value, actor), revoke(name, actor); they raise Refused."""
 
-    def __init__(self, api: Api | None, db, link: Callable, password: Callable, info: Callable, admin_chat: int | None = None,
+    def __init__(self, api: Api | None, db, link: Callable, info: Callable, admin_chat: int | None = None,
                  configs: Callable | None = None, remove: Callable | None = None, add_client: Callable | None = None,
                  admin=None, rename: Callable | None = None):
         self.api, self.db, self.admin_chat = api, db, admin_chat
-        self.link, self.password, self.info = link, password, info
+        self.link, self.info = link, info
         self.configs, self.remove, self.add_client, self.admin, self.rename = configs, remove, add_client, admin, rename
         self.username: str | None = None
         self._stop = threading.Event()
@@ -252,7 +249,6 @@ class Bot:
         self._local = threading.local()             # .api: the bot that received the update being handled
         self._recent: dict[int, collections.deque] = {}
         self._asked: dict[int, float] = {}          # when an unknown account was last answered
-        self._passwords: dict[str, float] = {}      # when a client was last sent a password
         self._wizards: dict[int, dict] = {}         # chat -> an admin's unfinished "add a user"
         self._asks: dict[int, dict] = {}            # chat -> what the bot asked to type (a device's name)
         self._links: dict[int, tuple] = {}          # chat -> (the last link shown, when): for its QR code
@@ -529,8 +525,8 @@ class Bot:
             return False
 
     def delete_later(self, chat_id: int, message_id: int, scrub: bool = False) -> None:
-        """In DELETE_AFTER seconds: delete this message, or (scrub) take the password off the screen if
-        it still shows one. Kept in the database: a restart does not forget it."""
+        """In DELETE_AFTER seconds: delete this message, or (scrub) take a password of earlier releases
+        off the screen if it still shows one. Kept in the database: a restart does not forget it."""
         with self._deleting:
             pending = json.loads(self.db.get_setting("telegram_delete", "[]"))
             pending.append([self.bot_id(), chat_id, message_id, int(time.time()) + DELETE_AFTER] + (["scrub"] if scrub else []))
@@ -550,7 +546,7 @@ class Bot:
             if what == ["scrub"]:
                 shown = self.screen(chat_id)
                 if shown and shown["message_id"] == message_id and shown["view"] == "password":
-                    self.edit(chat_id, message_id, "Пароль убран с экрана: прошло 10 минут. Он по-прежнему действует.", [[HOME]])
+                    self.edit(chat_id, message_id, "Пароль убран с экрана: прошло 10 минут.", [[HOME]])
                     self.remember(chat_id, message_id, "home-note")
                 continue
             try:
@@ -871,7 +867,9 @@ class Bot:
                 return "Кнопка устарела"
             self.render(ctx, *self.help_topic(self.info(name), rest))
             return None
-        if verb not in ("home", "connect", "devices", "password", "help"):
+        if verb == "password":      # a button of earlier releases (the website password): the menu
+            verb = "home"
+        if verb not in ("home", "connect", "devices", "help"):
             return "Кнопка устарела"
         self.render(ctx, *self.view(ctx, verb))
         return None
@@ -893,8 +891,6 @@ class Bot:
             return self.connect_view(ctx, info)
         if action == "devices":
             return self.devices_view(ctx, info)
-        if action == "password":
-            return self.password_view(ctx, info)
         if action == "help":
             return self.help_view(ctx, info)
         return self.home_view(ctx, info)
@@ -953,7 +949,7 @@ class Bot:
                   "Доступ: " + ("гостевой, только интернет" if info["guest"] else "полный, интернет и домашняя сеть"),
                   "Действует до: " + (day(info["expires_at"]) if info["expires_at"] else "неизвестно")]
         buttons = admin_row + [[("Мои устройства", "devices"), ("+ Устройство", "connect")],
-                               [("Пароль от сайта", "password"), ("Помощь", "help")]]
+                               [("Помощь", "help")]]
         return "\n".join(lines), buttons, "home"
 
     def connect_view(self, ctx: dict, info: dict, note: str = "") -> tuple:
@@ -1246,36 +1242,6 @@ class Bot:
         self.render(ctx, *self.devices_view(ctx, self.info(name), "Удалено. Теперь можно подключить другое устройство."))
         return "Удалено"
 
-    def password_view(self, ctx: dict, info: dict) -> tuple:
-        """A new portal password on the screen. It is saved only once Telegram showed it: a failed send
-        leaves the old one working. A second press within a minute makes no other."""
-        name, telegram_id = ctx["name"], ctx["sender"]["id"]
-        now = time.monotonic()
-        with self._lock:
-            self._prune(self._passwords, now - PASSWORD_REPEAT)
-            recent = now - self._passwords.get(name, -PASSWORD_REPEAT) < PASSWORD_REPEAT
-        if recent:
-            return "Новый пароль выдан меньше минуты назад. Если вы его не видели, попробуйте через минуту.", [[BACK]], "home-note"
-        if not self.allowed(telegram_id):
-            return TOO_MANY, [[BACK]], "home-note"
-        username, password, save = self.password(name)
-        text = (f"Пароль от сайта\n\nЛогин: {username}\nПароль: {password}\n\n"
-                f"Сайт: {info['portal_url']} (открывается только с включённым VPN). "
-                "Старый пароль больше не работает. Через 10 минут пароль исчезнет с экрана.")
-        buttons = [[{"text": "Скопировать пароль", "copy_text": {"text": password}}], [BACK]]
-
-        def after(message_id: int) -> None:
-            try:
-                save()
-            except Exception:       # the password on the screen never became valid: it must not stay there
-                self.edit(ctx["chat"], message_id, "Не получилось выдать пароль. Попробуйте ещё раз через минуту.", [[BACK]])
-                raise
-            with self._lock:
-                self._passwords[name] = now
-            self.db.add_event("portal_password_issued", name, "telegram")
-            self.delete_later(ctx["chat"], message_id, scrub=True)
-        return text, buttons, "password", after
-
     def help_view(self, ctx: dict, info: dict) -> tuple:
         return ("Помощь\n\nЧто случилось? Выберите, и бот подскажет, что сделать.",
                 [[("Не подключается", "hp:conn")], [("Не открывается сайт или приложение", "hp:site")],
@@ -1291,8 +1257,7 @@ class Bot:
                              f"{info['limit']}. Ненужные удаляйте сами в «Мои устройства».")
             elif self.has_configs(info):
                 lines.append("Apple Relay и Xray вам не выданы.")
-            lines += ["«Пароль от сайта»: новый пароль для личного кабинета. Сайт открывается только с включённым VPN.",
-                      "", "Если доступ закончился или ничего не помогает, напишите администратору."]
+            lines += ["", "Если доступ закончился или ничего не помогает, напишите администратору."]
             text = "\n".join(lines)
         else:
             text = HELP[topic]
@@ -1319,7 +1284,7 @@ class Bot:
             add = [[("Добавить", "add:" + sender["username"].lower())]] if sender.get("username") and self.admin else None
             self.notify_admin(f"Запрос доступа: {account} ({who}, ID {sender['id']}).\n"
                               + ("Нажмите «Добавить», чтобы выдать доступ." if add else
-                                 "Чтобы дать доступ, впишите имя пользователя на странице клиента, раздел «Telegram & portal»."), add)
+                                 "Чтобы дать доступ, впишите имя пользователя на странице клиента, раздел «Telegram»."), add)
 
     # -- bot admins: their clients -------------------------------------------------------
     def admin_rows(self, ctx: dict) -> list[list]:

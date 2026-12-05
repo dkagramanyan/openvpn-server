@@ -35,7 +35,7 @@ def command(*args, data=None, env=None):
     return result.stdout.decode().strip()
 
 
-def check_browser(api_url, portal_url, admin_password, folder):
+def check_browser(api_url, admin_password):
     from playwright.sync_api import sync_playwright
     errors = []
     with sync_playwright() as playwright:
@@ -56,48 +56,9 @@ def check_browser(api_url, portal_url, admin_password, folder):
         admin.locator('details summary').filter(has_text='alice').first.click()
         admin.get_by_text("Signed downloads enabled", exact=True).wait_for()
         admin.screenshot(path="/tmp/ovpn-relay-activity.png", full_page=True)
-        admin.goto(api_url + "/#/clients/alice")
-        admin.get_by_role("button", name="Telegram & portal", exact=True).click()
-        admin.get_by_role("button", name="New password", exact=True).click()
-        admin.get_by_text("New password issued", exact=True).wait_for()
-        portal_password = admin.get_by_label("New portal password", exact=True).inner_text()
-        admin.get_by_role("button", name="Done", exact=True).click()
-        # The fixture CA is verified by curl/OpenSSL below; it is not installed
-        # into Chrome's global trust store on the developer/CI machine.
-        context = browser.new_context(accept_downloads=True, ignore_https_errors=True, viewport={"width": 390, "height": 844})
-        user = context.new_page()
-        user.on("pageerror", lambda error: errors.append(str(error)))
-        user.goto(portal_url + "/portal")
-        user.locator('input[name=username]').fill("alice")
-        user.locator('input[type=password]').fill(portal_password)
-        user.get_by_role("button", name="Sign in", exact=True).click()
-        user.get_by_role("heading", name="Connect your device", exact=True).wait_for()
-        user.get_by_text("My relay activity", exact=True).wait_for()
-        personal = user.evaluate("fetch('/api/portal/relay/status').then(r => r.json())")
-        assert all(row["client"] == "alice" for key in ("clients","active","events") for row in personal[key])
-        assert personal["clients"][0]["active"] > 0 and personal["clients"][0]["bytes_down"] > 0
-        user.locator('details').filter(has=user.get_by_text('OpenVPN · all devices', exact=True)).evaluate('(node) => { node.open = true; }')
-        assert user.locator('a[href="#/server"]').count() == 0
-        with user.expect_download() as download:
-            user.get_by_role("link", name="Download OpenVPN profile", exact=True).click()
-        assert download.value.suggested_filename == "alice.ovpn"
-        user.get_by_text('Apple relay · iPhone, iPad and Mac', exact=True).click()
-        with user.expect_download() as download:
-            user.get_by_role("button", name="Download Apple relay", exact=True).click()
-        assert download.value.suggested_filename == "alice-relay.mobileconfig"
-        verify_env = {**os.environ, "SSL_CERT_FILE": str(folder / "identity/ca.pem")}
-        content = Path(download.value.path()).read_bytes()
-        verified = command("openssl", "cms", "-verify", "-binary", "-inform", "DER", "-purpose", "any", data=content, env=verify_env)
-        assert "alice" in plistlib.loads(verified.encode())["PayloadDisplayName"]
-        assert user.evaluate("fetch('/api/server').then(r => r.status)") == 404
-        user.screenshot(path="/tmp/ovpn-user-portal.png", full_page=True)
-        admin.get_by_role("button", name="Telegram & portal", exact=True).click()
-        admin.get_by_role("button", name="Disable portal login", exact=True).click()
-        admin.get_by_text("Portal access disabled", exact=True).wait_for()
-        assert user.evaluate("fetch('/api/portal').then(r => r.status)") == 401
         assert not errors, errors
         browser.close()
-    print("PASS: browser shows relay activity and signing; admin creates portal login; user downloads both configs; disabling access invalidates session")
+    print("PASS: browser shows relay activity and signing")
 
 
 def check_devices(fixture, folder, prefix, network, relay, address, origin, containers):
@@ -235,38 +196,12 @@ def main():
           - address: "relay:8444"
 http:
   routers:
-    portal:
-      entryPoints: [websecure]
-      rule: "Host(`localhost`)"
-      service: ui
-      middlewares: [portal-boundary]
-      tls: {}
-    guest-portal:
-      entryPoints: [portal]
-      rule: "Host(`openvpn.example.test`)"
-      service: ui
-      middlewares: [portal-boundary]
-      tls: {}
-    guest-link:
-      entryPoints: [portal]
-      rule: "Host(`files.example.test`) && PathPrefix(`/share/`)"
-      service: ui
-      tls: {}
     signer:
       entryPoints: [websecure]
       rule: "Host(`traefik`) && Path(`/internal/relay-sign`)"
       service: signer
       tls: {}
-  middlewares:
-    portal-boundary:
-      headers:
-        customRequestHeaders:
-          X-OpenVPN-Portal-Only: "1"
   services:
-    ui:
-      loadBalancer:
-        servers:
-          - url: "http://relay:8080"
     signer:
       loadBalancer:
         servers:
@@ -279,11 +214,10 @@ tls:
     - certFile: /fixture/identity/fullchain.pem
       keyFile: /fixture/identity/key.pem
 ''')
-        proxy = run("traefik", "-p", "127.0.0.1::8443", "-p", "127.0.0.1::443", "-v", f"{folder}:/fixture:ro", "traefik:v3.7.19",
-                    "--entrypoints.relay.address=:8443", "--entrypoints.websecure.address=:443", "--entrypoints.portal.address=:9443",
+        proxy = run("traefik", "-p", "127.0.0.1::8443", "-v", f"{folder}:/fixture:ro", "traefik:v3.7.19",
+                    "--entrypoints.relay.address=:8443", "--entrypoints.websecure.address=:443",
                     "--providers.file.filename=/fixture/dynamic.yml", "--log.level=ERROR")
         origin = "https://localhost:" + published(proxy, 8443)
-        portal_url = "https://localhost:" + published(proxy, 443)
         run("signer", "-v", f"{folder}:/fixture:ro", "-e", "PROFILE_SIGNER_ACME=/fixture/acme.json",
             "-e", "SSL_CERT_FILE=/fixture/identity/ca.pem", "-e", "PROFILE_SIGNER_HOSTNAME=localhost",
             "-e", "PROFILE_SIGNER_RELAY_URL=" + origin, "-e", "PROFILE_SIGNER_TOKEN=" + signing_token,
@@ -338,12 +272,6 @@ tls:
                 except psycopg.Error: pass
                 else: raise AssertionError("Policy role had excessive database permissions")
         api("/api/relay/settings", {"enabled": True, "url": origin}, "PUT")
-        # Guests reach the UI's portal pages through the gateway's portal listener.
-        gateway_ip = json.loads(command("docker", "inspect", proxy))[0]["NetworkSettings"]["Networks"][network]["IPAddress"]
-        network_settings = json.loads(api("/api/network/settings"))
-        network_settings["gateway"].update(domain="example.test", openvpn_host="openvpn.example.test", portal_listener=gateway_ip + ":9443",
-                                           guest_links=[{"url": "https://files.example.test/share/", "whole_site": False}])
-        api("/api/network/settings", network_settings, "PUT")
         try:
             api("/api/clients/alice/relay.mobileconfig", {}, "POST")
         except HTTPError as exc:
@@ -431,18 +359,7 @@ tls:
         assert denied.returncode != 0
         activity = json.loads(api("/api/relay/status"))["events"]
         assert any(e["guest"] and e["kind"] == "denied" and e["reason"] == "destination_denied" for e in activity)
-        # The portal host goes to the gateway's portal listener, which serves only portal pages.
-        inner_tls = ["--insecure"]   # the fixture certificate is for localhost
-        assert "Access server" in command(*curl, *inner_tls, "https://openvpn.example.test/portal")
-        hidden = subprocess.run([*[x for x in curl if x != "--fail"], *inner_tls, "--output", "/dev/null", "--write-out", "%{http_code}",
-                                 "https://openvpn.example.test/api/clients"], capture_output=True, text=True)
-        assert hidden.stdout.endswith("404"), hidden.stdout
-        # A guest link reaches its route on the portal listener; another hostname of the domain is not pinned there.
-        status = lambda url: subprocess.run([*[x for x in curl if x not in ("--fail", "%{http_connect}", "--write-out")], *inner_tls,
-                                             "--output", "/dev/null", "--write-out", "%{http_code}", url], capture_output=True, text=True).stdout
-        assert status("https://files.example.test/share/x") == "404"   # answered by the backend behind the link route
-        assert status("https://grafana.example.test/") == "000"        # CONNECT refused (no such public name)
-        print("PASS: a relay guest reaches the portal pages and guest links but not the LAN or the admin API")
+        print("PASS: a relay guest does not reach the LAN")
         guest_signed = api("/api/clients/alice/relay.mobileconfig", {}, "POST")
         guest_xml = command("openssl", "cms", "-verify", "-binary", "-inform", "DER", "-purpose", "any", data=guest_signed, env=env)
         guest_payload = plistlib.loads(guest_xml.encode())["PayloadContent"][0]
@@ -457,9 +374,6 @@ tls:
         assert user_stats["accepted"] >= 2 and user_stats["denied"] >= 1 and user_stats["bytes_down"] > 0
         assert any(e["client"] == "alice" and e["kind"] == "closed" for e in runtime["events"])
         assert token not in json.dumps(runtime)
-        public_check = ["curl", "--silent", "--show-error", "--max-time", "10", "--cacert", str(folder / "identity/ca.pem")]
-        assert command(*public_check, portal_url + "/portal").startswith("<!doctype html>")
-        assert command(*public_check, "--output", "/dev/null", "--write-out", "%{http_code}", portal_url + "/api/server") == "404"
         # UI maintenance must not interrupt relay authorization. Use the private
         # signer HTTP backend as a destination while the UI is stopped.
         signer_address = json.loads(command("docker", "inspect", prefix + "-signer"))[0]["NetworkSettings"]["Networks"][network]["IPAddress"]
@@ -497,7 +411,7 @@ HTTPServer(("0.0.0.0", 8089), Handler).serve_forever()
         live_user = next(row for row in live["clients"] if row["client"] == "alice")
         assert live_user["active"] > 0 and live_user["bytes_down"] > user_stats["bytes_down"]
         if os.environ.get("RELAY_STACK_BROWSER"):
-            check_browser(api_url, portal_url, password, folder)
+            check_browser(api_url, password)
         command("docker", "stop", "-t", "3", ui_name)
         time.sleep(2)
         before = progress.stat().st_size

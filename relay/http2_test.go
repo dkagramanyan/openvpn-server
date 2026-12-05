@@ -370,6 +370,22 @@ func TestHTTP2ProxyTrust(t *testing.T) {
 	}
 }
 
+func TestPrivateProxySettingsReload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.conf")
+	fallback, _ := parseTrustedProxies("127.0.0.1/32")
+	if !trustedProxy("127.0.0.1:1234", networkProxyTrust(path, fallback)) {
+		t.Fatal("bootstrap trust missing")
+	}
+	os.WriteFile(path, []byte("PROXY_CIDRS=192.0.2.10/32\n"), 0600)
+	if !trustedProxy("192.0.2.10:1234", networkProxyTrust(path, fallback)) {
+		t.Fatal("UI trust not loaded")
+	}
+	os.WriteFile(path, []byte("PROXY_CIDRS=0.0.0.0/0\n"), 0600)
+	if len(networkProxyTrust(path, fallback)) != 0 {
+		t.Fatal("malformed settings did not fail closed")
+	}
+}
+
 func TestMalformedDatagramCapsule(t *testing.T) {
 	for _, data := range [][]byte{{0, 0}, {0, 2, 0}, {0x40}} {
 		if err := capsulesToUDP(bytes.NewReader(data), nil); err == nil {

@@ -368,18 +368,16 @@ def authorize(db, authorization: str, *, device: str = "", strict_state: bool = 
         return None
     guest = is_guest(name)
     try:
-        portal = network.guest_portal() if guest else None
         routes = guest_routes(db) if guest else []
     except (OSError, ValueError):
         if strict_state:
             raise   # the policy service answers 503: state unavailable, not "denied"
         return None
     # Full access: internet and LAN. Guests: the internet without anything local
-    # (the relay also refuses private ranges and its host's own networks) and
-    # the personal portal, which the relay pins to the gateway's portal listener.
+    # (the relay also refuses private ranges and its host's own networks).
     return {"client": name, "credential_id": credential,
             "guest": guest, "url": config["url"],
             # OpenVPN carries no IPv6 for anyone and the guest rules are IPv4: a guest gets none here either
             # (the relay answers a guest's IPv6 with "no route", as block-ipv6 does).
             "allowed_cidrs": ["0.0.0.0/0"] if guest else ["0.0.0.0/0", "::/0"],
-            "blocked_cidrs": routes, "portal": portal}
+            "blocked_cidrs": routes}

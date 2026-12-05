@@ -1,9 +1,9 @@
 # openvpn-server
 
 An access server in Docker: OpenVPN, Apple Network Relay and Xray (3x-ui),
-with a web UI for clients, live status, traffic statistics, a personal portal
-for every client and a Telegram bot through which clients get their own
-access.
+with an administrators' web UI, live status, traffic statistics and a
+Telegram bot through which clients get and manage their own access. Clients
+have no website: the bot, or one-time links an administrator sends by email.
 
 * **OpenVPN 2.7.9** and **easy-rsa 3.2.7**, built from the signed upstream
   release tarballs on Alpine 3.24.
@@ -15,10 +15,10 @@ access.
   static IPs, TOTP two-factor authentication, relay activity, config editors,
   log viewer, audit log, daily (optionally encrypted) backups. No JavaScript
   dependencies, light and dark theme.
-* **Personal portal** (`/portal`): a client signs in to download its own
-  profiles and change its password.
-* **Guests** get the internet (through your network and its filtering) and that
-  portal, but no LAN.
+* **Telegram bot** and **email**: clients fetch their profiles from the bot;
+  an administrator can send one-time links to any email address. The first use
+  of every key is reported in the bot and the event log.
+* **Guests** get the internet (through your network and its filtering), but no LAN.
 * **Security**: unprivileged containers (`NET_ADMIN` only for OpenVPN), the
   management interface on `127.0.0.1` behind a generated password, `tls-crypt`,
   TLS 1.2+ with a pinned cipher list, EC certificates, CRL auto-renewal, strict
@@ -58,86 +58,70 @@ reverse proxy for anything but a LAN, with `OVPN_UI_SECURE_COOKIES=true`.
 ## How the pieces fit
 
 ```
-                         ┌───────────── Traefik gateway (github.com/dkagramanyan/traefik) ─────┐
- browser ── 443 ───────► │ websecure: openvpn.<domain> → web UI        (trusted networks only) │
- iPhone ─── 8443 ──────► │ apple-relay: TLS + HTTP/2 → relay backend :8444                     │
-                         │ portal :9443: openvpn.<domain> → personal portal pages only         │
-                         └─────────────────────────────┬────────────────────▲──────────────────┘
-                                                       │                    │ guests' HTTPS
- VPN client ── 1197/udp, 1196/tcp ──► this server: openvpn · openvpn-ui :8080 · apple-relay :8444
-                                                   relay-policy :8447 · postgres :5433 (loopback)
+                 ┌──────────── reverse proxy (Zoraxy, Traefik, nginx …) ─────────────┐
+ browser ─ 443 ► │ openvpn.<domain> → UI :8080              (trusted networks only)   │
+ phone ─── 443 ► │ get.<domain>     → UI :8080 + X-OpenVPN-Portal-Only: 1 (anyone)    │
+                 └───────────────────────────────────────────────────────────────────┘
+ iPhone ── 8443 tcp/udp ──────────► this server: apple-relay (own certificate)
+ VPN client ── 1197/udp, 1196/tcp ► this server: openvpn · openvpn-ui :8080
+                                    relay-policy :8447 · postgres :5433 · profile-signer :8085 (loopback)
 ```
 
 * **openvpn** - the VPN and its firewall (`docker-entrypoint.sh`).
-* **openvpn-ui** - web UI, API and personal portal (FastAPI, `ui/`).
-* **apple-relay** - CONNECT / CONNECT-UDP relay over HTTP/2 (Go, `relay/`).
+* **openvpn-ui** - administrators' web UI, API, one-time links and the
+  Telegram bot (FastAPI, `ui/`).
+* **apple-relay** - CONNECT / CONNECT-UDP relay over HTTP/3 and HTTP/2 (Go, `relay/`).
 * **relay-policy** - answers the relay's "may this credential go there?" from
   a read-only database login, so relay access keeps working while the UI restarts.
+* **relay-cert** - issues and renews the relay's certificate (lego, DNS challenge).
+* **profile-signer** - signs relay profiles with that certificate (optional,
+  compose profile `profile-signing`).
 * **postgres** - the UI's database, on `127.0.0.1:5433` only.
 
-The gateway is a separate machine (a Raspberry Pi in the original setup) that
-holds the TLS certificates. Its configuration lives in the
-[Traefik repository](https://github.com/dkagramanyan/traefik); this server
-hands it a settings file (see [Network settings](#network-settings-and-the-gateway-file)).
+Any reverse proxy with TLS works in front of the UI. It needs two hostnames
+for the same backend:
 
-## Guests: internet, the personal portal, no LAN
+* **the website** (`openvpn.<domain>`), reachable from trusted networks only:
+  the administrators' UI;
+* **the link address** (`get.<domain>`, `OVPN_PROFILE_BASE_URL` in `.env`), open
+  to the internet, which adds the request header `X-OpenVPN-Portal-Only: 1`.
+  With that header the UI answers only the one-time links (`/p/`) and device
+  enrolment (`/acme/`); everything else is 404, sign-in included, even for a
+  browser holding an administrator cookie.
+
+Put the proxy's own address (only that one) in **Settings → Network → Gateway
+addresses**, so the UI believes its `X-Forwarded-For` and the failure
+limits count real clients. The
+[Traefik repository](https://github.com/dkagramanyan/traefik) still imports the
+gateway file (see [Network settings](#network-settings-and-the-gateway-file)),
+but Traefik is no longer required.
+
+## Guests: internet, no LAN
 
 A client is either **full access** (internet, LAN, this server) or **guest**.
 A guest, over OpenVPN or the Apple relay, gets the internet through this
 server, so whatever your LAN router does to this server's traffic (podkop or
 other filtering, its DNS) applies to guests too. Of your own network a guest
-reaches only its personal portal at `https://openvpn.<domain>/portal`
-(password, profile downloads) and the **guest links** you allow: no LAN, no
-other website of yours, no administrator page.
+reaches nothing: no LAN, no website of yours, no administrator page.
 
 | | OpenVPN | Apple relay |
 |---|---|---|
 | Full access | everything: internet, LAN, this server | everything: internet and LAN |
-| Guest | internet, the pushed DNS servers, the portal and guest links | internet, the portal and guest links |
+| Guest | internet and the pushed DNS servers | internet |
 
 How it is enforced (`bin/guest-portal.sh`):
 
 * **OpenVPN guests** (`10.8.0.128/25`): the firewall allows the pushed DNS
-  servers, redirects a guest's HTTPS connection to the gateway (TCP 443 to the
-  portal listener's address) to the portal listener, and drops everything
-  local: private ranges (`10/8`, `172.16/12`, `192.168/16`, `100.64/10`,
-  link-local), the networks of this host's interfaces, the routes pushed in
-  `server.conf`, other VPN clients, ping, and this host itself. The rest goes
-  out to the internet. Your LAN DNS should answer `openvpn.<domain>` (and the
-  guest links' hostnames) with the gateway's LAN address, as for full clients.
-* **Relay guests**: the relay connects `openvpn.<domain>:443` and the guest
-  links' hostnames on 443 straight to the portal listener. Any other
-  destination is resolved with this host's DNS and allowed unless it is local:
-  private ranges, `100.64/10`, the relay host's own networks and the routes in
-  Settings → Network.
-* **Your public address**: a guest who opens your public IP reaches the gateway
-  through your router (hairpin NAT). Keep the address your router uses for that
-  out of the gateway's trusted networks, or guests count as trusted there.
-* **The portal listener** (Traefik entrypoint `portal`, normally the gateway's
-  LAN address, port 9443) serves only the OpenVPN website and adds
-  `X-OpenVPN-Portal-Only: 1`; with it, the UI answers only `/portal`,
-  `/api/portal/*` and `/static/*` (`/` redirects to `/portal`, the rest is 404),
-  even for a browser holding an administrator cookie.
-
-**Guest links** (Settings → Network → Guests) are pages on websites under your
-domain that the gateway already serves, e.g. `https://files.<domain>/share/abc`.
-Each link allows either *this page and below* (`/share/abc`, `/share/abc/...`)
-or *the whole website*. The gateway adds a route for each link on the portal
-listener, using the backend of its existing route for that hostname; guests see
-the links on their portal page. Add a link, download the gateway file and apply
-it on the gateway; the relay picks it up within seconds, guest relay profiles
-does not need a new profile. A page that loads scripts or images from elsewhere on its
-website may need the whole website.
-
-Below the links, the section shows the `portal_listener` and `guest_links`
-entries of the gateway file, to paste over the same entries in the gateway's
-`network.private.json`. **Check guest access** opens the saved portal and each
-saved link from this server through the portal listener, as a guest's
-connection goes, and asks the pushed DNS servers whether the hostname points at
-the listener's address. A 404 there means the gateway file is not applied yet.
-
-Without a portal listener in Settings, guests get the internet but not their
-portal.
+  servers and drops everything local: private ranges (`10/8`, `172.16/12`,
+  `192.168/16`, `100.64/10`, link-local), the networks of this host's
+  interfaces, the routes pushed in `server.conf`, other VPN clients, ping, and
+  this host itself. The rest goes out to the internet.
+* **Relay guests**: any destination is resolved with this host's DNS and
+  allowed unless it is local: private ranges, `100.64/10`, the relay host's own
+  networks and the routes in Settings → Network.
+* **Your public address**: a guest who opens your public IP reaches the reverse
+  proxy through your router (hairpin NAT). Keep the address your router uses
+  for that out of the proxy's trusted networks, or guests count as trusted there.
 
 Access is one rule per client, set in this UI, and it holds for OpenVPN and
 the relay alike: a guest reaches the same things either way, a revoked or
@@ -155,7 +139,6 @@ because the relay has no place for them: the 2FA code and custom rules in
 * **Public addresses** - domain, website hostname (`openvpn.<domain>`), the
   address and ports in VPN profiles, the Apple relay URL and whether relay
   profiles are offered. Empty fields use the value shown in grey.
-* **Guests** - the gateway's portal listener (`<gateway LAN IP>:9443`) and the guest links.
 * **Gateway** - this server's web and relay addresses as the gateway reaches
   them, and the gateway's own source addresses (trusted for `X-Forwarded-For`).
   **Detect addresses** suggests them from this server's interfaces, the proxy
@@ -176,8 +159,8 @@ sudo docker compose up -d
 ```
 
 The file holds addresses and hostnames, no credentials; keep it private anyway.
-After a change of the guest portal listener, apply the gateway file first, then
-restart the VPN.
+With another reverse proxy, ignore the file and set the proxy's routes by hand
+(see [How the pieces fit](#how-the-pieces-fit)).
 
 A checkout from before 1.8 tracked its live `server.conf` and
 `config/client.conf`. Copy them to `config/network/` (mode 0600) **before**
@@ -187,7 +170,7 @@ missing, and only a new install starts from the `.example` templates.
 ## Apple Network Relay
 
 Every client has an **Apple relay** download next to its OpenVPN one (client
-list, client page, personal portal). The `.mobileconfig` holds the
+list, client page, one-time links, the Telegram bot). The `.mobileconfig` holds the
 `com.apple.relay.managed` payload (iOS/iPadOS 17+, macOS 14+) with the relay
 URL and a personal bearer credential. Install it in Settings →
 General → VPN & Device Management (iOS) or System Settings → Device
@@ -196,15 +179,19 @@ Apple marks the payload deprecated from OS 27 on in favour of declarative device
 
 Setup:
 
-1. On the gateway, the `apple-relay` TCP router terminates TLS with ALPN `h2`
-   and forwards HTTP/2 to this server's port 8444 (in the gateway file).
-2. In **Settings → Network**, set the relay URL (e.g. `https://example.com:8443`),
-   tick **Offer Apple relay profiles**, fill in the gateway addresses and save.
-3. In **Relay → Profile signing**, set the signer URL
-   (`https://openvpn.<domain>/internal/relay-sign`) and the gateway's
-   `RELAY_PROFILE_SIGNING_TOKEN`. Downloads are signed by default
-   (`OVPN_RELAY_REQUIRE_SIGNED=true`); without a working signer they fail
-   instead of falling back to unsigned files.
+1. The relay's certificate and ports: see
+   [HTTP/3 and HTTP/2 straight to this server](#http3-and-http2-straight-to-this-server).
+2. In **Settings → Network**, set the relay URL (e.g. `https://relay.example.com:8443`),
+   tick **Offer Apple relay profiles** and save.
+3. **Profile signing**, with the relay's certificate: in `.env` set
+   `RELAY_PROFILE_SIGNING_TOKEN` (`openssl rand -hex 32`) and
+   `OVPN_PROFILE_BASE_URL`, then
+   `sudo docker compose --profile profile-signing up -d --build profile-signer`.
+   In **Relay → Profile signing**, set the signer URL
+   `http://127.0.0.1:8085/internal/relay-sign` and the same token. Downloads
+   are signed by default (`OVPN_RELAY_REQUIRE_SIGNED=true`); without a working
+   signer they fail instead of falling back to unsigned files. A signer URL
+   with `http://` is accepted on loopback only.
 
 How it behaves:
 
@@ -252,8 +239,8 @@ How it behaves:
   not work), a key Apple lists for iOS 26 and later; an earlier iOS has no
   such fallback, so there names do not resolve while the relay is unreachable
   or refuses the profile. Not tested on a phone yet. Profiles installed before keep working unchanged; download
-  a new one to get the DNS settings. The gateway's profile signer must be the
-  one from 2.13.6 or later: an older one refuses these profiles.
+  a new one to get the DNS settings. A profile signer on a Traefik gateway must
+  be the one from 2.13.6 or later: an older one refuses these profiles.
 * **IPv4 addresses on 443**: apps that resolve names themselves (on a relay
   phone, with the carrier's DNS) connect to a server's real address, where a
   VPN phone gets the router's FakeIP and the router's route for the name. A TCP
@@ -417,14 +404,14 @@ DNS" above).
 ### One device per profile
 
 With **Settings → Apple relay → Each new profile works on one device only**,
-every relay download (client page, personal portal, one-time link, Telegram
-bot) is a new *device*, and a copy of the file works nowhere else:
+every relay download (client page, one-time link, email, Telegram bot) is a
+new *device*, and a copy of the file works nowhere else:
 
 * The profile carries an ACME payload (`com.apple.security.acme`) with a
   one-time code and `HardwareBound`: while it installs, the device makes its
   own key in the Secure Enclave and fetches a certificate from this server at
-  `https://<website hostname>/acme/` (the gateway routes `/acme/` here from
-  anywhere, Traefik 1.4.0). The relay payload logs in with that identity
+  `<link address>/acme/` (`OVPN_PROFILE_BASE_URL`; the reverse proxy sends it
+  here from anywhere). The relay payload logs in with that identity
   (`PayloadCertificateUUID`) and the credential `device:<id>`.
 * A code gives one certificate. A second device installing the same file is
   refused, and iOS installs nothing of the profile ("forbidden"). The same
@@ -454,9 +441,8 @@ bot) is a new *device*, and a copy of the file works nowhere else:
 Tested on iOS 18.7 (`tests/iphone/`). It needs the relay's own TLS (TCP/UDP
 8443 straight to this server): through the gateway's TLS termination
 (port 8444) no device certificate arrives, so bound profiles cannot log in
-there. Switching it on checks first that the gateway's signer accepts such
-profiles and that `https://<website hostname>/acme/directory` answers; update
-the gateway to Traefik 1.4.0 before. `RELAY_CLIENT_CERTS=off` stops the relay
+there. Switching it on checks first that the signer accepts such profiles and
+that `<link address>/acme/directory` answers. `RELAY_CLIENT_CERTS=off` stops the relay
 asking for certificates (bound profiles then cannot log in).
 
 ## Traffic by podkop section
@@ -464,8 +450,8 @@ asking for certificates (bound profiles then cannot log in).
 If the LAN router runs [podkop](https://github.com/itdoginfo/podkop) with
 `podkop-agent` 0.27 or newer, the UI counts each client's traffic per podkop
 section (youtube, meta, main, ...), for OpenVPN and the Apple relay alike:
-**Traffic by section** on the dashboard, on a client's page and in the client's
-own portal, for the chosen period.
+**Traffic by section** on the dashboard and on a client's page, for the
+chosen period.
 
 How it works. podkop sends a section's names to FakeIP addresses
 (`198.18.0.0/15`) and its address lists to sing-box; everything else leaves
@@ -521,24 +507,32 @@ What the numbers mean:
 
 Leave the router address empty to switch the counting off.
 
-## Sign-in and the personal portal
+## Sign-in
 
-Administrators and clients use the same sign-in form, at `/` or `/portal`;
-each lands on its own page. A client gets its login (username = client name)
-and every new password from the Telegram bot (below); without Telegram, **New
-password** under **Clients → client → Telegram & portal** generates one and
-shows it once. Clients cannot choose their own password. The client signs in
-and sees step-by-step instructions for Apple relay and OpenVPN and its own
-relay activity. It cannot see other clients, settings or logs; every
-administrator API refuses a portal session. On the guest portal listener
-administrator accounts cannot sign in at all. A login stays bound to the client's current certificate:
-revocation, expiry or deletion ends it, a renewal through the UI keeps it.
-Portal passwords are separate from profile passphrases and TOTP codes.
+Only administrators sign in, at `/` on the website hostname. Clients have no
+web account: they get their profiles from the Telegram bot (below), from a
+one-time link (**Share link**) or by email (**Send by email** on the client
+page, or *Отправить ссылки на почту* in the bot). Client accounts from
+earlier versions are deleted on the first start of 3.0. On the link address
+(`X-OpenVPN-Portal-Only: 1`) nobody can sign in.
 
-Who reaches the portal: guests through the portal listener (above); full-access
-clients and trusted LAN networks through the gateway's regular HTTPS listener.
-From the open internet it is not reachable; a first profile goes out as a
-one-time link (from the bot or **Share link**).
+## Email
+
+**Settings → Email**: the SMTP server, port, encryption (STARTTLS, TLS or
+none), login and sender; the password is write-only. **Send test message**
+checks it. **Send by email** on a client page sends one-time links for the
+chosen profiles (OpenVPN, Apple relay, Xray) valid for 72 hours by default,
+plus a link to the Telegram bot while the client has not linked an account.
+Each link works once.
+
+## First use of a key
+
+The UI notices the first connection of each key: an OpenVPN certificate (a
+renewed certificate is a new key), an Apple relay credential or device, and
+an Xray key. It writes `key_first_used` to the event log and sends a message
+to the owner's chat and to the bot admin who added the client. It looks every
+30 seconds. On the first start of 3.0 the keys already used (and all existing
+Xray keys) are recorded without messages.
 
 ## Xray (3x-ui)
 
@@ -611,7 +605,7 @@ connections).
 
 Clients get access themselves from a Telegram bot: a one-time link to their
 OpenVPN profile, Apple relay profile (when relay profiles are on) or Xray key
-(when Xray is on), a new portal password, their status and their devices.
+(when Xray is on), their status and their devices.
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`) and
    paste its token in **Settings → Telegram** (or set `OVPN_TELEGRAM_BOT_TOKEN`
@@ -622,29 +616,26 @@ OpenVPN profile, Apple relay profile (when relay profiles are on) or Xray key
    outgoing HTTPS to `api.telegram.org` (`curl -sI https://api.telegram.org`).
    The bot polls; no port is opened. One token = one running UI: a second copy
    polling the same token makes both fail with "Conflict".
-2. On a client page, **Telegram & portal**: enter the person's Telegram
+2. On a client page, **Telegram**: enter the person's Telegram
    username and tell them to open `t.me/<your bot>` and press Start.
 3. The first message from that username links its Telegram account to the
    client. From then on only that account gets answers, even if the username is
    later changed or taken by someone else. A new username from the admin
    unlinks the old account.
 
-The bot answers only private chats and only linked accounts, at most 20 links or
-passwords an hour per account. Links work once and for one hour; they need the
-website hostname in Settings → Network and traefik 1.2.0 or later (see
-[One-time profile links](#one-time-profile-links)). A new password ends the
-client's earlier portal sign-ins. Everything the bot does is in the event log
+The bot answers only private chats and only linked accounts, at most 20 links
+an hour per account. Links work once and for one hour; they need the link
+address (see [One-time profile links](#one-time-profile-links)). Everything the bot does is in the event log
 with the actor `telegram`.
 
 The bot keeps **one menu message** per chat. A button under it changes that
 message in place (*Назад* / *Главное меню* go back); a typed command (`/start`,
-`/connect`, `/devices`, `/password`, `/help`, or a label of the keyboard of
+`/connect`, `/devices`, `/help`, or a label of the keyboard of
 2.7-2.13) sends the menu anew at the bottom and deletes the old one and the
 typed message. Telegram lets a bot delete only messages of the last 48 hours:
 an older menu keeps its text and loses its buttons. The first menu after the
 upgrade also takes away the old keyboard. Menus are protected (no forwarding or
-saving): a link or a password shown in one leaves the chat when the person goes
-back, and a password is taken off the screen after 10 minutes.
+saving): a link shown in one leaves the chat when the person goes back.
 
 * A person linked a moment ago starts with **setting up a device**; everyone
   else gets the main menu: "N из K" devices, a line per Apple relay device and
@@ -749,6 +740,34 @@ Your chat (*Your chat ID*) also gets what only the server's owner does:
 `/add <name> @username` (full access, the usual validity) still works from your
 chat and from bot admins.
 
+## Upgrading to 3.0
+
+3.0 removes the clients' website (personal portal, portal passwords, guest
+portal listener and guest links). Client web accounts are deleted on the first
+start; installed OpenVPN, relay and Xray profiles keep working.
+
+```shell
+cd ~/openvpn-server && git pull --ff-only
+# .env: OVPN_PROFILE_BASE_URL=https://get.<domain>, RELAY_PROFILE_SIGNING_TOKEN
+sudo docker compose up -d --build
+sudo docker compose --profile profile-signing up -d --build profile-signer   # signer on this server
+```
+
+Then:
+
+1. Reverse proxy: the website hostname to the UI (trusted networks only), the
+   link address to the same UI with the header `X-OpenVPN-Portal-Only: 1`
+   (open to the internet). With a 3x-ui panel, route its base path on the
+   website hostname to port 2053 as before.
+2. **Settings → Network → Gateway addresses**: the proxy's source address
+   only (`/32`).
+3. **Relay → Profile signing**: `http://127.0.0.1:8085/internal/relay-sign`
+   and the token.
+4. **Settings → Email** for *Send by email*.
+
+The Traefik gateway's portal entrypoint, guest links and signer are no longer
+used; switch the gateway off once the new routes work.
+
 ## Upgrading to 2.10
 
 Nothing changes until you switch on one device per profile. To use it:
@@ -815,7 +834,7 @@ The gateway needs no change. HTTP/3 is optional, see
 ## Upgrading to 2.0
 
 2.0 moves the UI's state from SQLite to PostgreSQL and adds the Apple relay
-and the guests' portal. From 1.x (or 2.x):
+and a guests' portal (removed in 3.0). From 1.x (or 2.x):
 
 ```shell
 cd ~/openvpn-server &&
@@ -832,9 +851,7 @@ containers; the SQLite file is never changed and stays as a recovery copy. Keep
 `.env` together with the `postgres-data` volume and never run
 `docker compose down -v`.
 
-Then, in **Settings → Network**, set the guest portal listener, download the
-gateway file, update and apply it on the gateway (see its README), and use
-**Save and restart VPN**. Download the Apple relay profiles of guest clients again.
+Then use **Save and restart VPN** in **Settings → Network**.
 
 If `git pull` failed half-way on permission errors, `bin/recover-checkout.py`
 repairs the checkout without touching keys, databases or `.env`:
@@ -869,7 +886,7 @@ log/                 openvpn.log, openvpn-status.log, oath.log
 bin/                 CLI scripts (also used by the UI)
 ui/                  web UI (Python/FastAPI) and the relay-policy service
 relay/               Apple Network Relay (Go)
-signer/              profile signer, built and run on the Traefik gateway
+signer/              profile signer (service profile-signer, or on a Traefik gateway)
 postgres/            database role setup (application and read-only policy logins)
 fw-rules.sh          your additional iptables rules, applied at start
 backup.sh            backup / restore helper
@@ -952,7 +969,7 @@ Environment variables of the `openvpn` service:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| VPN and guest subnet, portal listener | From `server.conf` (guests: its upper half) | set in Settings → Network |
+| VPN and guest subnet | From `server.conf` (guests: its upper half) | set in Settings → Network |
 | `OVPN_EGRESS_IFACE` | default-route interface | interface used for MASQUERADE |
 | `OVPN_STRICT_FORWARD` | `1` | only VPN-originated traffic and replies are forwarded |
 | `OVPN_MSS` | `1320` | TCP MSS clamp for tunnel traffic; `0` = off |
@@ -1094,14 +1111,12 @@ when the profile was really delivered. A spent link hands out the same file
 for 10 more minutes (iOS fetches a relay profile twice: Safari, then the
 profile installer), without a new relay device or Xray key; then it is dead.
 
-Links use `https://<website hostname>` from Settings → Network
-(`OVPN_PROFILE_BASE_URL` overrides it). The gateway in
-[traefik](https://github.com/dkagramanyan/traefik) 1.2 routes `/p/` of that
-hostname from anywhere and keeps the rest of the website for trusted networks.
-Guests connected to the VPN can open links too. With another reverse proxy,
-forward only the `/p/` path to the UI and set the trusted proxy CIDRs in
-Settings to the proxy's address, so failed attempts are rate limited per
-visitor, not per proxy.
+Links use the link address `OVPN_PROFILE_BASE_URL` (empty: `https://<website
+hostname>` from Settings → Network). The reverse proxy serves that hostname
+from anywhere with the header `X-OpenVPN-Portal-Only: 1`, which keeps it to
+`/p/` and `/acme/` (see [How the pieces fit](#how-the-pieces-fit)). Set
+Settings → Network → Gateway addresses to the proxy's address, so failed
+attempts are rate limited per visitor, not per proxy.
 
 ## CLI
 
@@ -1130,7 +1145,7 @@ from it, and dropping a revoked entry would make that certificate valid again.
 |---|---|
 | `10.8.0.2-99` | dynamic pool (full access) |
 | `10.8.0.100-127` | static IPs (full access) |
-| `10.8.0.128/25` (`GUEST_SUB`) | guests: internet, the pushed DNS servers and the personal portal; no LAN |
+| `10.8.0.128/25` (`GUEST_SUB`) | guests: internet and the pushed DNS servers; no LAN |
 
 One certificate may be used on several devices at once (`duplicate-cn`).
 `bin/client-access.sh` (`client-connect`) gives every device its own address:
@@ -1146,8 +1161,8 @@ really serves that many devices. A device that changes network (Wi-Fi to mobile)
 connection for up to two minutes, and for that time counts twice and gets a
 second address.
 
-For guests the entrypoint allows the pushed DNS servers and the portal
-redirect (see [Guests](#guests-internet-the-personal-portal-no-lan)) and drops
+For guests the entrypoint allows the pushed DNS servers (see
+[Guests](#guests-internet-no-lan)) and drops
 everything local, including traffic to other VPN clients and to the server
 host itself; the rest goes to the internet.
 The rules live in the chains `OVPN-NAT`, `OVPN-INPUT`, `OVPN-FORWARD` (hooked
@@ -1320,8 +1335,8 @@ More checks:
 
 ```shell
 cd relay && GODEBUG=http2xconnect=1 go test -race ./...   # relay; TRAEFIK_BIN=<traefik> adds TLS-termination tests
-python tests/relay-stack.py           # UI + policy + relay + signer + Traefik containers, guest portal routing, device certificates
-python tests/browser-settings.py      # Settings and portal pages in Chrome with a mocked API (Playwright)
+python tests/relay-stack.py           # UI + policy + relay + signer + Traefik containers, device certificates
+python tests/browser-settings.py      # Settings pages in Chrome with a mocked API (Playwright)
 bash tests/guest-portal-network.sh    # the guest firewall rules in throwaway network namespaces
 tests/relay-speed/run.sh              # relay throughput and first-byte time, HTTP/2 vs HTTP/3, at 0 / 0.1 / 1 % loss (manual)
 tests/parity/run.sh                   # the relay reaches what OpenVPN reaches, per role (needs Docker)

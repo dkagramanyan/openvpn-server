@@ -28,7 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from . import __version__, auth, backup, configs, guest_check, key_usage, mail, pki, relay, relay_devices, relay_services, relay_history, sections, telegram_bot, watchdog, xray, network, network_discovery
+from . import __version__, auth, backup, configs, key_usage, mail, pki, relay, relay_devices, relay_services, relay_history, sections, telegram_bot, watchdog, xray, network, network_discovery
 from .collector import Collector, Maintenance
 from .db import Database, HOUR_RETENTION, MINUTE_RETENTION, RELAY_FLOW_RETENTION, _TRAFFIC_UNION, empty_point
 from .mgmt import Management, ManagementError
@@ -72,12 +72,10 @@ def online_now(name: str) -> dict:
 
 def bot_info(name: str) -> dict:
     cert = relay.eligible(name)
-    gateway = network.get_settings(db)["gateway"]
     config = relay.get_settings(db)
     return {"valid": bool(cert), "guest": relay.is_guest(name), "expires_at": cert["not_after"] if cert else None,
             "suspended": pki.is_suspended(name),
             "relay": config["enabled"], "xray": xray.enabled(db), "configs": (config["enabled"] and config["devices"]) or xray.enabled(db),
-            "portal_url": f"https://{gateway['openvpn_host']}/portal" if gateway["openvpn_host"] else "the website of this server",
             "online": online_now(name), "used": configs.used(db, name), "limit": configs.limit(db, name)}
 
 
@@ -307,7 +305,7 @@ class BotAdmin:
 
 _tg = telegram_config()
 bot = telegram_bot.Bot(telegram_bot.Api(_tg["token"]) if _tg["token"] else None, db, link=bot_link,
-                       password=lambda name: portal_password(name), info=bot_info, admin_chat=_tg["admin_chat_id"],
+                       info=bot_info, admin_chat=_tg["admin_chat_id"],
                        configs=bot_configs, remove=bot_remove_config, add_client=bot_add_client, admin=BotAdmin(),
                        rename=bot_rename_config)
 relay_collector = relay_history.RelayCollector(db, collector.set_relay)
@@ -370,6 +368,11 @@ def remember_pushed_routes() -> None:
 def migrate() -> None:
     """One-time data fixes for databases and client files from earlier releases."""
     db.purge_client("UNDEF")          # handshakes in progress that 1.3 recorded as sessions
+    # 3.0: clients have no web accounts any more (the bot and one-time links replace the portal).
+    db.execute("DELETE FROM web_sessions WHERE user_id IN (SELECT id FROM users WHERE client_name IS NOT NULL)")
+    removed = db.execute("DELETE FROM users WHERE client_name IS NOT NULL").rowcount
+    if removed:
+        log.info("%d client web accounts removed: clients use the Telegram bot and one-time links", removed)
     moved = pki.migrate_guest_static_ips()
     if moved:
         log.info("guests now get an address per device: %s", ", ".join(moved))
@@ -450,38 +453,38 @@ async def validation_error(request: Request, exc: RequestValidationError):
 @app.exception_handler(relay_devices.DeviceLimit)
 async def device_limit_error(request: Request, exc: relay_devices.DeviceLimit):
     if getattr(request.state, "native_profile_download", False):
-        return profile_download_error(str(exc), 409, request.url.path.startswith("/api/portal/"))
+        return profile_download_error(str(exc), 409)
     return JSONResponse({"detail": str(exc)}, status_code=409)
 
 
 @app.exception_handler(PkiError)
 async def pki_error(request: Request, exc: PkiError):
     if getattr(request.state, "native_profile_download", False):
-        return profile_download_error(str(exc), 400, request.url.path.startswith("/api/portal/"))
+        return profile_download_error(str(exc), 400)
     return JSONResponse({"detail": str(exc)}, status_code=400)
 
 
 @app.exception_handler(relay_services.SigningUnavailable)
 async def signing_error(request: Request, exc: relay_services.SigningUnavailable):
     if getattr(request.state, "native_profile_download", False):
-        return profile_download_error(str(exc), 503, request.url.path.startswith("/api/portal/"))
+        return profile_download_error(str(exc), 503)
     return JSONResponse({"detail": str(exc)}, status_code=503, headers={"Cache-Control": "no-store", "Retry-After": "5"})
 
 
 @app.exception_handler(HTTPException)
 async def friendly_download_error(request: Request, exc: HTTPException):
     if getattr(request.state, "native_profile_download", False):
-        return profile_download_error(str(exc.detail), exc.status_code, request.url.path.startswith("/api/portal/"))
+        return profile_download_error(str(exc.detail), exc.status_code)
     return await http_exception_handler(request, exc)
 
 
-def profile_download_error(message, status, portal=True):
-    back = "/portal" if portal else "/#/clients"
+def profile_download_error(message, status):
+    back = "/#/clients"
     return HTMLResponse('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
         '<title>Profile download unavailable</title><link rel="stylesheet" href="/static/app.css"><main class="download-help">'
         '<h1>Your profile could not be downloaded</h1><p>' + html.escape(message) + '</p>'
         '<p>Stay connected to your approved Wi-Fi, VPN or relay, then try again. If this continues, contact your administrator.</p>'
-        '<a class="btn primary" href="' + back + '">Back to my profiles</a></main></html>', status_code=status, headers={"Cache-Control": "no-store"})
+        '<a class="btn primary" href="' + back + '">Back to clients</a></main></html>', status_code=status, headers={"Cache-Control": "no-store"})
 
 
 @app.exception_handler(ManagementError)
@@ -503,27 +506,15 @@ def cookie_secure(request: Request) -> bool:
 
 
 def portal_only(request: Request) -> bool:
-    """A request through the gateway's guest portal listener (the gateway sets this header)."""
-    return request.headers.get("x-openvpn-portal-only") == "1"
-
-
-def signed_in_user(request: Request) -> dict[str, Any]:
-    user = auth.get_session_user(db, request.cookies.get(COOKIE), settings.session_ttl)
-    # The guest portal listener is for client accounts only.
-    if user is None or (user["role"] == "admin" and portal_only(request)):
-        raise HTTPException(401, "Not authenticated")
-    if user["role"] == "client":
-        cert = relay.eligible(user["client_name"])
-        if not cert or cert["serial"] != user["client_serial"]:
-            auth.delete_session(db, request.cookies.get(COOKIE))
-            raise HTTPException(401, "Client access is no longer valid")
-    return user
+    """A request through the public address of the one-time links: the reverse proxy there sets this
+    header, and only /p/ and /acme/ answer (PortalBoundary)."""
+    return "x-openvpn-portal-only" in request.headers   # any value: the header never grants
 
 
 def current_user(request: Request) -> dict[str, Any]:
-    user = signed_in_user(request)
-    if user["role"] != "admin":
-        raise HTTPException(403, "Administrator access required")
+    user = auth.get_session_user(db, request.cookies.get(COOKIE), settings.session_ttl)
+    if user is None or user["role"] != "admin" or portal_only(request):
+        raise HTTPException(401, "Not authenticated")
     return user
 
 
@@ -537,7 +528,6 @@ def csrf_check(request: Request) -> None:
 
 
 Authed = Depends(current_user)
-SignedIn = Depends(signed_in_user)
 Csrf = Depends(csrf_check)
 
 
@@ -885,26 +875,19 @@ def event(kind: str, user: dict[str, Any] | None, client: str | None = None, det
 
 
 # -- auth endpoints -------------------------------------------------------------
-# One sign-in for administrators and client accounts; the answer's "role" tells
-# the page which view to show. /api/portal/login is the same endpoint under the
-# path the guest portal listener lets through, where administrators are refused.
+# Administrators only: clients use the Telegram bot and one-time links. The public
+# address of the links (X-OpenVPN-Portal-Only) refuses every sign-in.
 @app.post("/api/login", dependencies=[Csrf])
-@app.post("/api/portal/login", dependencies=[Csrf])
 def login(body: LoginBody, request: Request, response: Response):
     ip = client_ip(request)
     key = f"{ip}|{body.username.lower()}"
     wait = limiter.attempt({ip: IP_ATTEMPTS, key: limiter.threshold})
     if wait:
         raise HTTPException(429, f"Too many attempts, try again in {wait}s", headers={"Retry-After": str(wait)})
-    row = db.one("SELECT * FROM users WHERE username = ?", (body.username,))
+    row = db.one("SELECT * FROM users WHERE username = ? AND client_name IS NULL", (body.username,))
     if row is None:
         auth.verify_unknown_user(body.password)
-    valid_client = True
-    if row is not None and row["client_name"] is not None:
-        cert = relay.eligible(row["client_name"])
-        valid_client = bool(cert and cert["serial"] == row["client_serial"])
-    admin_on_guest_listener = row is not None and row["client_name"] is None and portal_only(request)
-    if row is None or not auth.verify_password(body.password, row["password_hash"]) or not valid_client or admin_on_guest_listener:
+    if row is None or not auth.verify_password(body.password, row["password_hash"]) or portal_only(request):
         db.add_event("login_failed", None, body.username[:64], ip)
         raise HTTPException(401, "Invalid username or password")
     limiter.success(ip)
@@ -917,9 +900,7 @@ def login(body: LoginBody, request: Request, response: Response):
     db.add_event("login", None, row["username"], client_ip(request))
     response.set_cookie(COOKIE, token, max_age=settings.session_ttl, httponly=True, samesite="strict",
                         secure=cookie_secure(request), path="/")
-    admin = row["client_name"] is None
-    return {"username": row["username"], "guest_sub": settings.guest_sub,
-            "role": "admin" if admin else "client", "client_name": row["client_name"], "xui_url": xui_url() if admin else None}
+    return {"username": row["username"], "guest_sub": settings.guest_sub, "role": "admin", "xui_url": xui_url()}
 
 
 def xui_url() -> str | None:
@@ -929,7 +910,6 @@ def xui_url() -> str | None:
 
 
 @app.post("/api/logout", dependencies=[Csrf])
-@app.post("/api/portal/logout", dependencies=[Csrf])
 def logout(request: Request, response: Response):
     auth.delete_session(db, request.cookies.get(COOKIE))
     response.delete_cookie(COOKIE, path="/")
@@ -937,17 +917,13 @@ def logout(request: Request, response: Response):
 
 
 @app.get("/api/me")
-@app.get("/api/portal/me")
-def me(user: dict[str, Any] = SignedIn):
+def me(user: dict[str, Any] = Authed):
     return {"username": user["username"], "version": __version__, "guest_sub": settings.guest_sub,
-            "role": user["role"], "client_name": user["client_name"],
-            "xui_url": xui_url() if user["role"] == "admin" else None}
+            "role": "admin", "xui_url": xui_url()}
 
 
 @app.post("/api/me/password", dependencies=[Csrf])
-def change_password(body: PasswordBody, request: Request, user: dict[str, Any] = SignedIn):
-    if user["role"] == "client":        # client passwords come from the Telegram bot
-        raise HTTPException(403, "Ask the Telegram bot for a new password")
+def change_password(body: PasswordBody, request: Request, user: dict[str, Any] = Authed):
     row = db.one("SELECT password_hash FROM users WHERE id = ?", (user["id"],))
     if row is None or not auth.verify_password(body.current, row["password_hash"]):
         raise HTTPException(400, "Current password is incorrect")
@@ -957,68 +933,14 @@ def change_password(body: PasswordBody, request: Request, user: dict[str, Any] =
     return {"ok": True}
 
 
-def disable_portal(name):
-    row = db.one("SELECT id FROM users WHERE client_name = ?", (name,))
-    if row:
-        auth.delete_user_sessions(db, row["id"])
-        db.execute("DELETE FROM users WHERE id = ?", (row["id"],))
-
-
-@app.get("/api/clients/{name}/portal")
-def portal_account(name: str, user: dict[str, Any] = Authed):
-    """The client's portal login and Telegram binding."""
+@app.get("/api/clients/{name}/telegram")
+def telegram_account(name: str, user: dict[str, Any] = Authed):
+    """The client's Telegram username and binding."""
     find_client(name)
-    row = db.one("SELECT username FROM users WHERE client_name = ?", (name,))
     tg = db.one("SELECT telegram, telegram_id, telegram_name FROM clients WHERE name = ?", (name,)) or {}
-    return {"enabled": bool(row), "username": row["username"] if row else name,
-            "telegram": tg.get("telegram") or "", "telegram_linked": tg.get("telegram_id") is not None,
+    return {"telegram": tg.get("telegram") or "", "telegram_linked": tg.get("telegram_id") is not None,
             "telegram_name": tg.get("telegram_name") or "",
             "bot": bot.configured, "bot_username": bot.username}
-
-
-def issue_portal_password(name: str) -> tuple[str, str]:
-    """(username, password): a new generated portal password for a valid client, creating its login
-    (username = client name) if it has none. Its earlier sign-ins end."""
-    return portal_password(name)[2]()
-
-
-def portal_password(name: str) -> tuple[str, str, Any]:
-    """(username, password, save) for a valid client: save() makes the password the valid one. The bot
-    sends it first and saves it then, so a message that never arrives leaves the old password working."""
-    cert = relay.eligible(name)
-    if not cert:
-        raise HTTPException(400, "Portal access requires a valid client certificate")
-    alphabet = "abcdefghjkmnpqrstuvwxyz23456789"
-    password = "-".join("".join(secrets.choice(alphabet) for _ in range(4)) for _ in range(4))
-    row = db.one("SELECT username FROM users WHERE client_name = ?", (name,))
-    return (row["username"] if row else name), password, lambda: _save_portal_password(name, cert, password)
-
-
-def _save_portal_password(name: str, cert: dict[str, Any], password: str) -> tuple[str, str]:
-    password_hash = auth.hash_password(password)
-    with db.tx() as conn:
-        row = conn.execute("SELECT id, username FROM users WHERE client_name = ?", (name,)).fetchone()
-        if row:
-            username = row["username"]
-            conn.execute("DELETE FROM web_sessions WHERE user_id = ?", (row["id"],))
-            conn.execute("UPDATE users SET password_hash = ?, client_serial = ? WHERE id = ?",
-                         (password_hash, cert["serial"], row["id"]))
-        else:
-            username = name
-            if conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
-                raise HTTPException(400, "Another account already uses this client's name as its username")
-            conn.execute("INSERT INTO users (username, password_hash, created_at, client_name, client_serial) VALUES (?, ?, ?, ?, ?)",
-                         (username, password_hash, int(time.time()), name, cert["serial"]))
-    return username, password
-
-
-@app.post("/api/clients/{name}/portal/password", dependencies=[Csrf])
-def new_portal_password(name: str, user: dict[str, Any] = Authed):
-    """For a client without Telegram: a generated password, shown to the admin once."""
-    find_client(name)
-    username, password = issue_portal_password(name)
-    event("portal_password_issued", user, name)
-    return {"enabled": True, "username": username, "password": password}
 
 
 @app.put("/api/clients/{name}/telegram", dependencies=[Csrf])
@@ -1041,82 +963,7 @@ def set_telegram(name: str, body: TelegramBody, user: dict[str, Any] = Authed):
     except psycopg.errors.UniqueViolation:      # the same username saved for another client at the same moment
         raise HTTPException(400, f"@{username} is already set for another client")
     event("telegram_set", user, name, f"@{username}" if username else "removed")
-    return portal_account(name, user)
-
-
-@app.delete("/api/clients/{name}/portal", dependencies=[Csrf])
-def remove_portal_account(name: str, user: dict[str, Any] = Authed):
-    find_client(name)
-    disable_portal(name)
-    event("portal_access_disabled", user, name)
-    return {"enabled": False}
-
-
-@app.get("/api/portal")
-def own_profile_info(request: Request, user: dict[str, Any] = SignedIn):
-    if user["role"] != "client":
-        raise HTTPException(400, "This page is for client accounts")
-    cert = relay.eligible(user["client_name"])
-    if not cert:
-        raise HTTPException(401, "Client access is no longer valid")
-    guest = relay.is_guest(user["client_name"])
-    return {"name": user["client_name"], "guest": guest, "expires_at": cert["not_after"],
-            "links": network.guest_links() if guest else [],
-            "telegram_bot": bot.username if bot.configured else None,
-            "relay_available": relay.get_settings(db)["enabled"], "signed_profiles": bool(relay_services.signing_config(db)["url"]),
-            "relay_download": {"url": "/api/portal/relay.mobileconfig", "csrf": profile_download_token(request, "/api/portal/relay.mobileconfig")}}
-
-
-@app.get("/api/portal/ovpn")
-def own_openvpn_profile(user: dict[str, Any] = SignedIn):
-    if user["role"] != "client":
-        raise HTTPException(400, "This page is for client accounts")
-    name = user["client_name"]
-    content = pki.build_profile(name)
-    event("portal_openvpn_downloaded", user, name)
-    return Response(content, media_type="application/x-openvpn-profile",
-                    headers={"Content-Disposition": f'attachment; filename="{name}.ovpn"'})
-
-
-@app.get("/api/portal/sections")
-def own_sections(period: Period = Depends(), user: dict[str, Any] = SignedIn):
-    """The signed-in client's own traffic by podkop section, with its own domains."""
-    if user["role"] != "client":
-        raise HTTPException(400, "This page is for client accounts")
-    return {**period.info(), **sections.report(db, period.start, period.end, user["client_name"], domains=True)}
-
-
-@app.get("/api/portal/relay/status")
-def own_relay_status(user: dict[str, Any] = SignedIn):
-    if user["role"] != "client":
-        raise HTTPException(400, "This page is for client accounts")
-    name = user["client_name"]
-    status = relay_services.runtime_status(client=name)
-    # Filter again at the trust boundary, even when an older backend ignores
-    # the client query. Never send another client's destinations to this login.
-    return {"ready": bool(status.get("ready")), "policy_ready": status.get("policy_ready", False),
-            "sessions": relay_history.sessions(db, client=name, credential=relay.credential_ids(db, name)),
-            "flows": relay_history.flows(db, name, credential=relay.credential_ids(db, name), limit=100)[1],
-            **{key: [row for row in status.get(key, []) if row.get("client") == name]
-               for key in ("clients", "active", "events")}}
-
-
-@app.post("/api/portal/relay.mobileconfig", dependencies=[Depends(profile_download_csrf)])
-def own_relay_profile(user: dict[str, Any] = SignedIn):
-    if user["role"] != "client":
-        raise HTTPException(400, "This page is for client accounts")
-    name = user["client_name"]
-    try:
-        content = relay.profile(db, name)
-    except relay_devices.DeviceLimit:
-        raise
-    except PkiError:
-        if relay_services.signing_config(db)["required"] or relay_services.signing_config(db)["url"]:
-            raise HTTPException(503, "Signed relay profiles are temporarily unavailable. Please retry or contact the administrator.")
-        raise
-    event("portal_relay_downloaded", user, name)
-    return Response(content, media_type="application/x-apple-aspen-config",
-                    headers={"Content-Disposition": f'attachment; filename="{name}-relay.mobileconfig"', "Cache-Control": "no-store", "X-Profile-Signed": "false" if content.startswith(b"<?xml") else "true"})
+    return telegram_account(name, user)
 
 
 # -- overview / live --------------------------------------------------------------
@@ -1858,10 +1705,6 @@ def renew(name: str, body: DaysBody, user: dict[str, Any] = Authed):
         raise HTTPException(400, "Cannot renew a revoked certificate; create a new client instead")
     pki.renew_client(name, body.days)
     relay.renewed(db, name, row["cert"]["serial"])
-    cert = relay.eligible(name)
-    if cert:
-        db.execute("UPDATE users SET client_serial = ? WHERE client_name = ? AND client_serial = ?",
-                   (cert["serial"], name, row["cert"]["serial"]))
     event("client_renewed", user, name)
     return {"client": find_client(name)}
 
@@ -1883,7 +1726,6 @@ def delete_client(name: str, user: dict[str, Any] = Authed):
         raise HTTPException(400, "Revoke the certificate before deleting the client")
     pki.remove_client(name)
     pki.set_suspended(name, False)
-    disable_portal(name)
     relay.revoke(db, name)
     relay_devices.forget(db, name)     # a new client with this name starts without them
     drop_share_links(name)
@@ -2419,12 +2261,6 @@ def put_network_settings(body: NetworkUpdate, user: dict[str, Any] = Authed):
     return result
 
 
-@app.post("/api/network/guest-check", dependencies=[Csrf])
-def check_guest_access(user: dict[str, Any] = Authed):
-    """Read-only: whether guests reach the saved portal and guest links through the gateway."""
-    return JSONResponse(guest_check.check(db), headers={"Cache-Control": "no-store"})
-
-
 @app.get("/api/network/traefik.json")
 def download_gateway_network(user: dict[str, Any] = Authed):
     exported = network.export_gateway(db)
@@ -2452,7 +2288,6 @@ def healthz():
 
 
 @app.get("/")
-@app.get("/portal")
 def index():
     # Deployments can change assets without changing the release version.
     # Hash their contents so the browser cannot reuse a previous build's UI.

@@ -3,8 +3,8 @@
    action bar with what is unsaved and what applying it takes, password, appearance. */
 
 /* --------------------------------------------------------------- network */
-// One form behind five panes (addresses, relay, guests, VPN network, gateway): everything the
-// clients and the Traefik gateway need to know, saved with one request. `saved` is
+// One form behind four panes (addresses, relay, VPN network, gateway): everything the
+// clients and the gateway (the reverse proxy in front of this server) need to know, saved with one request. `saved` is
 // GET /api/network/settings, `relay` GET /api/relay/settings and `general` GET /api/settings.
 // The form keeps what was last saved, so it can tell which panes have unsaved changes and
 // what applying them takes: a VPN restart, the gateway file, or nothing more.
@@ -34,7 +34,6 @@ function networkForm(saved, relay, general) {
   const backend = text(gw.openvpn_backend, { placeholder: 'http://192.0.2.20:8080' });
   const relayBackend = text(gw.relay_backend);
   const proxies = text(listText(saved.proxy_cidrs));
-  const portal = text(gw.portal_listener, { placeholder: '192.0.2.10:9443' });
   const trusted = text(listText(gw.trusted_cidrs), { placeholder: 'Keep the gateway’s current list' });
   const vpn = {
     vpn_subnet: text(saved.vpn_subnet), guest_subnet: text(saved.guest_subnet),
@@ -42,7 +41,6 @@ function networkForm(saved, relay, general) {
     dns_servers: text(listText(saved.dns_servers)), routes: text(listText(saved.routes)),
   };
   const services = serviceEditor(gw);
-  const links = guestLinkEditor(gw.guest_links || [], () => showGuestBlock());
 
   // An empty field means "the usual value", shown as its placeholder.
   const defaults = () => {
@@ -53,14 +51,12 @@ function networkForm(saved, relay, general) {
     };
   };
   const value = (input, fallback) => input.value.trim() || fallback || '';
-  const portalPage = h('code');
   const refresh = () => {
     const d = defaults();
     website.placeholder = d.website || 'openvpn.example.com';
     vpnHost.placeholder = d.vpnHost || 'vpn.example.com';
     relayURL.placeholder = d.relayURL || 'https://example.com:8443';
     relayBackend.placeholder = d.relayBackend || '192.0.2.20:8444';
-    portalPage.textContent = `https://${value(website, d.website) || 'openvpn.example.com'}/portal`;
   };
   [domain, website, backend].forEach(input => input.addEventListener('input', refresh));
 
@@ -92,41 +88,6 @@ function networkForm(saved, relay, general) {
     relayStatus.replaceChildren(...rows);
   }, () => { relayStatus.replaceChildren(statusRow(null, 'Relay status unavailable')); });
 
-  /* -- guests: the gateway file's guest entries, and a check of what guests reach -- */
-  // The same entries as network.export_gateway() writes (link_rule: host, and path "/" for the whole site).
-  const guestBlock = h('pre', { class: 'log mono' });
-  const guestText = () => {
-    const rules = links.collect().map(link => {
-      try { const url = new URL(link.url); return { host: url.hostname, path: link.whole_site ? '/' : url.pathname || '/' }; } catch (_) { return null; }
-    }).filter(Boolean);
-    return `"portal_listener": ${JSON.stringify(portal.value.trim())},\n"guest_links": ` +
-      (rules.length ? '[\n' + rules.map(rule => '  ' + JSON.stringify(rule)).join(',\n') + '\n]' : '[]');
-  };
-  const showGuestBlock = () => { guestBlock.textContent = guestText(); };
-  portal.addEventListener('input', showGuestBlock);
-  const copyGuestBlock = () => navigator.clipboard.writeText(guestBlock.textContent)
-    .then(() => toast('Copied', 'ok'), () => toast('Copying needs HTTPS - select the text instead', 'err'));
-
-  let savedGuests = guestText();   // the check uses the saved settings
-  const guestCheck = h('div', { class: 'detection-status', role: 'status', hidden: true });
-  const checkGuests = async event => {
-    const button = event.currentTarget;
-    guestCheck.hidden = false;
-    if (guestText() !== savedGuests) { guestCheck.textContent = 'Save first: the check uses the saved guest settings.'; return; }
-    button.disabled = true;
-    guestCheck.textContent = 'Checking from this server, the way guest connections go…';
-    try {
-      const result = await api('/api/network/guest-check', { method: 'POST' });
-      guestCheck.replaceChildren(h('ul', { class: 'guest-check' }, result.targets.map(target =>
-        h('li', { class: target.ok ? 'ok' : 'fail' },
-          h('strong', null, (target.ok ? 'Guests can open ' : 'Guests cannot open ') + target.url + (target.portal ? ' (personal portal)' : '')),
-          h('div', { class: 'small' }, 'Gateway: ' + target.http.message),
-          h('div', { class: 'small' }, 'DNS: ' + target.dns.message)))));
-    } catch (error) {
-      guestCheck.textContent = error.message;
-    } finally { button.disabled = false; }
-  };
-
   /* -- the request body ---------------------------------------------------- */
   const collect = () => {
     const d = defaults();
@@ -139,7 +100,7 @@ function networkForm(saved, relay, general) {
       gateway: {
         domain: domain.value.trim(), openvpn_host: websiteHost, openvpn_backend: backend.value.trim(),
         relay_host: hostOf(relayOrigin), relay_backend: value(relayBackend, d.relayBackend), relay_public_url: relayOrigin,
-        portal_listener: portal.value.trim(), trusted_cidrs: parseList(trusted.value), guest_links: links.collect(),
+        trusted_cidrs: parseList(trusted.value),
         ...services.collect(),
       },
       relay: { enabled: relayEnabled.checked, url: relayOrigin, devices: relayDevices.checked, device_limit: Number(relayLimit.value) || 2,
@@ -153,13 +114,12 @@ function networkForm(saved, relay, general) {
   const PARTS = {
     addresses: b => [b.gateway.domain, b.gateway.openvpn_host, b.remote],
     relay: b => [b.relay, b.gateway.relay_public_url],
-    guests: b => [b.gateway.portal_listener, b.gateway.guest_links],
     vpn: b => [b.vpn_subnet, b.guest_subnet, b.pool_first, b.pool_last, b.dns_servers, b.routes],
     gateway: b => [b.gateway.openvpn_backend, b.gateway.relay_backend, b.proxy_cidrs, b.gateway.trusted_cidrs,
                    b.gateway.replace_services, b.gateway.services],
   };
   const GATEWAY_FILE = b => ['domain', 'openvpn_host', 'openvpn_backend', 'relay_host', 'relay_backend', 'relay_public_url',
-    'portal_listener', 'trusted_cidrs', 'guest_links', 'replace_services', 'services'].map(k => b.gateway[k]);
+    'trusted_cidrs', 'replace_services', 'services'].map(k => b.gateway[k]);
   const snapshot = () => {
     const b = collect();
     return { parts: Object.fromEntries(Object.entries(PARTS).map(([k, f]) => [k, JSON.stringify(f(b))])),
@@ -178,11 +138,11 @@ function networkForm(saved, relay, general) {
     pending = true;
     queueMicrotask(() => { pending = false; const c = changes(); listeners.forEach(fn => fn(c)); });
   };
-  const markSaved = () => { baseline = snapshot(); savedGuests = guestText(); changed(); };
+  const markSaved = () => { baseline = snapshot(); changed(); };
 
   /* -- address detection ---------------------------------------------------- */
   const detection = h('div', { class: 'detection-status', role: 'status' }, 'Looking up this server’s and the gateway’s addresses…');
-  const suggestionTargets = { 'gateway.openvpn_backend': backend, 'gateway.portal_listener': portal, proxy_cidrs: proxies };
+  const suggestionTargets = { 'gateway.openvpn_backend': backend, proxy_cidrs: proxies };
   const loopbackOnly = input => parseList(input.value).every(v => ['127.0.0.1/32', '::1/128', '127.0.0.1'].includes(v));
   const detect = async () => {
     try {
@@ -196,7 +156,6 @@ function networkForm(saved, relay, general) {
         filled.push(input.closest('.field').querySelector('label').textContent);
       }
       refresh();
-      showGuestBlock();
       changed();
       detection.replaceChildren(
         h('strong', null, `Gateway: ${found.gateway_ipv4 || 'not found'} · This server: ${found.server_ipv4 || 'not found'}`),
@@ -236,7 +195,7 @@ function networkForm(saved, relay, general) {
       group(null, 'Empty fields use the value shown in grey.',
         h('div', { class: 'form cols' },
           field('Domain', domain),
-          field('Website and personal portal', website),
+          field('Website hostname', website, 'Where one-time links and device enrolment (/p/, /acme/) open, unless OVPN_PROFILE_BASE_URL is set.'),
           field('VPN address in profiles', vpnHost, 'The server name OpenVPN profiles connect to.'),
           h('div', { class: 'form cols' }, ...vpnPorts.map(portField))))),
     relay: h('div', { class: 'stack' },
@@ -251,23 +210,7 @@ function networkForm(saved, relay, general) {
           field('Configs per client', relayLimit, 'Device-bound relay profiles and Xray keys a client can have, together. A client can get its own number on its page.'),
           field('Remove devices not seen for N days', relayInactive, 'A device-bound profile not used for this many days is removed, which frees its place. 0 = never.')),
         more('How one-device profiles work',
-          h('p', { class: 'small', style: 'margin:0' }, 'The device makes its own key while the profile installs and gets a certificate from this server at /acme/ on the website hostname; a copy of the file installs nowhere else. Switching this on checks that the gateway signs such profiles and routes /acme/ here (Traefik 1.4.0 or later). Profiles installed earlier keep working until you revoke them on the client’s page. Installing a new profile on the same phone takes a new device slot: remove the old device there.')))),
-    guests: h('div', { class: 'stack' },
-      group(null, null,
-        h('p', { class: 'small', style: 'margin:0' }, 'Guests get the internet through your network but no LAN. Of your websites they open only their portal, ',
-          portalPage, ', and the guest links below.'),
-        field('Guest portal listener on the gateway', portal, 'The gateway’s LAN address and portal port, e.g. 192.0.2.10:9443. Empty: no portal for guests.')),
-      group(null, null, links.element),
-      group('Check', null,
-        h('div', { class: 'row' }, h('button', { class: 'btn', type: 'button', onClick: checkGuests }, 'Check guest access'),
-          h('span', { class: 'small muted' }, 'Opens the saved portal and links from here, the way a guest’s connection goes.')),
-        guestCheck,
-        more('Only these entries, for network.private.json',
-          h('p', { class: 'small muted', style: 'margin:0' }, 'Replace these two entries in the gateway’s network.private.json and keep the rest, then run ',
-            h('code', null, './manage setup --network-file ./network.private.json'), ' and ', h('code', null, 'sudo docker compose up -d'),
-            '. Each link’s hostname must already be a website on the gateway.'),
-          guestBlock,
-          h('div', null, h('button', { class: 'btn', type: 'button', onClick: copyGuestBlock }, 'Copy'))))),
+          h('p', { class: 'small', style: 'margin:0' }, 'The device makes its own key while the profile installs and gets a certificate from this server at /acme/ on the website hostname; a copy of the file installs nowhere else. Switching this on checks that the profile signer signs such profiles and that /acme/ answers at that address. Profiles installed earlier keep working until you revoke them on the client’s page. Installing a new profile on the same phone takes a new device slot: remove the old device there.')))),
     vpn: h('div', { class: 'stack' },
       group(null, 'Static client addresses must stay inside the subnet.',
         h('div', { class: 'form cols' },
@@ -297,42 +240,11 @@ function networkForm(saved, relay, general) {
   };
   Object.values(panes).forEach(pane => ['input', 'change', 'click'].forEach(type => pane.addEventListener(type, changed)));
   refresh();
-  showGuestBlock();
   baseline = snapshot();      // before detection: what it fills in counts as unsaved
   detect();
   return { panes, save, restartVPN, downloadGatewayFile, changes: () => changes(), onChange: fn => listeners.push(fn), markSaved };
 }
 
-// Extra pages guests may open: websites under your domain, served by the gateway.
-// Each link allows its own path and below, or its whole website.
-function guestLinkEditor(saved, onChange) {
-  const list = h('div', { class: 'stack' });
-  const rows = [];
-  const add = (link = { url: '', whole_site: false }) => {
-    const row = {
-      url: h('input', { class: 'input', type: 'url', value: link.url, placeholder: 'https://files.example.com/share/abc', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Guest link' }),
-      scope: h('select', { class: 'input', 'aria-label': 'What the link allows' },
-        h('option', { value: 'path' }, 'This page and below'), h('option', { value: 'site' }, 'The whole website')),
-    };
-    row.scope.value = link.whole_site ? 'site' : 'path';
-    row.element = h('div', { class: 'guest-link' }, row.url, row.scope,
-      h('button', { class: 'btn', type: 'button', onClick: () => { rows.splice(rows.indexOf(row), 1); row.element.remove(); onChange(); } }, 'Remove'));
-    row.url.addEventListener('input', onChange);
-    row.scope.addEventListener('change', onChange);
-    rows.push(row);
-    list.append(row.element);
-  };
-  saved.forEach(add);
-  return {
-    element: h('div', { class: 'form' },
-      h('strong', null, 'Guest links'),
-      h('p', { class: 'small muted', style: 'margin:0' }, 'Pages under your domain that guests may open as well. They appear on the guests’ portal page. ' +
-        'After a change, apply the gateway file on the gateway. A page that loads files from elsewhere on its website may need the whole website.'),
-      list, h('div', null, h('button', { class: 'btn', type: 'button', onClick: () => add() }, 'Add link'))),
-    collect: () => rows.filter(row => row.url.value.trim())
-      .map(row => ({ url: row.url.value.trim(), whole_site: row.scope.value === 'site' })),
-  };
-}
 
 // Additional websites on the gateway. Off: the gateway keeps its own list.
 function serviceEditor(gw) {
@@ -376,7 +288,6 @@ function serviceEditor(gw) {
 const SETTINGS_PANES = [
   { id: 'addresses', title: 'Public addresses', hint: 'Domain and what profiles connect to', form: true, needs: ['gateway', 'profiles'] },
   { id: 'relay', title: 'Apple relay', hint: 'Listeners, certificate, relay URL', form: true, needs: ['gateway', 'profiles'] },
-  { id: 'guests', title: 'Guests', hint: 'Portal and guest links', form: true, needs: ['gateway'] },
   { id: 'vpn', title: 'VPN network', hint: 'Subnets, pool, DNS, routes', form: true, needs: ['restart'] },
   { id: 'gateway', title: 'Gateway', hint: 'How Traefik reaches this server', form: true, needs: ['gateway'] },
   { id: 'telegram', title: 'Telegram', hint: 'Bot token and your chat', needs: ['own'] },
@@ -394,7 +305,7 @@ const SETTINGS_NEEDS = {
 
 function settingsView(el) {
   const body = h('div', { class: 'settings-layout' }, h('div', { class: 'small muted' }, 'Loading…'));
-  el.append(topbar('Settings', 'Network, relay, guests, gateway, router and your account'), body);
+  el.append(topbar('Settings', 'Network, relay, gateway, Telegram, email, router and your account'), body);
   (async () => {
     let general, relay, network;
     try {
@@ -619,7 +530,7 @@ function telegramCard() {
     };
     setChildren(body,
       h('p', { class: 'small muted', style: 'margin:0' }, info.configured
-        ? ['The bot ', info.bot_username ? h('a', { href: `https://t.me/${info.bot_username}`, target: '_blank', rel: 'noopener' }, '@' + info.bot_username) : '(connecting…)', ' is on. Clients write to it; you enter their username on the client page under Telegram & portal.']
+        ? ['The bot ', info.bot_username ? h('a', { href: `https://t.me/${info.bot_username}`, target: '_blank', rel: 'noopener' }, '@' + info.bot_username) : '(connecting…)', ' is on. Clients write to it; you enter their username on the client page under Telegram.']
         : 'Create a bot with @BotFather (/newbot) and paste its token here. The server needs outgoing HTTPS to api.telegram.org.'),
       field('Bot token', token),
       field('Your chat ID', chat, 'Access requests and newly linked accounts go here. To find it, send /start to the bot from your own account: it answers with your Telegram ID. Press Start in the bot before testing.'),

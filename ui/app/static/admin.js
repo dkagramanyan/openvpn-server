@@ -1,37 +1,26 @@
 'use strict';
 /* Administrator pages: dashboard, clients, client detail, sessions and server. */
 
-/* ------------------------------------------------------ portal accounts */
-async function portalAccessDialog(name) {
-  const url = `/api/clients/${encodeURIComponent(name)}/portal`;
+/* ------------------------------------------------------------ telegram */
+async function telegramDialog(name) {
+  const url = `/api/clients/${encodeURIComponent(name)}/telegram`;
   let info;
   try { info = await api(url); } catch (e) { toast(e.message, 'err'); return; }
   const telegram = h('input', { class: 'input', value: info.telegram ? '@' + info.telegram : '', placeholder: '@username', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Telegram username' });
   const linkState = h('p', { class: 'small muted', style: 'margin:0' });
-  const login = h('div', { class: 'stack', style: 'gap:8px' });
   const showTelegram = () => setChildren(linkState,
     !info.bot ? 'The bot is off: set OVPN_TELEGRAM_BOT_TOKEN in .env and recreate the UI container.'
       : !info.telegram ? `Without a username the bot does not answer this client. Bot: t.me/${info.bot_username || '…'}`
       : info.telegram_linked ? `Linked to the Telegram account of ${info.telegram_name || '@' + info.telegram}. Only that account gets answers.`
       : `Not linked yet: ask them to open t.me/${info.bot_username || '…'} and press Start.`);
-  const showLogin = password => setChildren(login,
-    h('p', { style: 'margin:0' }, info.enabled ? `Portal login: ${info.username}` : 'No portal login yet. The bot creates it when they ask for a password.'),
-    password ? h('div', { class: 'uri mono', 'aria-label': 'New portal password' }, password) : null,
-    password ? h('p', { class: 'small muted', style: 'margin:0' }, 'Shown only now. Earlier sign-ins of this login have ended.') : null,
-    h('div', { class: 'row' }, h('button', { class: 'btn', onClick: async () => {
-      try { const r = await withToast(api(url + '/password', { method: 'POST', body: {} }), 'New password issued'); info.enabled = true; info.username = r.username; showLogin(r.password); } catch (_) {}
-    } }, 'New password'),
-    info.enabled ? h('button', { class: 'btn danger', title: 'While a Telegram username is set, the bot gives them a new login when they ask', onClick: async () => {
-      try { await withToast(api(url, { method: 'DELETE' }), 'Portal access disabled'); info.enabled = false; showLogin(); } catch (_) {}
-    } }, 'Disable portal login') : null));
-  showTelegram(); showLogin();
-  dialog({ title: 'Telegram & portal · ' + name, body: h('div', { class: 'form' },
-    h('p', null, 'The client gets profile links and their portal password from the Telegram bot. To cut them off, revoke the client; a disabled portal login comes back when they ask the bot.'),
+  showTelegram();
+  dialog({ title: 'Telegram · ' + name, body: h('div', { class: 'form' },
+    h('p', null, 'The client gets profile links and manages their devices in the Telegram bot. To cut them off, suspend or revoke the client.'),
     h('div', { class: 'row', style: 'align-items:flex-end' }, field('Telegram username', telegram),
       h('button', { class: 'btn', onClick: async () => {
-        try { info = await withToast(api(`/api/clients/${encodeURIComponent(name)}/telegram`, { method: 'PUT', body: { username: telegram.value } }), 'Telegram username saved'); showTelegram(); } catch (_) {}
+        try { info = await withToast(api(url, { method: 'PUT', body: { username: telegram.value } }), 'Telegram username saved'); showTelegram(); } catch (_) {}
       } }, 'Save')),
-    linkState, login),
+    linkState),
     buttons: [{ label: 'Done', cls: 'primary', value: true }] });
 }
 
@@ -249,7 +238,7 @@ function clientsView(el) {
   function badges(c) {
     return h('div', { class: 'row', style: 'gap:6px' }, stateBadge(c), c.suspended ? h('span', { class: 'badge plain expiring', title: 'Suspended: OpenVPN, the relay and Xray refuse it until resumed' }, 'suspended') : null,
       c.tfa ? h('span', { class: 'badge plain', title: 'Two-factor authentication enabled' }, '2FA') : null,
-      c.guest ? h('span', { class: 'subnet', title: 'Guest: internet and the personal portal, no LAN' }, 'guest') : c.static_ip ? h('span', { class: 'subnet', title: 'Static IP' }, c.static_ip) : null,
+      c.guest ? h('span', { class: 'subnet', title: 'Guest: internet only, no LAN' }, 'guest') : c.static_ip ? h('span', { class: 'subnet', title: 'Static IP' }, c.static_ip) : null,
       c.previous ? h('span', { class: 'badge plain expiring', title: 'Previous certificate still valid' }, 'renewed') : null);
   }
   function topSection(c) {
@@ -287,7 +276,7 @@ function clientsView(el) {
     const access = guest => async () => {
       const list = valid.filter(c => c.guest !== guest).map(c => c.name);
       if (!list.length) { toast(guest ? 'They are guests already' : 'They have full access already', 'ok'); return; }
-      if (await confirmDialog(guest ? 'Make guests' : 'Give full access', `${list.join(', ')}: ${guest ? 'the internet and the personal portal, no LAN' : 'the internet, your LAN and this server'}. Connected OpenVPN devices reconnect now, the relay follows within seconds.`, guest ? 'Make guests' : 'Give full access'))
+      if (await confirmDialog(guest ? 'Make guests' : 'Give full access', `${list.join(', ')}: ${guest ? 'the internet only, no LAN' : 'the internet, your LAN and this server'}. Connected OpenVPN devices reconnect now, the relay follows within seconds.`, guest ? 'Make guests' : 'Give full access'))
         each(list, 'Access changed', name => api(`/api/clients/${encodeURIComponent(name)}/access`, { method: 'PUT', body: { guest } }));
     };
     bulk.replaceChildren(h('strong', null, `${picked.length} selected`),
@@ -384,7 +373,7 @@ function newClientDialog(after) {
   const setAccess = g => {
     guest = g;
     access.querySelectorAll('button').forEach((b, i) => b.classList.toggle('active', (i === 1) === g));
-    accessHelp.textContent = g ? 'The internet and the personal portal (password, profile downloads): no LAN, not this server or other VPN clients.' : 'Internet, your LAN and this server.';
+    accessHelp.textContent = g ? 'The internet only: no LAN, not this server or other VPN clients.' : 'Internet, your LAN and this server.';
     ip.disabled = g;
     if (g) ip.value = '';
     ip.placeholder = g ? 'a free guest address per device' : 'optional - dynamic if empty';
@@ -443,7 +432,7 @@ function clientDetailView(el) {
     setChildren(actions, 
       c.state === 'valid' ? h('a', { class: 'btn primary', href: `/api/clients/${enc}/ovpn`, download: name + '.ovpn' }, icon('download'), 'OpenVPN config') : null,
       c.state === 'valid' ? relayButton(c) : null,
-      c.state === 'valid' ? act('Telegram & portal', () => portalAccessDialog(name)) : null,
+      c.state === 'valid' ? act('Telegram', () => telegramDialog(name)) : null,
       c.relay_available ? act('Revoke relay access', async () => { if (await confirmDialog('Revoke relay access', 'Installed Apple relay profiles will stop working. Download a new profile to enable access again.', 'Revoke', true)) { await withToast(api(`/api/clients/${enc}/relay`, { method: 'DELETE' }), 'Relay access revoked'); load(); } }, 'danger') : null,
       c.online ? act('Disconnect', async () => { if (await confirmDialog('Disconnect', `Disconnect all sessions of ${name}?`, 'Disconnect', true)) { await withToast(api(`/api/clients/${enc}/disconnect`, { method: 'POST', body: {} }), 'Disconnected'); } }) : null,
       c.state === 'valid' ? act(c.tfa ? 'Show 2FA code' : 'Enable 2FA', async () => {
@@ -468,7 +457,7 @@ function clientDetailView(el) {
     const accessSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Access' }, [['Full access', false], ['Guest', true]].map(([label, g]) =>
       h('button', { class: c.guest === g ? 'active' : '', disabled: c.state !== 'valid', onClick: async () => {
         if (c.guest === g) return;
-        const text = g ? `${name} will reach the internet and the personal portal: no LAN, not this server or other VPN clients.` : `${name} will reach the internet, your LAN and this server.`;
+        const text = g ? `${name} will reach the internet only: no LAN, not this server or other VPN clients.` : `${name} will reach the internet, your LAN and this server.`;
         if (await confirmDialog(g ? 'Make guest' : 'Give full access', text + ' The same rule applies to OpenVPN and the relay: connected OpenVPN devices reconnect now, the relay follows within seconds.', g ? 'Make guest' : 'Give full access')) {
           await withToast(api(`/api/clients/${enc}/access`, { method: 'PUT', body: { guest: g } }), 'Access changed'); load();
         } } }, label)));

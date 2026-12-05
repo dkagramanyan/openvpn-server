@@ -8,22 +8,21 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
 
 // policy is the relay-policy service's answer for one credential. Full-access
 // clients may reach CIDRs (internet and LAN). Guests reach the internet but
-// nothing local (see localForGuests), plus their portal.
+// nothing local (see localForGuests).
 type policy struct {
-	CredentialID    string        `json:"credential_id"`
-	Client          string        `json:"client"`
-	CIDRs           []string      `json:"allowed_cidrs"`
-	BlockedCIDRs    []string      `json:"blocked_cidrs"` // guests: the routes the VPN pushes
-	URL             string        `json:"url"`
-	Guest           bool          `json:"guest"`
-	Portal          *portalConfig `json:"portal"`
-	portal          *guestPortal
+	CredentialID    string   `json:"credential_id"`
+	Client          string   `json:"client"`
+	CIDRs           []string `json:"allowed_cidrs"`
+	BlockedCIDRs    []string `json:"blocked_cidrs"` // guests: the routes the VPN pushes
+	URL             string   `json:"url"`
+	Guest           bool     `json:"guest"`
 	compiled        bool
 	allowedPrefixes []netip.Prefix
 	blockedPrefixes []netip.Prefix
@@ -83,12 +82,6 @@ func localForGuests(addr netip.Addr, extra []netip.Prefix) bool {
 
 // compile parses the policy once per authorization; a malformed policy is an error.
 func (p *policy) compile() error {
-	if p.Guest && p.Portal != nil {
-		var err error
-		if p.portal, err = parseGuestPortal(*p.Portal); err != nil {
-			return err
-		}
-	}
 	for _, value := range p.CIDRs {
 		prefix, err := netip.ParsePrefix(value)
 		if err != nil {
@@ -107,8 +100,7 @@ func (p *policy) compile() error {
 	return nil
 }
 
-// allows checks a resolved destination address. A guest's portal flow is
-// pinned in resolveDestination; anything local is refused here.
+// allows checks a resolved destination address; for a guest, anything local is refused.
 func (p policy) allows(addr netip.Addr) bool {
 	if !p.compiled {
 		if p.compile() != nil {
@@ -157,6 +149,8 @@ const dnsLifetime, dnsEntries = 20 * time.Second, 4096
 var lookup = &dnsCache{query: func(ctx context.Context, host string) ([]netip.Addr, error) {
 	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 }}
+
+func normalHost(host string) string { return strings.ToLower(strings.TrimSuffix(host, ".")) }
 
 func (c *dnsCache) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	if addr, err := netip.ParseAddr(host); err == nil {

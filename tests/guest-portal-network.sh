@@ -1,5 +1,5 @@
 #!/bin/bash
-# Real DNAT/filter/NAT checks in disposable user/network namespaces; no Docker/root.
+# Real filter/NAT checks in disposable user/network namespaces; no Docker/root.
 set -euo pipefail
 if [[ ${GUEST_PORTAL_NETNS_TEST:-} != 1 ]]; then
     exec unshare --user --map-root-user --net env GUEST_PORTAL_NETNS_TEST=1 bash "$0"
@@ -41,8 +41,6 @@ ip route add 198.51.100.0/24 via 192.0.2.13
 # No route to the VPN subnet on the Pi: MASQUERADE must supply the return path.
 sysctl -q -w net.ipv4.ip_forward=1
 iptables -P FORWARD DROP
-iptables -t nat -N OVPN-PORTAL
-iptables -t nat -A PREROUTING -j OVPN-PORTAL
 iptables -t nat -N OVPN-NAT
 iptables -t nat -A POSTROUTING -j OVPN-NAT
 iptables -N OVPN-FORWARD
@@ -50,10 +48,6 @@ iptables -A FORWARD -j OVPN-FORWARD
 warn() { echo "WARNING: $*" >&2; }
 source "$root/bin/guest-portal.sh"
 GUEST_SUB=10.8.0.128/25
-GUEST_PORTAL_TARGET=192.0.2.13:9443
-guest_portal_validate
-guest_portal_rules -A
-guest_portal_rules -C
 printf '%s\n' 'push "dhcp-option DNS 192.0.2.13"' 'push "route 203.0.113.0 255.255.255.0"' > "$scratch/server.conf"
 guest_rules "$scratch/server.conf"     # as the entrypoint
 iptables -A FORWARD -i 'tun+' -j ACCEPT
@@ -71,24 +65,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(str(self.server.server_port).encode())
     def log_message(self, *_): pass
-for address, port in (('192.0.2.13', 443), ('192.0.2.13', 8080), ('192.0.2.13', 9443), ('198.51.100.4', 443), ('198.51.100.4', 8080)):
+for address, port in (('192.0.2.13', 443), ('192.0.2.13', 8080), ('198.51.100.4', 443), ('198.51.100.4', 8080)):
     server = Server((address, port), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 threading.Event().wait()
 PY
 nsenter -t "$target_pid" -n python3 "$scratch/server.py" & server_pid=$!
 for attempt in $(seq 100); do
-    curl --noproxy '*' -fsS --max-time 0.2 http://192.0.2.13:9443/ >/dev/null 2>&1 && break
+    curl --noproxy '*' -fsS --max-time 0.2 http://192.0.2.13:8080/ >/dev/null 2>&1 && break
     sleep 0.02
 done
-curl --noproxy '*' -fsS --max-time 1 http://192.0.2.13:9443/ >/dev/null
+curl --noproxy '*' -fsS --max-time 1 http://192.0.2.13:8080/ >/dev/null
 request() { nsenter -t "$guest_pid" -n curl --noproxy '*' --interface "$1" -fsS --max-time 1 "http://$2/"; }
-# A guest's HTTPS to the gateway lands on the portal listener; the internet is open.
-[[ $(request 10.8.0.129 192.0.2.13:443) == 9443 ]]
+# The internet is open to a guest.
 [[ $(request 10.8.0.129 198.51.100.4:443) == 443 ]]
 [[ $(request 10.8.0.129 198.51.100.4:8080) == 8080 ]]
-# Nothing else on the LAN.
-for port in 8080 9443; do
+# Nothing on the LAN.
+for port in 443 8080; do
     if request 10.8.0.129 "192.0.2.13:$port" 2>/dev/null; then
         echo "Guest reached forbidden LAN port $port" >&2; exit 1
     fi
@@ -99,4 +92,4 @@ done
 iptables -C OVPN-FORWARD -s "$GUEST_SUB" -d 192.0.2.13 -p udp --dport 53 -j ACCEPT
 [[ $(request 10.8.0.10 192.0.2.13:443) == 443 ]]
 [[ $(request 10.8.0.10 192.0.2.13:8080) == 8080 ]]
-echo 'PASS: guests reach the internet and, on the gateway, only the portal listener; no LAN; full access unchanged'
+echo 'PASS: guests reach the internet, no LAN; full access unchanged'

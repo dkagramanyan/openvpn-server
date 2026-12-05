@@ -75,7 +75,7 @@ func (s *relayServer) connectByName(ctx context.Context, name, port string, p po
 		return ctx, nil, netip.AddrPort{}, errNoIPv6
 	}
 	flow, started := flowFrom(ctx), time.Now()
-	ctx, addresses, err := s.resolveDestination(ctx, net.JoinHostPort(name, port), p, true)
+	addresses, err := resolveAll(ctx, net.JoinHostPort(name, port), p)
 	flow.took(stepDNS, started)
 	if err != nil {
 		return ctx, nil, netip.AddrPort{}, err

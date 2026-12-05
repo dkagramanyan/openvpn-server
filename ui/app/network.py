@@ -11,9 +11,9 @@ import json
 import os
 import re
 import shlex
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 from . import pki
 from .pki import PkiError
@@ -35,23 +35,15 @@ class Service(BaseModel):
     insecure_tls: bool = False
 
 
-class GuestLink(BaseModel):
-    """A page on one of the gateway's websites that guests may open besides their portal."""
-    url: str = Field(max_length=2048)
-    whole_site: bool = False      # False: only the link's path and below
-
-
 class Gateway(BaseModel):
     """What the Traefik gateway needs to know; exported as network.private.json."""
     domain: str = ""
-    openvpn_host: str = ""        # website and personal portal, e.g. openvpn.example.com
+    openvpn_host: str = ""        # the website, e.g. openvpn.example.com: one-time links and enrolment
     openvpn_backend: str = ""     # this server's web UI as the gateway reaches it, e.g. http://192.0.2.20:8080
     relay_host: str = ""
     relay_backend: str = ""       # this server's relay listener, e.g. 192.0.2.20:8444
     relay_public_url: str = ""
-    portal_listener: str = ""     # the gateway's guest portal listener, LAN IPv4:port; empty = guests reach nothing
     trusted_cidrs: list[str] = Field(default_factory=list, max_length=100)   # empty keeps the gateway's own list
-    guest_links: list[GuestLink] = Field(default_factory=list, max_length=50)
     replace_services: bool = False
     services: list[Service] = Field(default_factory=list, max_length=100)
 
@@ -65,19 +57,6 @@ class NetworkSettings(BaseModel):
     routes: list[str] = Field(default_factory=list, max_length=100)
     proxy_cidrs: list[str] = Field(default_factory=lambda: ["127.0.0.1/32", "::1/128"], max_length=100)
     gateway: Gateway = Field(default_factory=Gateway)
-
-    @model_validator(mode="before")
-    @classmethod
-    def upgrade(cls, data):
-        """Read settings saved by 1.9 development builds ("portal" object, LAN lists)."""
-        if isinstance(data, dict) and "portal" in data:
-            data = dict(data)
-            portal = data.pop("portal") or {}
-            gateway = dict(data.get("gateway") or {})
-            if portal.get("enabled") and portal.get("target") and not gateway.get("portal_listener"):
-                gateway["portal_listener"] = portal["target"]
-            data["gateway"] = gateway
-        return data
 
 
 # -- validation helpers -------------------------------------------------------------
@@ -103,19 +82,6 @@ def host_port(value: str) -> str:
     if not host or not port.isdigit() or not 1 <= int(port) <= 65535 or re.search(r"[\s`{}\\/@?#]", host):
         raise PkiError("Enter an address and port, such as 192.0.2.20:8444")
     return f"{host}:{int(port)}"
-
-
-def portal_listener(value: str) -> str:
-    try:
-        host, _, port = value.rpartition(":")
-        ip = ipaddress.IPv4Address(host)
-        if not port.isdigit() or not 1024 <= int(port) <= 65535 or ip.packed[0] == 0 or ip.is_loopback \
-                or ip.is_link_local or ip.is_multicast or ip.is_reserved:
-            raise ValueError
-    except ValueError:
-        raise PkiError("Guest portal listener: enter the gateway's LAN IPv4 address and a port of 1024 or "
-                       "higher, such as 192.0.2.10:9443") from None
-    return f"{ip}:{int(port)}"
 
 
 def backend_url(value: str) -> str:
@@ -230,34 +196,6 @@ def get_settings(db=None) -> dict:
     return with_defaults(data, db)
 
 
-def link_rule(link: dict) -> dict:
-    """{"host", "path"} a guest link opens on the gateway; path "/" is the whole site."""
-    url = urlsplit(link["url"])
-    return {"host": url.hostname, "path": "/" if link["whole_site"] else url.path or "/"}
-
-
-def guest_portal() -> dict | None:
-    """What guests may reach, or None when no portal listener is set.
-
-    {"host": the portal hostname, "target": the gateway's portal listener,
-     "hosts": hostnames of the guest links}; all of them go to the listener.
-    """
-    saved = settings.read_network()
-    if not saved:
-        return None
-    gateway = NetworkSettings(**saved).gateway
-    if not gateway.openvpn_host or not gateway.portal_listener:
-        return None
-    hosts = sorted({link_rule(link.model_dump())["host"] for link in gateway.guest_links})
-    return {"host": gateway.openvpn_host, "target": gateway.portal_listener, "hosts": hosts}
-
-
-def guest_links() -> list[str]:
-    """The guest links' URLs, for the guests' portal page."""
-    saved = settings.read_network()
-    return [link.url for link in NetworkSettings(**saved).gateway.guest_links] if saved else []
-
-
 # -- validation and saving ------------------------------------------------------------
 def validate_addressing(data: dict) -> None:
     try:
@@ -305,14 +243,8 @@ def validate_gateway(gateway: dict) -> None:
     if gateway["relay_public_url"]:
         from . import relay
         gateway["relay_public_url"] = relay.validate_url(gateway["relay_public_url"])
-    if gateway["portal_listener"]:
-        gateway["portal_listener"] = portal_listener(gateway["portal_listener"])
-        if not gateway["openvpn_host"]:
-            raise PkiError("Set the website hostname before the guest portal listener")
     gateway["trusted_cidrs"] = cidrs(gateway["trusted_cidrs"])
     reserved = {gateway["openvpn_host"], "dashboard." + gateway["domain"]}
-    for link in gateway["guest_links"]:
-        validate_guest_link(link, gateway["domain"], reserved | {gateway["relay_host"]})
     names = set()
     for service in gateway["services"]:
         if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", service["name"]) or service["name"] in names:
@@ -326,22 +258,6 @@ def validate_gateway(gateway: dict) -> None:
             raise PkiError("Service paths must start with / and contain no whitespace or template characters")
     if gateway["services"]:
         gateway["replace_services"] = True
-
-
-def validate_guest_link(link: dict, domain: str, reserved: set[str]) -> None:
-    raw = link["url"].strip()
-    try:
-        url = urlsplit(raw)
-        host = hostname(url.hostname or "")
-        if url.scheme != "https" or url.port not in (None, 443) or url.username or url.password or UNSAFE.search(raw):
-            raise ValueError
-    except (ValueError, PkiError):
-        raise PkiError(f"Guest link {raw!r}: enter an https:// address without a port or credentials") from None
-    if not domain or not host.endswith("." + domain):
-        raise PkiError(f"Guest link {raw!r}: only websites under your domain ({domain or 'not set'}) can be opened by guests")
-    if host in reserved:
-        raise PkiError(f"Guest link {raw!r}: this hostname cannot be a guest link")
-    link["url"] = urlunsplit(("https", host, url.path or "/", url.query, url.fragment))
 
 
 def validate(body: NetworkSettings) -> dict:
@@ -389,7 +305,6 @@ def save_settings(body: NetworkSettings) -> dict:
     # Read by bin/network-settings.sh as KEY=value data, never executed.
     fields = {"TRUST_SUB": data["vpn_subnet"], "GUEST_SUB": data["guest_subnet"],
               "PROXY_CIDRS": " ".join(data["proxy_cidrs"]),
-              "GUEST_PORTAL_TARGET": data["gateway"]["portal_listener"],
               "NETWORK_JSON": json.dumps(data, separators=(",", ":"))}
     path = settings.network_file
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -412,8 +327,9 @@ def export_gateway(db=None) -> dict:
         raise PkiError("Complete these settings before downloading the gateway file: " + ", ".join(missing))
     return {"version": EXPORT_VERSION,
             **{key: gateway[key] for key in ("domain", "openvpn_host", "openvpn_backend", "relay_host",
-                                             "relay_backend", "relay_public_url", "portal_listener", "trusted_cidrs")},
-            "guest_links": [link_rule(link) for link in gateway["guest_links"]],
+                                             "relay_backend", "relay_public_url", "trusted_cidrs")},
+            # No guest portal any more: the gateway's import still expects these keys.
+            "portal_listener": "", "guest_links": [],
             # None keeps the gateway's existing additional services.
             "services": gateway["services"] if gateway["replace_services"] else None}
 

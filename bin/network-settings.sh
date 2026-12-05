@@ -8,7 +8,6 @@ load_network_settings() {
             case "$key" in
                 TRUST_SUB) TRUST_SUB=$value ;;
                 GUEST_SUB) GUEST_SUB=$value ;;
-                GUEST_PORTAL_TARGET) GUEST_PORTAL_TARGET=$value ;;
             esac
         done < "$path"
     fi
@@ -26,5 +25,4 @@ load_network_settings() {
         number=$(( number + (1 << (31 - bits)) ))
         GUEST_SUB="$((number >> 24 & 255)).$((number >> 16 & 255)).$((number >> 8 & 255)).$((number & 255))/$((bits + 1))"
     fi
-    guest_portal_validate
 }

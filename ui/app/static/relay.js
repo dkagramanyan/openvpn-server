@@ -1,25 +1,6 @@
 'use strict';
 /* Apple Network Relay: sessions, activity, profile signing and profile downloads. */
 
-function relaySessionList(rows, detail = null, expanded = new Set()) {
-  if (!rows.length) return h('p', { class: 'small muted' }, 'No relay sessions recorded yet. Activity appears after you connect with your profile.');
-  return h('div', { class: 'stack' }, rows.map(row => {
-    const summary = h('div', { class: 'stack', style: 'gap:6px' },
-      h('div', { class: 'row' }, h('strong', null, row.client), h('span', { class: 'pill' }, row.state === 'active' ? 'Connected' : row.state === 'idle' ? 'Idle · waiting for reconnect' : 'Ended')),
-      h('span', { class: 'small' }, `${fmtDateTime(row.started_at)} · ${fmtDur((row.ended_at || row.last_seen) - row.started_at)} · ${fmtNum(row.accepted)} connections${row.active ? ` · ${fmtNum(row.active)} open` : ''}`),
-      h('span', { class: 'small' }, `↓ ${fmtBytes(row.bytes_down)} · ↑ ${fmtBytes(row.bytes_up)}`),
-      row.denied || row.failed ? h('span', { class: 'small muted' }, `${fmtNum(row.denied)} blocked · ${fmtNum(row.failed)} failed`) : null,
-      row.uncounted_flows ? h('span', { class: 'small muted' }, `${fmtNum(row.uncounted_flows)} flows have uncounted payload traffic`) : null);
-    if (!detail) return h('div', { class: 'relay-session' }, summary);
-    const panel = h('details', { class: 'relay-session', onToggle: event => {
-      if (!event.currentTarget.isConnected) return;
-      if (event.currentTarget.open) expanded.add(row.id); else expanded.delete(row.id);
-    } }, h('summary', null, summary), detail(row));
-    panel.open = expanded.has(row.id);
-    return panel;
-  }));
-}
-
 // The relay service itself. Each client's sessions, traffic and connection log are on the
 // Clients and Sessions pages, next to its OpenVPN ones.
 function relayView(el) {
@@ -146,14 +127,14 @@ function relayPorts(status) {
     port(at.http2) ? `HTTP/2 without TLS, for a proxy: TCP ${port(at.http2)}` : null,
   ].filter(Boolean);
 }
-function relayButton(c, small = false, portal = false, onError = null) {
+function relayButton(c, small = false, onError = null) {
   return h('button', { class: 'btn' + (small ? ' sm' : ''), disabled: !c.relay_available,
     title: c.relay_available ? 'Download a profile to install on your Apple device' : 'Ask your administrator to enable Apple relay',
     onClick: async event => {
       const button = event.currentTarget;
       button.disabled = true;
       try {
-        const download = portal ? c.relay_download : await api(`/api/clients/${encodeURIComponent(c.name)}/relay-download`);
+        const download = await api(`/api/clients/${encodeURIComponent(c.name)}/relay-download`);
         if (!download?.url || !download?.csrf) throw new Error('Refresh this page before downloading your profile.');
         // A real HTTP download lets Safari hand .mobileconfig to Settings.
         const form = h('form', { method: 'POST', action: download.url, hidden: true }, h('input', { type: 'hidden', name: 'csrf', value: download.csrf }));
@@ -162,5 +143,5 @@ function relayButton(c, small = false, portal = false, onError = null) {
         setTimeout(() => form.remove(), 1000);
       } catch (error) { if (onError) onError(error); else toast(error.message, 'err'); }
       finally { button.disabled = false; }
-    } }, icon('download'), portal ? 'Download Apple relay' : 'Apple relay');
+    } }, icon('download'), 'Apple relay');
 }

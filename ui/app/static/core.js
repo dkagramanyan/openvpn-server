@@ -53,7 +53,6 @@ const ICONS = {
   logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
 };
 const icon = name => svg('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, svg('path', { d: ICONS[name] }));
-const portalMode = location.pathname.replace(/\/$/, '') === '/portal';
 
 const UNITS = ['B', 'kB', 'MB', 'GB', 'TB', 'PB'];
 function fmtBytes(n, digits) {
@@ -263,15 +262,6 @@ function render() {
   const app = $('#app');
   app.replaceChildren();
   if (!state.user) { app.append(loginView()); return; }
-  // Each account gets its own page: administrators the admin UI, clients /portal.
-  if (portalMode && state.user.role === 'admin') { location.replace('/'); return; }
-  if (!portalMode && state.user.role === 'client') history.replaceState(null, '', '/portal');
-  if (portalMode || state.user.role === 'client') {
-    closeStream();
-    app.append(h('main', { class: 'main', id: 'view', style: 'margin-left:0;max-width:1000px;margin-right:auto' }));
-    renderView();
-    return;
-  }
   connectStream();
   app.append(sidebar(), h('main', { class: 'main', id: 'view' }));
   renderView();
@@ -300,7 +290,6 @@ function renderView() {
   if (!el) return;
   clearTimers();
   el.replaceChildren();
-  if (portalMode || state.user.role === 'client') { portalView(el); return; }
   document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#/' + state.route.name));
   const views = { dashboard: dashboardView, clients: clientsView, sessions: sessionsView, relay: relayView, server: serverView, settings: settingsView };
   const fn = state.route.name === 'clients' && state.route.param ? clientDetailView : (views[state.route.name] || dashboardView);
@@ -476,8 +465,7 @@ function tile(label, value, sub, spark) {
 }
 
 /* ---------------------------------------------------------------- login */
-// One sign-in for administrators and client accounts. On /portal it uses the
-// portal path, the only one the guest portal listener lets through.
+// Administrators only: clients use the Telegram bot and one-time links.
 function loginView() {
   const err = h('div', { class: 'err' });
   const user = h('input', { class: 'input', name: 'username', autocomplete: 'username', required: true, autofocus: true });
@@ -487,13 +475,13 @@ function loginView() {
     e.preventDefault(); err.textContent = ''; btn.disabled = true;
     try {
       const body = { username: user.value.trim(), password: pass.value };
-      state.user = await api(portalMode ? '/api/portal/login' : '/api/login', { method: 'POST', body, allow401: true });
+      state.user = await api('/api/login', { method: 'POST', body, allow401: true });
       render();
     } catch (ex) { err.textContent = ex.message; } finally { btn.disabled = false; }
   } }, field('Username', user), field('Password', pass), err, btn);
   return h('div', { class: 'login' }, h('div', { class: 'card' },
     h('div', { class: 'brand' }, h('div', { class: 'logo' }, svg('svg', { viewBox: '0 0 24 24' }, svg('path', { d: 'M12 2a7 7 0 0 0-3.5 13.06V20h7v-4.94A7 7 0 0 0 12 2z' }))), 'Access server'),
-    h('p', { class: 'small muted' }, 'Administrators and VPN users sign in here.'),
+    h('p', { class: 'small muted' }, 'Administrators sign in here.'),
     form));
 }
 

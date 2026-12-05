@@ -213,11 +213,13 @@ firewall() {
     log "Configuring iptables in the current network namespace (the host's under network_mode: host)"
     log "Applying the configured VPN and guest network rules"
     chain nat OVPN-NAT POSTROUTING -A
-    chain nat OVPN-PORTAL PREROUTING -I
     chain filter OVPN-INPUT INPUT -I
     chain filter OVPN-FORWARD "$(forward_first)" -I
     chain filter OVPN-ACCEPT FORWARD -A
-    guest_portal_rules -A
+    # OVPN-PORTAL, an earlier version's chain (guest HTTPS to the gateway's portal
+    # listener), goes: under host networking it would stay until the host reboots.
+    iptables -t nat -D PREROUTING -j OVPN-PORTAL 2>/dev/null || true
+    iptables -t nat -F OVPN-PORTAL 2>/dev/null && iptables -t nat -X OVPN-PORTAL 2>/dev/null || true
     iptables -t nat -A OVPN-NAT -s "$TRUST_SUB" -o "$egress" -j MASQUERADE   # guests are inside TRUST_SUB
 
     guest_rules "$SERVER_CONF"
@@ -280,7 +282,7 @@ firewall() {
         warn "No mangle table on this host - the TCP MSS is left alone"
     fi
 
-    for c in nat:OVPN-NAT nat:OVPN-PORTAL filter:OVPN-INPUT filter:OVPN-FORWARD filter:OVPN-ACCEPT mangle:OVPN-MSS; do
+    for c in nat:OVPN-NAT filter:OVPN-INPUT filter:OVPN-FORWARD filter:OVPN-ACCEPT mangle:OVPN-MSS; do
         iptables -t "${c%%:*}" -S "${c#*:}" 2>/dev/null | sed 's/^/    /' || true
     done
     for c in OVPN-INPUT OVPN-FORWARD; do
@@ -292,8 +294,6 @@ firewall() {
 # or a Docker restart can remove them behind our back.
 firewall_intact() {
     iptables -t nat -C POSTROUTING -j OVPN-NAT 2>/dev/null \
-        && iptables -t nat -C PREROUTING -j OVPN-PORTAL 2>/dev/null \
-        && guest_portal_rules -C 2>/dev/null \
         && iptables -t nat -S OVPN-NAT 2>/dev/null | grep -q MASQUERADE \
         && iptables -C INPUT -j OVPN-INPUT 2>/dev/null \
         && iptables -C OVPN-INPUT -i 'tun+' -s "$GUEST_SUB" -j DROP 2>/dev/null \

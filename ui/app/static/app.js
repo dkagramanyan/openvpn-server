@@ -6,6 +6,6 @@ window.addEventListener('hashchange', () => { state.route = parseRoute(); if (st
 applyTheme();
 (async () => {
   state.route = parseRoute();
-  try { state.user = await api(portalMode ? '/api/portal/me' : '/api/me', { allow401: true }); } catch (_) { state.user = null; }
+  try { state.user = await api('/api/me', { allow401: true }); } catch (_) { state.user = null; }
   render();
 })();
