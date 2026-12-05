@@ -102,6 +102,7 @@ h3 { font-size: 13px; font-weight: 600; margin: 0; color: var(--ink-2); text-tra
 .nav a.active { background: var(--surface-2); color: var(--ink); }
 .nav .pill { margin-left: auto; font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--surface-2); color: var(--ink-2); font-weight: 600; border: 1px solid var(--border); }
 .nav a.active .pill { background: var(--surface); }
+.nav .pill { white-space: nowrap; }
 .sidebar-foot { margin-top: auto; padding: 12px 14px; border-top: 1px solid var(--border); display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink-2); }
 .sidebar-foot .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--critical); flex: none; }
@@ -118,6 +119,7 @@ h3 { font-size: 13px; font-weight: 600; margin: 0; color: var(--ink-2); text-tra
   .nav { flex-direction: row; padding: 6px; }
   .nav a span.label { display: none; }
   .nav .pill { margin-left: 4px; }
+  .nav .pill-word { display: none; }
   /* the theme and sign-out buttons stay reachable; the status text does not fit */
   .sidebar-foot { margin: 0 6px 0 auto; padding: 0; border: 0; gap: 2px; flex: none; }
   .sidebar-foot .grow { display: none; }
@@ -218,6 +220,18 @@ textarea.code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, mono
 .dot.warn { background: var(--warning); }
 .dot.err { background: var(--critical); }
 .dot.off { background: var(--border-strong); }
+
+/* Filter pills: the selected one carries the accent. */
+.chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.chip-btn { display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--border-strong);
+  background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 500; cursor: pointer; white-space: nowrap; }
+.chip-btn:hover { background: var(--surface-2); }
+.chip-btn.active { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.chip-btn .n { color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+.chip-btn.active .n { color: inherit; opacity: .85; }
+.chip-btn:focus-visible, .btn:focus-visible, .seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tile-slot { display: grid; }
+.card-note { margin: 10px 0 0; }
 
 /* ---- tables ---------------------------------------------------------- */
 .table-wrap { overflow-x: auto; }

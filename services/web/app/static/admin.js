@@ -50,17 +50,15 @@ function viaTag(s) {
   return h('span', { class: 'via-tag relay', title: 'Apple relay' + (t ? ' over ' + s.transport.replace(/http/g, 'HTTP/').replace('+', ' and ') : '') }, 'Relay' + (t ? ' ' + t : ''));
 }
 
+// Only what needs action or shows the current state; the charts are under Statistics.
 function dashboardView(el) {
-  const sectionsBox = sectionsCard('/api/sections', { clients: true });
-  let data = null, src = 'all';
+  let data = null;
   const sub = h('span', null, 'loading…');
-  const body = h('div', { class: 'stack' });
-  el.append(topbar('Dashboard', sub, rangeControl(load)), body);
+  const warn = h('div');
   const liveTable = h('div');
-  const throughputTile = h('div', { style: 'display:grid' }), onlineTile = h('div', { style: 'display:grid' });
-  const sourceSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Traffic source' }, SOURCES.map(([v, label]) =>
-    h('button', { class: v === src ? 'active' : '', onClick: e => { src = v; sourceSeg.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === e.currentTarget)); draw(); } }, label)));
-  let hourChart, rangeChart;
+  el.append(topbar('Overview', sub, h('a', { class: 'btn', href: '#/statistics' }, 'Statistics →'),
+    h('button', { class: 'btn primary', onClick: () => newClientDialog(load) }, icon('plus'), 'New client')),
+    h('div', { class: 'stack' }, warn, card('Connected now', liveTable, h('a', { class: 'btn sm ghost', href: '#/sessions' }, 'All sessions →'))));
 
   function renderLiveTable(live) {
     const rows = [...live.clients.map(c => ({ via: 'vpn', name: c.cn, c })), ...(live.relay || []).map(c => ({ via: 'relay', name: c.client, c }))]
@@ -92,66 +90,19 @@ function dashboardView(el) {
         h('td', null)))))));
   }
   function renderLive(live) {
-    const relay = live.relay || [], on = onlineClients(live);
-    const down = live.rate_out + relay.reduce((n, c) => n + c.rate_down, 0), up = live.rate_in + relay.reduce((n, c) => n + c.rate_up, 0);
-    throughputTile.replaceChildren(tile('Current throughput', [fmtBits(down), h('small', null, '↓')], `↑ ${fmtBits(up)} · OpenVPN and relay`));
-    const vpn = [...on.values()].filter(v => v.vpn).length, rel = [...on.values()].filter(v => v.relay).length;
-    onlineTile.replaceChildren(tile('Online now', [live.connected || live.relay_ready ? on.size : '—', data ? h('small', null, `of ${data.counts.valid}`) : null],
-      `${vpn} OpenVPN${live.connected ? '' : ' (unreachable)'} · ${rel} relay${live.relay_ready ? '' : ' (unreachable)'}`));
-    sub.textContent = (live.connected ? shortVer(live.version) || 'OpenVPN' : 'OpenVPN unreachable') + (data ? ` · ${data.counts.valid} valid client${data.counts.valid === 1 ? '' : 's'}` : '');
+    const on = onlineClients(live);
+    sub.textContent = (live.connected ? shortVer(live.version) || 'OpenVPN' : 'OpenVPN unreachable') + (data ? ` · ${data.counts.valid} valid client${data.counts.valid === 1 ? '' : 's'}` : '') + ` · ${on.size} online`;
     renderLiveTable(live);
   }
-  function draw() {
-    if (!data) return;
-    const t = data.totals, rl = rangeLabel(state.range), pick = (p, dir) => trafficOf(p, dir, src);
-    const what = src === 'all' ? '' : ' · ' + SOURCES.find(x => x[0] === src)[1];
-    const dl = data.series.map(p => pick(p, 'out')), ul = data.series.map(p => pick(p, 'in'));
-    const hourOpts = { ts: data.hour.map(p => p.ts), series: [{ label: 'Download', cls: 's1', values: data.hour.map(p => pick(p, 'out') / 60) }, { label: 'Upload', cls: 's2', values: data.hour.map(p => pick(p, 'in') / 60) }], fmtY: fmtBits, fmtX: fmtTime, fmtXFull: ts => fmtTime(ts), height: 200, aria: 'Throughput in the last hour' };
-    const bucket = data.bucket;
-    const fmtX = bucket >= 86400 ? fmtDate : bucket >= 3600 ? ts => new Date(ts * 1000).toLocaleString([], { weekday: 'short', hour: '2-digit' }) : fmtTime;
-    const rangeOpts = { ts: data.series.map(p => p.ts), series: [{ label: 'Download', cls: 's1', values: dl }, { label: 'Upload', cls: 's2', values: ul }], fmtY: v => fmtBytes(v, 0), fmtX, fmtXFull: bucket >= 86400 ? fmtDate : fmtDateTime, height: 220, aria: 'Traffic per ' + (bucket >= 86400 ? 'day' : bucket >= 3600 ? 'hour' : '10 minutes') };
-    if (!body.children.length) {
-      const hourEl = h('div'), rangeEl = h('div');
-      body.append(
-        h('div', { id: 'warnings' }),
-        h('div', { class: 'grid kpi', id: 'kpi' }),
-        h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:wrap' }, h('span', { class: 'small muted' }, 'Charts and top clients show'), sourceSeg),
-        h('div', { class: 'grid two' }, h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', { id: 'hour-title' })), h('div', { class: 'card-b' }, hourEl)), h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', { id: 'top-title' })), h('div', { class: 'card-b', id: 'top' }))),
-        h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', { id: 'range-title' })), h('div', { class: 'card-b' }, rangeEl)),
-        sectionsBox.card,
-        card('Connected clients', liveTable),
-        h('div', { id: 'rej' }));
-      hourChart = lineChart(hourEl, hourOpts); rangeChart = lineChart(rangeEl, rangeOpts);
-    } else { hourChart.update(hourOpts); rangeChart.update(rangeOpts); }
-    $('#hour-title', body).textContent = 'Throughput · last 60 minutes' + what;
-    $('#top-title', body).textContent = 'Top clients · ' + rl + what;
-    $('#range-title', body).textContent = 'Traffic · ' + rl + what;
-    $('#warnings', body).replaceChildren(warnings(data.warnings) || '');
-    const plural = (n, word) => `${fmtNum(n)} ${word}${n === 1 ? '' : 's'}`;
-    $('#kpi', body).replaceChildren(
-      onlineTile,
-      tile('Active users · ' + rl, t.clients, `with traffic: ${t.vpn_clients} over OpenVPN, ${t.relay_clients} over the relay · ${plural(t.vpn_visits, 'OpenVPN visit')}, ${plural(t.relay_sessions, 'relay session')}`),
-      tile('Download · ' + rl, fmtBytes(t.bytes_out), splitText(t, 'out'), sparkline(data.series.map(p => p.bytes_out).slice(-24))),
-      tile('Upload · ' + rl, fmtBytes(t.bytes_in), splitText(t, 'in'), sparkline(data.series.map(p => p.bytes_in).slice(-24))),
-      throughputTile);
-    $('#top', body).replaceChildren(bars(data.top.map(c => ({ label: clientLabel(c.name), value: pick(c, 'in') + pick(c, 'out'), href: c.name.includes('#') ? null : '#/clients/' + encodeURIComponent(c.name), title: `↓ ${fmtBytes(pick(c, 'out'))} · ↑ ${fmtBytes(pick(c, 'in'))}` + (src === 'all' ? ` · of it relay ↓ ${fmtBytes(trafficOf(c, 'out', 'relay'))} ↑ ${fmtBytes(trafficOf(c, 'in', 'relay'))}` : '') })).filter(r => r.value > 0).sort((a, b) => b.value - a.value)));
-    $('#rej', body).replaceChildren(data.rejections.length ? card('Rejected OpenVPN connection attempts · last 24 h', rejectionsTable(data.rejections, true)) : '');
-  }
   async function load() {
-    body.classList.add('loading');
-    try {
-      data = await api(`/api/overview?${rangeQuery()}`);
-      sectionsBox.load();
-    } catch (e) { toast(e.message, 'err'); body.classList.remove('loading'); return; }
+    try { data = await api(`/api/overview?${rangeQuery()}`); } catch (e) { toast(e.message, 'err'); return; }
     state.live = data.live;
-    showPeriod(data);
-    draw();
+    warn.replaceChildren(warnings(data.warnings) || '');
     renderLive(data.live);
-    body.classList.remove('loading');
   }
   load();
   every(60000, load);
-  return { onLive: live => { if (data) renderLive(live); } };
+  return { onLive: live => renderLive(live) };
 }
 
 /* -------------------------------------------------------------- clients */

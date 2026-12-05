@@ -37,6 +37,7 @@ function svg(tag, attrs, ...children) {
 }
 const ICONS = {
   dash: 'M3 12h6V3H3zM15 21h6V11h-6zM3 21h6v-6H3zM15 8h6V3h-6z',
+  chart: 'M3 3v18h18M7 16v-5M12 16V8M17 16v-8',
   users: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8',
   sessions: 'M12 8v4l3 3M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z',
   server: 'M20 4H4a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1zM20 14H4a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1v-4a1 1 0 0 0-1-1zM6 7h.01M6 17h.01',
@@ -247,7 +248,7 @@ function onLive() {
   const live = state.live;
   const pill = $('#online-pill');
   // Distinct clients, over OpenVPN or the relay; "!" only when neither service answers.
-  if (pill) { const up = live.connected || live.relay_ready; pill.textContent = up ? String(onlineClients(live).size) : '!'; pill.className = 'pill' + (up ? '' : ' off'); pill.title = 'Clients online now over OpenVPN or the Apple relay'; }
+  if (pill) { const up = live.connected || live.relay_ready; setChildren(pill, up ? [String(onlineClients(live).size), h('span', { class: 'pill-word' }, ' online')] : '!'); pill.className = 'pill' + (up ? '' : ' off'); pill.title = 'Clients online now over OpenVPN or the Apple relay'; }
   const dot = $('#mgmt-dot');
   if (dot) dot.className = 'status-dot' + (live.connected ? ' on' : '');
   const txt = $('#mgmt-text');
@@ -272,8 +273,9 @@ function sidebar() {
   return h('aside', { class: 'sidebar' },
     h('div', { class: 'brand' }, h('div', { class: 'logo' }, svg('svg', { viewBox: '0 0 24 24' }, svg('path', { d: 'M12 2a7 7 0 0 0-3.5 13.06V20h7v-4.94A7 7 0 0 0 12 2z' }))), 'Access server'),
     h('nav', { class: 'nav' },
-      link('dashboard', 'Dashboard', 'dash'),
-      link('clients', 'Clients', 'users', h('span', { class: 'pill', id: 'online-pill' }, live && (live.connected || live.relay_ready) ? onlineClients(live).size : '…')),
+      link('dashboard', 'Overview', 'dash'),
+      link('statistics', 'Statistics', 'chart'),
+      link('clients', 'Clients', 'users', h('span', { class: 'pill', id: 'online-pill' }, live && (live.connected || live.relay_ready) ? [String(onlineClients(live).size), h('span', { class: 'pill-word' }, ' online')] : '…')),
       link('sessions', 'Sessions', 'sessions'),
       link('relay', 'Relay', 'lock'),
       state.user.xui_url ? h('a', { href: state.user.xui_url, target: '_blank', rel: 'noopener', title: 'The 3x-ui panel (Xray), in a new tab' }, icon('server'), h('span', { class: 'label' }, '3x-ui ↗')) : null,
@@ -291,7 +293,7 @@ function renderView() {
   clearTimers();
   el.replaceChildren();
   document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#/' + state.route.name));
-  const views = { dashboard: dashboardView, clients: clientsView, sessions: sessionsView, relay: relayView, server: serverView, settings: settingsView };
+  const views = { dashboard: dashboardView, statistics: statisticsView, clients: clientsView, sessions: sessionsView, relay: relayView, server: serverView, settings: settingsView };
   const fn = state.route.name === 'clients' && state.route.param ? clientDetailView : (views[state.route.name] || dashboardView);
   state.view = fn(el) || null;
 }
