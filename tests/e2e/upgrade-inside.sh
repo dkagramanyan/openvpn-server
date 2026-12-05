@@ -41,6 +41,8 @@ api profile alice > /srv/alice.ovpn
 api summary > /srv/before.json
 (cd pki && sha256sum ca.crt private/ca.key issued/server.crt) > /srv/ca.sum
 echo '# a rule of this server, written in the web UI' >> fw-rules.sh      # a tracked file, changed here
+echo '# a line of this server' >> server.conf
+mkdir -p relay-tls && echo marker > relay-tls/marker && chown 65532:65532 relay-tls/marker && chmod 600 relay-tls/marker
 OLD_PROJECT=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$UI")
 echo "    alice made; Compose project: $OLD_PROJECT"
 
@@ -62,6 +64,8 @@ has -x 'APPLE_RELAY_TLS_DIR=./data/relay-tls' .env || fail ".env still points th
 [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$UI")" = "$OLD_PROJECT" ] \
     || has -x "COMPOSE_PROJECT_NAME=$OLD_PROJECT" .env || fail "the stack moved to another Compose project"
 has -x '# a rule of this server, written in the web UI' data/fw-rules.sh || fail "the edited fw-rules.sh was lost"
+has -x '# a line of this server' data/server.conf || fail "the edited server.conf was replaced"
+[ "$(stat -c '%u %a' data/relay-tls/marker)" = "65532 600" ] || fail "the relay certificate folder lost its owner or mode"
 api summary > /srv/after.json
 cmp /srv/before.json /srv/after.json || { cat /srv/before.json /srv/after.json; fail "clients or history differ after the upgrade"; }
 docker run -d --name alice-phone --network e2e --ip $NET.10 --privileged -v /srv/alice.ovpn:/profile.ovpn:ro \
@@ -73,6 +77,6 @@ for _ in $(seq 40); do
 done
 docker exec alice-phone ip -4 addr show tun0 2>/dev/null | has 'inet 10\.8\.0\.' \
     || { docker logs alice-phone 2>&1 | tail -20 >&2; fail "alice's $FROM profile does not connect"; }
-echo "    CA, clients, history, fw-rules.sh and the Compose project kept; alice's old profile connects"
+echo "    CA, clients, history, server.conf, fw-rules.sh, relay-tls and the Compose project kept; alice's old profile connects"
 
 printf '\nUPGRADE TEST PASSED\n'

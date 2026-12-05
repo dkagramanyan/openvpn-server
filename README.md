@@ -764,13 +764,14 @@ stopped and **before** `git pull`, which then goes through cleanly:
 
 ```shell
 cd ~/openvpn-server &&
-sudo docker compose down &&
+sudo docker compose --profile profile-signing down &&   # the signer too, if it runs here
 git fetch &&
 git show origin/main:scripts/move-to-data.py > /tmp/move-to-data.py &&
 sudo python3 /tmp/move-to-data.py --repo "$PWD" &&     # --dry-run first to see the list
 git pull --ff-only &&
 python3 scripts/setup-env.py &&
 sudo docker compose up -d --build --remove-orphans
+sudo docker compose --profile profile-signing up -d --build profile-signer   # if the signer runs here
 ```
 
 The helper also points `APPLE_RELAY_TLS_DIR=./relay-tls` in `.env` to
