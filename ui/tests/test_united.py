@@ -189,12 +189,12 @@ def at(*parts, tz=0):
     ('24h', at(2026, 11, 17, 12), UTC3, at(2026, 11, 16, 12), None),            # the rolling names still work
 ])
 def test_period_bounds(name, now, tz, start, end):
-    from app.main import range_bounds
+    from app.periods import range_bounds
     assert range_bounds(name, tz, now=now) == (start, now + 1 if end is None else end)
 
 
 def test_custom_period_and_chart_step():
-    from app.main import bucket_for, range_bounds
+    from app.periods import bucket_for, range_bounds
     now = at(2026, 11, 17, 12)
     assert range_bounds('custom', UTC3, '2026-11-01', '2026-11-03', now) == (at(2026, 11, 1, tz=UTC3), at(2026, 11, 4, tz=UTC3))
     assert range_bounds('custom', 0, '2026-11-17', '2026-11-17', now) == (at(2026, 11, 17), now + 1)     # not into the future

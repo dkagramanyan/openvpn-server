@@ -116,7 +116,7 @@ api profile fiona > $OUT/fiona.ovpn
 api profile gina > $OUT/gina.ovpn
 docker exec -i openvpn-ui python - "$RELAY_URL" > $OUT/tokens <<'PYCODE'
 import json, secrets, sys
-from app.main import db
+from app.core import db
 from app import relay
 relay.save_settings(db, relay.RelaySettings(enabled=True, url=sys.argv[1]))
 for name in ("fiona", "gina"):      # what downloading a relay profile stores (relay.profile)

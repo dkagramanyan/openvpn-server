@@ -102,7 +102,8 @@ build_env()
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app.main import app, db  # noqa: E402
+from app.main import app  # noqa: E402
+from app.core import db  # noqa: E402
 from app import pki, relay  # noqa: E402
 
 H = {"X-Requested-With": "fetch"}
@@ -132,7 +133,7 @@ def test_login_requires_csrf_header_and_password(client):
 
 def test_login_is_throttled_per_user_and_per_address(client, monkeypatch):
     from app import auth
-    from app.main import limiter
+    from app.core import limiter
     cookies = dict(client.cookies)
     client.cookies.clear()
     post = lambda user, pw: client.post("/api/login", json={"username": user, "password": pw}, headers=H).status_code
@@ -164,14 +165,16 @@ def test_login_is_throttled_per_user_and_per_address(client, monkeypatch):
 
 def test_every_route_needs_a_session_and_every_change_the_csrf_header(client):
     from fastapi.routing import APIRoute
-    from app.main import app, limiter
+    from app.api import ROUTERS
+    from app.main import app
+    from app.core import limiter
     public = {"/healthz", "/", "/p/{token}", "/p/{token}/download"}
     # ACME for device-bound relay profiles: phones authenticate with signed requests (JWS), not sessions.
     acme = {"/acme/directory", "/acme/new-nonce", "/acme/{resource:path}"}
     cookies = dict(client.cookies)
     seen = 0
     try:
-        for route in app.routes:
+        for route in [*app.routes, *(route for router in ROUTERS for route in router.routes)]:
             if not isinstance(route, APIRoute):
                 continue
             path = route.path.replace("{name}", "alice").replace("{which}", "server").replace("{token}", "x")
@@ -365,8 +368,8 @@ def test_guests_get_addresses_per_device(client, monkeypatch):
     r = client.post("/api/clients", json={"name": "carol", "guest": True, "static_ip": "10.8.0.140"}, headers=H)
     assert r.status_code == 400 and "guest range" in r.json()["detail"]
     killed = []
-    from app import main as main_module
-    monkeypatch.setattr(main_module.mgmt, "kill", lambda name: killed.append(name) or "SUCCESS: killed")
+    from app import core
+    monkeypatch.setattr(core.mgmt, "kill", lambda name: killed.append(name) or "SUCCESS: killed")
     r = client.put("/api/clients/alice/access", json={"guest": True}, headers=H)
     assert r.status_code == 200 and (TMP / "guests" / "alice").exists()
     # the same rule for OpenVPN and the relay: connected devices reconnect into the guest range now
@@ -419,7 +422,7 @@ def test_share_link_is_single_use(client):
         assert client.get(path).status_code == 404
         assert client.get("/p/not-a-token").status_code == 404
     finally:
-        from app.main import limiter
+        from app.core import limiter
         limiter._state.clear()
         client.cookies.update(cookies)
     assert client.post("/api/clients/old/share", json={}, headers=H).status_code == 400   # expired cert
@@ -427,7 +430,7 @@ def test_share_link_is_single_use(client):
 
 
 def test_rejected_attempts_from_the_logs(client):
-    from app.main import collector
+    from app.core import collector
     from datetime import datetime, timedelta
     # Keep log records inside the endpoint's rolling 30-day window.
     day = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
@@ -455,7 +458,7 @@ def test_rejected_attempts_from_the_logs(client):
 
 
 def test_new_certificate_under_an_old_name_starts_a_new_history(client):
-    from app.main import db
+    from app.core import db
     with db.tx() as conn:
         conn.execute("INSERT INTO vpn_sessions (client_name, cid, connected_at, last_seen, bytes_in, bytes_out) "
                      "VALUES ('dora', 1, 100, 200, 5, 6)")
@@ -490,7 +493,7 @@ def test_identity_start_tells_renewals_from_new_certificates(client):
 
 
 def test_visits_and_connection_quality(client):
-    from app.main import db
+    from app.core import db
     now = int(__import__("time").time())
     with db.tx() as conn:
         for i, (start, reason) in enumerate([(now - 300, "left"), (now - 200, "left"), (now - 100, "timed out")]):
@@ -574,7 +577,7 @@ def test_backup_archive_encrypted(client, monkeypatch, tmp_path):
 
 
 def test_health_reports_a_dead_collector(client, monkeypatch):
-    from app.main import collector
+    from app.core import collector
     assert client.get("/healthz").status_code == 200
     monkeypatch.setattr(collector, "alive", lambda: False)
     assert client.get("/healthz").status_code == 503
@@ -806,7 +809,7 @@ def test_ui_certificate_renewal_preserves_relay_profile(client, configured, monk
 
 def test_only_administrators_sign_in(client):
     from fastapi.testclient import TestClient
-    from app import auth, main
+    from app import auth, core, startup
     # A client web account of an earlier release: refused, and removed at the next start.
     db.execute("INSERT INTO users (username, password_hash, created_at, client_name, client_serial) VALUES (?, ?, ?, ?, ?)",
                ("alice-web", auth.hash_password("client-password-1"), int(time.time()), "alice", "00"))
@@ -821,10 +824,10 @@ def test_only_administrators_sign_in(client):
         assert browser.post("/api/login", json={"username": "admin", "password": "test-password"}, headers=H).json()["role"] == "admin"
     finally:
         browser.close()
-    main.migrate()
+    startup.migrate()
     assert db.one("SELECT 1 FROM users WHERE username = 'alice-web'") is None
     assert db.one("SELECT 1 FROM users WHERE username = 'admin'")
-    main.limiter._state.clear()
+    core.limiter._state.clear()
 
 
 def test_relay_diagnostics_require_admin_session(client, monkeypatch):
@@ -1226,7 +1229,7 @@ def relay_event(identifier, name, session, now, **changes):
 
 def test_relay_only_client_is_online_active_and_listed_with_its_sessions(client, monkeypatch):
     import time
-    from app.main import collector
+    from app.core import collector
     from app import relay_history, relay_services
     issue(TMP / "pki", "carol", "client", "20260101000000Z", "20360101000000Z")
     now = int(time.time())
@@ -1382,7 +1385,7 @@ def test_traffic_by_section_reports_and_router_settings(client, monkeypatch, tmp
 
 
 def test_relay_share_link_is_single_use(client, configured):
-    from app.main import limiter
+    from app.core import limiter
     assert client.post("/api/clients/alice/share", json={"kind": "other"}, headers=H).status_code == 422
     r = client.post("/api/clients/alice/share", json={"hours": 2, "kind": "relay"}, headers=H)
     assert r.status_code == 200, r.text
@@ -1421,15 +1424,16 @@ def test_relay_share_link_needs_the_relay_enabled(client):
 
 
 def test_share_links_use_the_public_website_hostname(client, monkeypatch):
-    from app import main
-    monkeypatch.setattr(main.settings, "profile_base_url", "")
-    monkeypatch.setattr(main.network, "get_settings", lambda db=None: {"gateway": {"openvpn_host": "openvpn.example.test"}})
+    from app import network
+    from app.settings import settings
+    monkeypatch.setattr(settings, "profile_base_url", "")
+    monkeypatch.setattr(network, "get_settings", lambda db=None: {"gateway": {"openvpn_host": "openvpn.example.test"}})
     link = client.post("/api/clients/alice/share", json={}, headers=H).json()
     assert link["url"].startswith("https://openvpn.example.test/p/") and link["public"] is True
-    monkeypatch.setattr(main.network, "get_settings", lambda db=None: {"gateway": {"openvpn_host": ""}})
+    monkeypatch.setattr(network, "get_settings", lambda db=None: {"gateway": {"openvpn_host": ""}})
     link = client.post("/api/clients/alice/share", json={}, headers=H).json()
     assert link["url"].startswith("http://testserver/p/") and link["public"] is False
-    monkeypatch.setattr(main.settings, "profile_base_url", "https://vpn.example.test")
+    monkeypatch.setattr(settings, "profile_base_url", "https://vpn.example.test")
     assert client.post("/api/clients/alice/share", json={}, headers=H).json()["url"].startswith("https://vpn.example.test/p/")
 
 
@@ -1497,15 +1501,17 @@ def tg(text, sender=1001, username="Alice_TG", kind="private"):
 
 @pytest.fixture
 def telegram(client, monkeypatch):
-    from app import main, telegram_bot
-    from app.main import limiter
-    monkeypatch.setattr(main.settings, "profile_base_url", "https://vpn.example.test")
+    from app import bot_service, core, telegram_bot
+    from app.core import limiter
+    from app.settings import settings
+    monkeypatch.setattr(settings, "profile_base_url", "https://vpn.example.test")
     api = FakeTelegram()
-    bot = telegram_bot.Bot(api, db, link=main.bot_link, info=main.bot_info,
-                           configs=main.bot_configs, remove=main.bot_remove_config, add_client=main.bot_add_client,
-                           admin=main.BotAdmin(), rename=main.bot_rename_config)
+    bot = telegram_bot.Bot(api, db, link=bot_service.bot_link, info=bot_service.bot_info,
+                           configs=bot_service.bot_configs, remove=bot_service.bot_remove_config,
+                           add_client=bot_service.bot_add_client, admin=bot_service.BotAdmin(),
+                           rename=bot_service.bot_rename_config)
     bot.username = "access_bot"
-    monkeypatch.setattr(main, "bot", bot)
+    monkeypatch.setattr(core, "bot", bot)
     yield bot, api
     client.put("/api/clients/alice/telegram", json={"username": ""}, headers=H)
     limiter._state.clear()
@@ -1587,11 +1593,11 @@ def test_telegram_api_errors_never_carry_the_token():
 
 
 def test_a_reused_client_name_does_not_inherit_a_telegram_binding(client, monkeypatch):
-    from app import main
+    from app import pki
     db.execute("INSERT INTO clients (name, created_at, telegram, telegram_id, telegram_name) VALUES ('dave', 1, 'dave_tg', 777, 'Dave')")
     for stub in ("create_client", "set_guest", "set_static_ip"):
-        monkeypatch.setattr(main.pki, stub, lambda *args, **kwargs: None)
-    monkeypatch.setattr(main.pki, "list_clients", lambda *args, **kwargs: {})
+        monkeypatch.setattr(pki, stub, lambda *args, **kwargs: None)
+    monkeypatch.setattr(pki, "list_clients", lambda *args, **kwargs: {})
     try:
         # the stubbed PKI issues no certificate, so the answer's final lookup of the client is a 404
         assert client.post("/api/clients", json={"name": "dave"}, headers=H).status_code in (201, 404)
@@ -1602,10 +1608,11 @@ def test_a_reused_client_name_does_not_inherit_a_telegram_binding(client, monkey
 
 
 def test_telegram_bot_makes_no_link_without_a_public_address(client, telegram, monkeypatch):
-    from app import main
+    from app import network
+    from app.settings import settings
     bot, api = telegram
-    monkeypatch.setattr(main.settings, "profile_base_url", "")
-    monkeypatch.setattr(main.network, "get_settings", lambda db=None: {"gateway": {"openvpn_host": ""}})
+    monkeypatch.setattr(settings, "profile_base_url", "")
+    monkeypatch.setattr(network, "get_settings", lambda db=None: {"gateway": {"openvpn_host": ""}})
     assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
     before = db.one("SELECT count(*) AS n FROM share_tokens")["n"]
     bot.handle(tg("OpenVPN"))
@@ -1626,7 +1633,7 @@ def xray_on(monkeypatch):
 
 
 def test_xray_share_link_shows_the_key_once(client, xray_on):
-    from app.main import limiter
+    from app.core import limiter
     r = client.post("/api/clients/alice/share", json={"kind": "xray"}, headers=H)
     assert r.status_code == 200 and r.json()["import_url"] == ""
     path = "/p/" + r.json()["url"].rsplit("/p/", 1)[1]
@@ -1720,7 +1727,9 @@ def test_xray_rule_sits_after_the_api_rule_and_is_written_once(monkeypatch):
 
 
 def test_telegram_token_and_admin_chat_are_set_in_the_ui(client, monkeypatch):
-    from app import main, telegram_bot
+    from app import bot_service, core, telegram_bot
+    from app.settings import settings
+    from app.api import telegram as telegram_api
     sent, known = [], {"123:GOOD": "access_bot", "456:OTHER": "other_bot"}
     def call(self, method, http_timeout=15, **params):
         token = self._url.rsplit("/bot", 1)[1].rstrip("/")
@@ -1731,9 +1740,9 @@ def test_telegram_token_and_admin_chat_are_set_in_the_ui(client, monkeypatch):
         sent.append((token, params))
         return {}
     monkeypatch.setattr(telegram_bot.Api, "call", call)
-    bot = telegram_bot.Bot(None, db, link=main.bot_link, info=main.bot_info)
-    monkeypatch.setattr(main, "bot", bot)
-    monkeypatch.setattr(main.settings, "telegram_token", "")
+    bot = telegram_bot.Bot(None, db, link=bot_service.bot_link, info=bot_service.bot_info)
+    monkeypatch.setattr(core, "bot", bot)
+    monkeypatch.setattr(settings, "telegram_token", "")
     old = db.get_setting("telegram")
     try:
         assert client.get("/api/telegram/settings").json() == {"configured": False, "bot_username": None, "token_from_env": False, "admin_chat_id": None}
@@ -1749,10 +1758,10 @@ def test_telegram_token_and_admin_chat_are_set_in_the_ui(client, monkeypatch):
         assert client.put("/api/telegram/settings", json={"token": None, "admin_chat_id": 77}, headers=H).json()["bot_username"] == "access_bot"
         assert json.loads(db.get_setting("telegram")) == {"token": "123:GOOD", "admin_chat_id": 77}
         # the .env token is the fallback once the saved one is removed
-        monkeypatch.setattr(main.settings, "telegram_token", "456:OTHER")
+        monkeypatch.setattr(settings, "telegram_token", "456:OTHER")
         r = client.put("/api/telegram/settings", json={"token": "", "admin_chat_id": 77}, headers=H).json()
         assert r["token_from_env"] is True and r["bot_username"] == "other_bot"
-        assert main.telegram_config()["token"] == "456:OTHER"
+        assert telegram_api.telegram_config()["token"] == "456:OTHER"
     finally:
         if old is None:
             db.execute("DELETE FROM settings WHERE key = 'telegram'")
@@ -1782,12 +1791,12 @@ def test_unknown_telegram_accounts_learn_their_id_and_the_admin_hears_once(clien
 
 
 def test_the_3x_ui_panel_goes_into_the_gateway_file_and_the_sidebar(client, monkeypatch):
-    from app import main, xray
+    from app import network, xray
     gateway = {"openvpn_host": "openvpn.example.test", "openvpn_backend": "http://192.0.2.20:8080"}
     state = TMP / "xui" / "openvpn-ui.json"
     assert xray.panel(gateway) is None                # 3x-ui has not started: no route, no link
-    monkeypatch.setattr(main.network, "export_gateway", lambda db=None: {"version": 2})
-    monkeypatch.setattr(main.network, "get_settings", lambda db=None: {"gateway": gateway})
+    monkeypatch.setattr(network, "export_gateway", lambda db=None: {"version": 2})
+    monkeypatch.setattr(network, "get_settings", lambda db=None: {"gateway": gateway})
     assert "xui_panel" not in client.get("/api/network/traefik.json").json()
     state.parent.mkdir(exist_ok=True)
     state.write_text(json.dumps({"base_path": "/AbC123xyz/", "token": "t"}))
@@ -2261,9 +2270,9 @@ def test_one_time_xray_link_at_the_limit(client, panel):
 
 def test_a_suspended_client_is_refused_everywhere_and_comes_back(client, panel, tmp_path, monkeypatch):
     """Suspend: OpenVPN sessions end, relay devices and Xray keys stop, links go; nothing is removed."""
-    from app import main, xray
+    from app import core, xray
     killed = []
-    monkeypatch.setattr(main.mgmt, "kill", lambda name: killed.append(name) or "SUCCESS")
+    monkeypatch.setattr(core.mgmt, "kill", lambda name: killed.append(name) or "SUCCESS")
     monkeypatch.setattr(xray, "ensure_rule", lambda tag: False)
     client.post("/api/clients/alice/xray-keys", json={}, headers=H)
     email = next(iter(panel.clients))
@@ -2383,17 +2392,18 @@ def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram,
 
 
 def test_bot_home_shows_each_device_and_help_answers(client, panel, telegram, monkeypatch):
-    from app import main, xray
-    monkeypatch.setattr(main.settings, "profile_base_url", ACME_BASE)     # the telegram fixture sets its own
+    from app import core, xray
+    from app.settings import settings
+    monkeypatch.setattr(settings, "profile_base_url", ACME_BASE)     # the telegram fixture sets its own
     bot, api = telegram
     client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
     client.post("/api/clients/alice/xray-keys", json={}, headers=H)
     email = db.one("SELECT email FROM xray_keys WHERE client_name = 'alice'")["email"]
     db.execute("UPDATE xray_keys SET label = 'Pixel' WHERE email = ?", (email,))
     bound_download(client)                                      # a relay profile, not installed yet
-    live = main.collector.snapshot()
+    live = core.collector.snapshot()
     live["clients"] = [{"cn": "alice", "proto": "udp"}]
-    monkeypatch.setattr(main.collector, "snapshot", lambda: live)
+    monkeypatch.setattr(core.collector, "snapshot", lambda: live)
     monkeypatch.setattr(xray, "online", lambda: {"alice": 1})
     monkeypatch.setattr(xray, "online_keys", lambda: {email})
     bot.handle(tg("/start"))
@@ -2422,7 +2432,7 @@ def test_bot_hides_configs_when_nothing_is_counted(client, configured, telegram)
 
 
 def test_a_spent_link_gives_the_same_config_without_a_second_slot(client, panel):
-    from app import auth, main
+    from app import auth
     link = client.post("/api/clients/alice/share", json={"kind": "xray"}, headers=H).json()["url"]
     first = client.get(urlsplit_path(link) + "/download")
     second = client.get(urlsplit_path(link) + "/download")
@@ -2473,10 +2483,10 @@ def tg_update(update_id, text, sender=1001, age=0):
 
 
 def new_bot(api):
-    from app import main, telegram_bot
-    bot = telegram_bot.Bot(api, db, link=main.bot_link, info=main.bot_info,
-                           configs=main.bot_configs, remove=main.bot_remove_config, add_client=main.bot_add_client,
-                           admin=main.BotAdmin(), rename=main.bot_rename_config)
+    from app import bot_service, telegram_bot
+    bot = telegram_bot.Bot(api, db, link=bot_service.bot_link, info=bot_service.bot_info,
+                           configs=bot_service.bot_configs, remove=bot_service.bot_remove_config, add_client=bot_service.bot_add_client,
+                           admin=bot_service.BotAdmin(), rename=bot_service.bot_rename_config)
     api.bot = bot
     return bot
 
@@ -2572,12 +2582,14 @@ def test_bot_answers_through_the_bot_that_got_the_message(client, telegram):
 
 
 def test_admin_adds_a_client_from_the_bot_and_its_start_link_binds_once(client, telegram, monkeypatch):
-    from app import main
+    from app import bot_service, pki
+    from app.api import clients as clients_api
     bot, api = telegram
     bot.admin_chat = 4242
     for stub in ("create_client", "set_guest", "set_static_ip"):
-        monkeypatch.setattr(main.pki, stub, lambda *args, **kwargs: None)
-    monkeypatch.setattr(main, "find_client", lambda name: {"name": name})     # the stubbed PKI issues no certificate
+        monkeypatch.setattr(pki, stub, lambda *args, **kwargs: None)
+    for module in (clients_api, bot_service):      # the stubbed PKI issues no certificate
+        monkeypatch.setattr(module, "find_client", lambda name: {"name": name})
     def admin(text):
         bot.handle(tg(text, sender=4242, username="the_admin"))
         assert api.sent[-1]["chat_id"] == 4242
@@ -2684,18 +2696,18 @@ def test_bot_keeps_one_menu_message_per_chat(client, telegram, monkeypatch):
 
 
 def test_bot_admins_add_users_with_rights_and_manage_only_their_own(client, telegram, monkeypatch):
-    from app import main, telegram_bot
+    from app import core, pki, relay, telegram_bot
     bot, api = telegram
     bot.admin_chat = 4242
     made, index = {}, (TMP / "pki" / "index.txt").read_text()
     def create(name, days, passphrase, static_ip):      # easy-rsa is not here: a test certificate instead
         made.update(name=name, days=days)
         issue(TMP / "pki", name, "client", "20260101000000Z", "20360101000000Z")
-    monkeypatch.setattr(main.pki, "create_client", create)
-    monkeypatch.setattr(main.pki, "set_static_ip", lambda *args, **kwargs: None)
-    real_guest = main.pki.set_guest
-    monkeypatch.setattr(main.pki, "set_guest", lambda name, guest: (made.update(guest=guest) if name == "newbie_tg" else None, real_guest(name, guest)))
-    monkeypatch.setattr(main.mgmt, "kill", lambda name: "SUCCESS")
+    monkeypatch.setattr(pki, "create_client", create)
+    monkeypatch.setattr(pki, "set_static_ip", lambda *args, **kwargs: None)
+    real_guest = pki.set_guest
+    monkeypatch.setattr(pki, "set_guest", lambda name, guest: (made.update(guest=guest) if name == "newbie_tg" else None, real_guest(name, guest)))
+    monkeypatch.setattr(core.mgmt, "kill", lambda name: "SUCCESS")
     boss = lambda: {"id": 3003, "username": "Boss_TG", "first_name": "Boss"}
     def tap(data, sender=None):
         who = sender or boss()
@@ -2745,8 +2757,8 @@ def test_bot_admins_add_users_with_rights_and_manage_only_their_own(client, tele
         assert "Теперь гость" in tap("ug:" + key)["text"] and (TMP / "guests" / "alice").exists()
         assert "Теперь полный доступ" in tap("ug:" + key)["text"]
         renewed = []
-        monkeypatch.setattr(main.pki, "renew_client", lambda name, days=None: renewed.append((name, days)))
-        monkeypatch.setattr(main.relay, "renewed", lambda db, name, serial: None)
+        monkeypatch.setattr(pki, "renew_client", lambda name, days=None: renewed.append((name, days)))
+        monkeypatch.setattr(relay, "renewed", lambda db, name, serial: None)
         # A renewal runs from today: it never shortens the access (alice's runs to 2036).
         assert "дольше года" in tap("ux:" + key)["text"] and tap(f"ux:{key}:90") and api.notes[-1] == "Кнопка устарела" and renewed == []
         card = bot.admin.card
@@ -2754,7 +2766,7 @@ def test_bot_admins_add_users_with_rights_and_manage_only_their_own(client, tele
         assert labels(tap("ux:" + key))[:3] == ["30 дн.", "90 дн.", "1 год"]
         assert "Продлено" in tap(f"ux:{key}:90")["text"] and renewed == [("alice", 90)]
         revoked = []
-        monkeypatch.setattr(main.pki, "revoke_client", lambda name, reason=None: revoked.append((name, reason)))
+        monkeypatch.setattr(pki, "revoke_client", lambda name, reason=None: revoked.append((name, reason)))
         assert "Отозвать доступ alice?" in tap(f"ur:{key}")["text"] and revoked == []
         tap(f"ur:{key}:yes")
         assert revoked == [("alice", "Telegram")]
@@ -2779,10 +2791,10 @@ def test_bot_admins_add_users_with_rights_and_manage_only_their_own(client, tele
 
 def test_bot_admin_answers_requests_suspends_and_manages_devices(client, panel, telegram, monkeypatch):
     """2.16: a client asks the admin who added them; that admin answers, suspends, removes and issues."""
-    from app import main, telegram_bot, xray
+    from app import core, pki, telegram_bot, xray
     bot, api = telegram
     bot.admin_chat = 4242
-    monkeypatch.setattr(main.mgmt, "kill", lambda name: "SUCCESS")
+    monkeypatch.setattr(core.mgmt, "kill", lambda name: "SUCCESS")
     monkeypatch.setattr(xray, "ensure_rule", lambda tag: False)
     boss, other = {"id": 3003, "username": "Boss_TG", "first_name": "Boss"}, {"id": 7007, "username": "x_admin"}
     def tap(data, who=boss, message_id=None):
@@ -2792,8 +2804,8 @@ def test_bot_admin_answers_requests_suspends_and_manages_devices(client, panel, 
     index = (TMP / "pki" / "index.txt").read_text()
     def create(name, days, passphrase, static_ip):
         issue(TMP / "pki", name, "client", "20260101000000Z", "20360101000000Z")
-    monkeypatch.setattr(main.pki, "create_client", create)
-    monkeypatch.setattr(main.pki, "set_static_ip", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pki, "create_client", create)
+    monkeypatch.setattr(pki, "set_static_ip", lambda *args, **kwargs: None)
     client.post("/api/telegram/admins", json={"account": "@boss_tg"}, headers=H)
     client.post("/api/telegram/admins", json={"account": "7007"}, headers=H)
     client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
@@ -2876,18 +2888,19 @@ def test_bot_admin_answers_requests_suspends_and_manages_devices(client, panel, 
 
 def test_bot_owner_sees_the_server_restarts_once_and_hears_alerts(client, panel, telegram, monkeypatch):
     """2.17: the owner's home and server screen, a restart confirmed once, alerts after a minute down."""
-    from app import main
+    from app import __version__, bot_service, core
+    from app.mgmt import ManagementError
     bot, api = telegram
     bot.admin_chat = 4242
     owner, boss = {"id": 4242, "username": "the_admin", "first_name": "Owner"}, {"id": 3003, "username": "boss_tg"}
     def tap(data, who=owner, message_id=None):
         bot.handle_button(press(data, who["id"], who.get("username"), message_id=message_id) | {"from": who})
         return api.screen
-    live = main.collector.snapshot()
+    live = core.collector.snapshot()
     live.update(updated_at=int(time.time()), connected=True, relay_ready=True, clients=[{"cn": "alice", "proto": "udp"}])
-    monkeypatch.setattr(main.collector, "snapshot", lambda: live)
+    monkeypatch.setattr(core.collector, "snapshot", lambda: live)
     signals = []
-    monkeypatch.setattr(main.mgmt, "signal", lambda name: signals.append(name) or "SUCCESS: signal SIGTERM thrown")
+    monkeypatch.setattr(core.mgmt, "signal", lambda name: signals.append(name) or "SUCCESS: signal SIGTERM thrown")
     db.execute("DELETE FROM settings WHERE key IN ('telegram_health', 'telegram_mute')")
     db.execute("DELETE FROM telegram_screens")         # message ids of earlier tests' fakes would collide
     db.execute("INSERT INTO telegram_admins (telegram_id, added_at) VALUES (3003, 1)")
@@ -2900,7 +2913,7 @@ def test_bot_owner_sees_the_server_restarts_once_and_hears_alerts(client, panel,
         panel.xray_state = "stop"
         screen = tap("srv")
         assert "Xray: не работает" in screen["text"] and "\nТрафик сегодня: " in screen["text"]
-        assert f"Версия: {main.__version__}" in screen["text"] and labels(screen)[:2] == ["Перезапустить OpenVPN", "Перезапустить Xray"]
+        assert f"Версия: {__version__}" in screen["text"] and labels(screen)[:2] == ["Перезапустить OpenVPN", "Перезапустить Xray"]
         # Only the owner: not a bot admin, not a client.
         for data in ("srv", "rs:openvpn", "adm", "am:new", "bc", "mute"):
             tap(data, boss)
@@ -2927,7 +2940,7 @@ def test_bot_owner_sees_the_server_restarts_once_and_hears_alerts(client, panel,
         assert {"server_restart", "xray_restarted"} <= {e["kind"] for e in events if e["actor"] == "telegram:@the_admin"}
         # Alerts: a part down for a minute, once; unknown changes nothing; the buttons keep the alert.
         state = {"openvpn": True, "relay": None, "xray": True}
-        monkeypatch.setattr(main.BotAdmin, "health", staticmethod(lambda: dict(state)))
+        monkeypatch.setattr(bot_service.BotAdmin, "health", staticmethod(lambda: dict(state)))
         state["xray"] = False
         sent = len(api.sent)
         bot.watch_server()
@@ -2970,8 +2983,8 @@ def test_bot_owner_sees_the_server_restarts_once_and_hears_alerts(client, panel,
         assert len(api.sent) == sent and json.loads(db.get_setting("telegram_health"))["relay"]["since"] > time.time() - 60
         # A restart the management interface refuses says so.
         def refused(name):
-            raise main.ManagementError("connection refused")
-        monkeypatch.setattr(main.mgmt, "signal", refused)
+            raise ManagementError("connection refused")
+        monkeypatch.setattr(core.mgmt, "signal", refused)
         assert "Не получилось: OpenVPN не ответил: connection refused" in tap(data_of(tap("rs:openvpn"), "Да, перезапустить"))["text"]
         # An owner who is a client too sees the server above their own devices.
         client.put("/api/clients/alice/telegram", json={"username": "@the_admin"}, headers=H)
@@ -2986,7 +2999,7 @@ def test_bot_owner_sees_the_server_restarts_once_and_hears_alerts(client, panel,
 
 def test_bot_owner_manages_admins_limits_searches_and_broadcasts(client, telegram, monkeypatch):
     """2.17: admins and their limits from the bot, the owner's view of an admin's users, search, broadcast."""
-    from app import main, telegram_bot
+    from app import pki, telegram_bot
     bot, api = telegram
     bot.admin_chat = 4242
     owner, boss = {"id": 4242, "username": "the_admin", "first_name": "Owner"}, {"id": 3003, "username": "Boss_TG"}
@@ -2999,8 +3012,8 @@ def test_bot_owner_manages_admins_limits_searches_and_broadcasts(client, telegra
     index = (TMP / "pki" / "index.txt").read_text()
     def create(name, days, passphrase, static_ip):
         issue(TMP / "pki", name, "client", "20260101000000Z", "20360101000000Z")
-    monkeypatch.setattr(main.pki, "create_client", create)
-    monkeypatch.setattr(main.pki, "set_static_ip", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pki, "create_client", create)
+    monkeypatch.setattr(pki, "set_static_ip", lambda *args, **kwargs: None)
     db.execute("DELETE FROM telegram_screens")         # message ids of earlier tests' fakes would collide
     try:
         bot.handle(tg("/start", sender=4242, username="the_admin"))
@@ -3096,12 +3109,12 @@ def test_bot_owner_manages_admins_limits_searches_and_broadcasts(client, telegra
 
 
 def test_clients_list_counts_devices_now_and_configs(client, panel, monkeypatch):
-    from app import main, xray
+    from app import core, xray
     client.post("/api/clients/alice/xray-keys", json={}, headers=H)
-    live = main.collector.snapshot()
+    live = core.collector.snapshot()
     live["clients"] = [{"cn": "alice", "proto": "udp"}, {"cn": "alice", "proto": "tcp"}]
     live["relay"] = [{"client": "alice", "active": 4, "devices": 1}]
-    monkeypatch.setattr(main.collector, "snapshot", lambda: live)
+    monkeypatch.setattr(core.collector, "snapshot", lambda: live)
     monkeypatch.setattr(xray, "online", lambda: {"alice": 1})
     row = next(c for c in client.get("/api/clients").json()["clients"] if c["name"] == "alice")
     assert row["devices"]["vpn"] == 2 and row["devices"]["relay"] == 1 and row["devices"]["xray"] == 1
@@ -3287,7 +3300,7 @@ def test_a_profile_that_cannot_be_signed_holds_no_place(client, bound, monkeypat
 
 
 def test_a_waiting_second_fetch_gets_the_file_when_the_first_fails(client, panel, monkeypatch):
-    from app import main, xray
+    from app import share_links, xray
     token = share_token(client, "xray")
     real, go, calls = xray.link, threading.Event(), []
 
@@ -3301,18 +3314,18 @@ def test_a_waiting_second_fetch_gets_the_file_when_the_first_fails(client, panel
 
     def second():
         time.sleep(0.3)
-        return main.share_content(token, "alice", "xray", Peer)
+        return share_links.share_content(token, "alice", "xray", Peer)
 
     def fail_first():
         time.sleep(0.8)
         go.set()
-    (_, first), (content, error), _ = run_threads(lambda: main.share_content(token, "alice", "xray", Peer), second, fail_first)
+    (_, first), (content, error), _ = run_threads(lambda: share_links.share_content(token, "alice", "xray", Peer), second, fail_first)
     assert isinstance(first, pki.PkiError) and error is None, error
     assert content.startswith(b"vless://") and len(panel.clients) == 1
 
 
 def test_a_link_whose_first_fetch_died_works_again_later(client, panel, monkeypatch):
-    from app import main, xray
+    from app import share_links, xray
     token = share_token(client, "xray")
     real, stuck, calls = xray.link, threading.Event(), []
 
@@ -3323,11 +3336,11 @@ def test_a_link_whose_first_fetch_died_works_again_later(client, panel, monkeypa
             raise pki.PkiError("gone")
         return real(db_, name)
     monkeypatch.setattr(xray, "link", link)
-    first = threading.Thread(target=run_threads, args=(lambda: main.share_content(token, "alice", "xray", Peer),))
+    first = threading.Thread(target=run_threads, args=(lambda: share_links.share_content(token, "alice", "xray", Peer),))
     first.start()
     time.sleep(0.3)
     try:
-        monkeypatch.setattr(main, "time", Later(300))
+        monkeypatch.setattr(share_links, "time", Later(300))
         again = client.get(f"/p/{token}/download")
         assert again.status_code == 200 and "vless://" in again.text
     finally:
@@ -3338,20 +3351,20 @@ def test_a_link_whose_first_fetch_died_works_again_later(client, panel, monkeypa
 
 
 def test_a_served_link_stays_spent_after_its_grace(client, panel, monkeypatch):
-    from app import main
+    from app import share_links
     token = share_token(client, "xray")
     assert client.get(f"/p/{token}/download").status_code == 200
     db.execute("UPDATE share_tokens SET served_until = ? WHERE served_until IS NOT NULL", (int(time.time()) - 1,))
     db.rollup()
-    monkeypatch.setattr(main, "time", Later(300))
+    monkeypatch.setattr(share_links, "time", Later(300))
     assert client.get(f"/p/{token}/download").status_code == 404 and len(panel.clients) == 1
 
 
 def test_a_reused_name_starts_with_the_default_number_and_no_devices(client, monkeypatch):
-    from app import configs, main
+    from app import configs, pki
     for stub in ("create_client", "set_guest", "set_static_ip"):
-        monkeypatch.setattr(main.pki, stub, lambda *args, **kwargs: None)
-    monkeypatch.setattr(main.pki, "list_clients", lambda *args, **kwargs: {})
+        monkeypatch.setattr(pki, stub, lambda *args, **kwargs: None)
+    monkeypatch.setattr(pki, "list_clients", lambda *args, **kwargs: {})
     configs.set_override(db, "carol", 5)
     # The earlier carol was revoked outside the UI (bin/revoke.sh): her phone was never removed here.
     db.execute("INSERT INTO relay_devices (id, client_name, code_hash, created_at, expires_at, enrolled_at, fingerprint) "
@@ -3367,7 +3380,8 @@ def test_a_reused_name_starts_with_the_default_number_and_no_devices(client, mon
 
 
 def test_acme_slows_down_a_flood_but_never_a_phone(client, bound, tmp_path):
-    from app import configs, main
+    from app import configs
+    from app.api import acme as acme_api
     configs.set_override(db, "alice", 10)
     try:
         for i in range(4):          # four phones behind one address, one after another
@@ -3378,13 +3392,14 @@ def test_acme_slows_down_a_flood_but_never_a_phone(client, bound, tmp_path):
         assert limited and limited[0].json()["type"] == "urn:ietf:params:acme:error:rateLimited"
         assert int(limited[0].headers["retry-after"]) > 0 and limited[0].headers["replay-nonce"]
     finally:
-        limiter = getattr(main, "acme_limiter", None)
+        limiter = getattr(acme_api, "acme_limiter", None)
         if limiter:
             limiter._state.clear()
 
 
 def test_two_phones_finishing_at_once_get_one_place(client, bound, tmp_path, monkeypatch):
-    from app import configs, main, relay_devices
+    from app import configs, relay_devices
+    from app.api import acme as acme_api
     finals = []
     for i in range(2):
         _, code, device = bound_download(client)
@@ -3398,7 +3413,7 @@ def test_two_phones_finishing_at_once_get_one_place(client, bound, tmp_path, mon
     configs.set_override(db, "alice", 1)        # one place left for the two phones
     issue = relay_devices.issue
     monkeypatch.setattr(relay_devices, "issue", lambda *args: (time.sleep(0.3), issue(*args))[1])
-    results = run_threads(*[lambda r=r, b=b: main.acme_handle(r, b) for r, b in finals])
+    results = run_threads(*[lambda r=r, b=b: acme_api.acme_handle(r, b) for r, b in finals])
     assert sorted(e is None for _, e in results) == [False, True], results
     assert relay_devices.active_count(db, "alice") == 1
 
@@ -3446,10 +3461,11 @@ def test_devices_not_seen_for_the_set_days_are_removed(client):
 
 
 def test_a_phone_unused_for_the_set_days_loses_its_profile(client, bound, tmp_path, monkeypatch):
-    from app import main
+    from app import core
+    from app.api import devices as devices_api
     notes = []
-    monkeypatch.setattr(main.bot, "notify_admin", notes.append)
-    monkeypatch.setattr(type(main.bot), "configured", property(lambda self: True))
+    monkeypatch.setattr(core.bot, "notify_admin", notes.append)
+    monkeypatch.setattr(type(core.bot), "configured", property(lambda self: True))
     assert client.get("/api/relay/settings").json()["inactive_days"] == 30
     for wrong in (-1, 366):
         assert client.put("/api/relay/settings", json={"inactive_days": wrong}, headers=H).status_code == 422
@@ -3458,21 +3474,21 @@ def test_a_phone_unused_for_the_set_days_loses_its_profile(client, bound, tmp_pa
     token, fp = "Bearer device:" + device, fingerprint(chain)
     db.execute("UPDATE relay_devices SET enrolled_at = enrolled_at - 31 * 86400 WHERE id = ?", (device,))
     assert client.put("/api/relay/settings", json={"inactive_days": 0}, headers=H).json()["inactive_days"] == 0
-    main.expire_relay_devices()
+    devices_api.expire_relay_devices()
     assert relay.authorize(db, token, device=fp) and notes == []        # 0 = off
     assert client.put("/api/relay/settings", json={"inactive_days": 30}, headers=H).status_code == 200
     told = []
-    monkeypatch.setattr(main.bot, "notify_client", lambda name, text: told.append((name, text)) or True)
+    monkeypatch.setattr(core.bot, "notify_client", lambda name, text: told.append((name, text)) or True)
     db.execute("DELETE FROM relay_sessions WHERE client_name = 'quiet-check'")
     if (db.one("SELECT MAX(last_seen) AS t FROM relay_sessions")["t"] or 0) < time.time() - 86400:
-        main.expire_relay_devices()                                     # the relay reported nothing for a day
+        devices_api.expire_relay_devices()                                     # the relay reported nothing for a day
         assert relay.authorize(db, token, device=fp) and notes == [] and told == []
     now = int(time.time())
     db.execute("INSERT INTO relay_sessions (id, grp, client_name, credential_id, transport, started_at, last_seen, "
                "sampled_at, active, accepted, denied, failed, bytes_up, bytes_down, uncounted) "
                "VALUES ('quiet-check', 'quiet-check', 'quiet-check', 'x', 'http2', ?, ?, ?, 0, 1, 0, 0, 0, 0, 0)", (now, now, now))
     try:
-        main.expire_relay_devices()
+        devices_api.expire_relay_devices()
     finally:
         db.execute("DELETE FROM relay_sessions WHERE client_name = 'quiet-check'")
     assert relay.authorize(db, token, device=fp) is None
@@ -3557,13 +3573,14 @@ def test_mail_settings_keep_the_password_write_only(client):
 
 
 def test_keys_go_by_email_with_one_time_links(client, monkeypatch):
-    from app import main
+    from app import bot_service, telegram_bot
+    from app.settings import settings
     smtp = FakeSmtp()
     try:
         assert client.post("/api/clients/alice/email", json={"to": "a@example.test", "kinds": ["openvpn"]}, headers=H).status_code == 400   # not set up
         client.put("/api/mail/settings", json={"host": "127.0.0.1", "port": smtp.port, "security": "none",
                                                "sender": "vpn@example.test"}, headers=H)
-        monkeypatch.setattr(main.settings, "profile_base_url", "https://get.example.test")
+        monkeypatch.setattr(settings, "profile_base_url", "https://get.example.test")
         assert client.post("/api/clients/alice/email", json={"to": "not-an-address", "kinds": ["openvpn"]}, headers=H).status_code == 400
         assert client.post("/api/clients/old/email", json={"to": "a@example.test", "kinds": ["openvpn"]}, headers=H).status_code == 400   # expired
         r = client.post("/api/clients/alice/email", json={"to": "Alice@Example.TEST", "kinds": ["openvpn"], "hours": 24}, headers=H)
@@ -3586,10 +3603,10 @@ def test_keys_go_by_email_with_one_time_links(client, monkeypatch):
         events = db.query("SELECT detail FROM events WHERE kind = 'keys_emailed' AND client_name = 'alice'")
         assert events and "Alice@example.test" in events[-1]["detail"]
         # From the bot: every kind the client may use, through the same path.
-        sent = main.BotAdmin().email("alice", "b@example.test", {"username": "telegram:@owner"})
+        sent = bot_service.BotAdmin().email("alice", "b@example.test", {"username": "telegram:@owner"})
         assert sent["sent"][0] == "openvpn" and smtp.messages[-1]["to"] == ["b@example.test"]
-        with pytest.raises(main.telegram_bot.Refused):
-            main.BotAdmin().email("alice", "nope", {"username": "telegram:@owner"})
+        with pytest.raises(telegram_bot.Refused):
+            bot_service.BotAdmin().email("alice", "nope", {"username": "telegram:@owner"})
     finally:
         smtp.close()
         db.execute("DELETE FROM settings WHERE key = 'mail'")
