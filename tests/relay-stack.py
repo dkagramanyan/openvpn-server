@@ -176,7 +176,7 @@ def main():
         else: raise RuntimeError("PostgreSQL did not become ready")
         # Host fixtures and production containers use the actual restricted app role.
         os.environ["OVPN_DATABASE_URL"] = "postgresql://openvpn:" + app_password + "@127.0.0.1:" + published(postgres, 5432) + "/openvpn"
-        import test_api as fixture
+        from api import env as fixture      # the API tests' throwaway PKI, environment and database
         container_dsn = "postgresql://openvpn:" + app_password + "@postgres/openvpn"
         policy_dsn = "postgresql://relay_policy:" + policy_password + "@postgres/openvpn"
         relay = run("relay", "-p", "127.0.0.1::8080", "-e", "RELAY_TRUSTED_PROXIES=" + subnet,

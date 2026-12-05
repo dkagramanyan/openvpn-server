@@ -48,6 +48,14 @@ jobs:
       - run: sudo unshare --net env GUEST_PORTAL_NETNS_TEST=1 bash tests/guest-portal-network.sh
       - run: tests/e2e/run.sh
 
+  upgrade:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0        # the release to upgrade from (tag v3.0.0)
+      - run: tests/e2e/upgrade.sh
+
   parity:
     runs-on: ubuntu-latest
     steps:

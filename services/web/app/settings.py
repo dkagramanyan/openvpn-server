@@ -24,6 +24,8 @@ class Settings:
         self.database_url = _env("OVPN_DATABASE_URL", "")
         self.database_schema = _env("OVPN_DATABASE_SCHEMA", "public")
         self.server_conf = self.openvpn_dir / "server.conf"
+        # The checkout's Compose file and .env, mounted read only for the backup archives.
+        self.host_dir = Path(_env("OVPN_HOST_DIR", "/opt/host"))
         self.network_file = self.openvpn_dir / "config/network/settings.conf"
         self.vars_template = self.openvpn_dir / "config" / "easy-rsa.vars"
         self.clients_dir = self.openvpn_dir / "clients"

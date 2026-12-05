@@ -1,3 +1,16 @@
+# Runtime state: ./data (see docker-compose.yml). The folders before 4.0 kept it in the checkout
+# root; they stay ignored so a leftover copy is never committed.
+/data/
+/pki/
+/clients/
+/staticclients/
+/suspended/
+/guests/
+/db/
+/log/
+/fw-rules.sh
+/config/easy-rsa.vars
+
 .DS_Store
 .env
 config/management.pw

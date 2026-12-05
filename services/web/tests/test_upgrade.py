@@ -54,8 +54,9 @@ if (os.environ['FAIL_STAGE'] == 'build' and args[:2] == ['compose','build']) or 
     assert 'OVPN_PUBLIC_HOST=existing.example.com' in content
     assert '127.0.0.1:8447/api/relay/authorize' in content
     assert (tmp_path / '.env').stat().st_mode & 0o777 == 0o600
-    assert (tmp_path / 'server.conf').is_file()
-    assert (tmp_path / 'config/client.conf').is_file()
+    assert (tmp_path / 'data/server.conf').is_file()
+    assert (tmp_path / 'data/config/client.conf').is_file()
+    assert all((tmp_path / 'data' / name).is_dir() for name in ('log', 'pki', 'xui', 'config/network', 'relay-tls'))
     subprocess.run([sys.executable, str(tmp_path / 'scripts/setup-env.py')], check=True, capture_output=True)
     assert (tmp_path / '.env').read_text() == content
     assert 'existing-db-secret' not in result.stdout + result.stderr

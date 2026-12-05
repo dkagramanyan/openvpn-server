@@ -2,12 +2,10 @@
 # Runs inside the Docker-in-Docker container started by run.sh.
 set -euo pipefail
 cd /srv/openvpn
-cp services/openvpn/defaults/server.conf server.conf
-cp services/openvpn/defaults/client.conf config/client.conf
 
 say()  { printf '\n== %s\n' "$*"; }
 fail() { printf '\nFAILED: %s\n' "$*" >&2; docker compose logs --tail 40 2>&1 | sed 's/^/    /' >&2; exit 1; }
-api()  { docker exec openvpn-ui python /etc/openvpn/tests/e2e/api.py "$@"; }
+api()  { docker exec -i openvpn-ui python - "$@" < tests/e2e/api.py; }
 
 NET=172.30.0          # clients; the server is reached at its gateway
 [ -c /dev/net/tun ] || { mkdir -p /dev/net; mknod /dev/net/tun c 10 200; }
@@ -18,16 +16,29 @@ docker network create --subnet $NET.0/24 e2e >/dev/null
 
 # No relay TLS files: the default HTTP/2 backend must start without them.
 
+printf 'OPENVPN_ADMIN_PASSWORD=e2e-password\nOVPN_PUBLIC_HOST=%s\n' "$NET.1" > .env
+setup_env() { docker run --rm -v /srv/openvpn:/etc/openvpn --entrypoint python openvpn-ui:local /etc/openvpn/scripts/setup-env.py; }
+
+say "The state lives in data/; without it nothing starts"
+setup_env >/dev/null           # passwords in .env, and data/ with the folders Compose mounts
+mv data /srv/data-away
+docker compose up -d --no-build >/srv/no-data.log 2>&1 && fail "the stack started without data/"
+[ ! -e data ] || fail "starting without data/ made a data/ folder"
+docker compose down >/dev/null 2>&1
+mv /srv/data-away data
+# The 3.x layout (state in the checkout root) is refused, not mixed with a new data/.
+mv data /srv/data-away && mkdir pki
+setup_env >/dev/null 2>&1 && fail "setup-env made a new data/ next to a 3.x state"
+rmdir pki && mv /srv/data-away data
+echo "    no data/: refused; a 3.x root: refused"
+
 # Test settings: a short keepalive so a vanished client times out quickly, and
 # OpenVPN's own mssfix off so that the firewall's clamp is what gets measured.
-sed -i 's/^keepalive .*/keepalive 2 6/' server.conf
-echo 'mssfix 0' >> server.conf
+sed -i 's/^keepalive .*/keepalive 2 6/' data/server.conf
+echo 'mssfix 0' >> data/server.conf
 # Synthetic test networks; production configuration is entered through the UI.
-sed -i 's/1.1.1.1/192.0.2.1/g' server.conf
-printf 'push "route 192.0.2.0 255.255.255.0"\npush "route 203.0.113.0 255.255.255.0"\npush "route 198.51.100.4 255.255.255.255"\n' >> server.conf
-printf 'OPENVPN_ADMIN_PASSWORD=e2e-password\nOVPN_PUBLIC_HOST=%s\n' "$NET.1" > .env
-
-docker run --rm -v /srv/openvpn:/etc/openvpn --entrypoint python openvpn-ui:local /etc/openvpn/scripts/setup-env.py
+sed -i 's/1.1.1.1/192.0.2.1/g' data/server.conf
+printf 'push "route 192.0.2.0 255.255.255.0"\npush "route 203.0.113.0 255.255.255.0"\npush "route 198.51.100.4 255.255.255.255"\n' >> data/server.conf
 
 # grep -q leaves at the first match; the command before it in the pipeline can then fail on its
 # closed output, and with pipefail the whole check fails although the line is there
@@ -79,11 +90,11 @@ reaches()  { docker exec "$1" wget -qO /dev/null -T 4 "http://$2/" 2>/dev/null; 
 fw()       { docker exec openvpn iptables "$@"; }
 
 say "Migrate an existing SQLite deployment to PostgreSQL"
-docker run --rm -i -v /srv/openvpn:/etc/openvpn -e PYTHONPATH=/etc/openvpn/ui/tests --entrypoint python openvpn-ui:local - <<'PYCODE'
+docker run --rm -i -v /srv/openvpn/data:/etc/openvpn -v /srv/openvpn/services/web/tests:/tests:ro -e PYTHONPATH=/tests --entrypoint python openvpn-ui:local - <<'PYCODE'
 import sqlite3
 from pathlib import Path
 from app.auth import hash_password
-LEGACY = Path('/etc/openvpn/ui/tests/fixtures/legacy.sql').read_text()
+LEGACY = Path('/tests/fixtures/legacy.sql').read_text()
 path = Path('/etc/openvpn/db/openvpn-ui.db')
 path.parent.mkdir(exist_ok=True)
 with sqlite3.connect(path) as db:
@@ -91,10 +102,10 @@ with sqlite3.connect(path) as db:
     db.execute('INSERT INTO users(username,password_hash,created_at) VALUES(?,?,?)', ('admin', hash_password('e2e-password'), 100))
     db.execute("INSERT INTO settings VALUES('legacy-preserved','yes')")
 PYCODE
-LEGACY_HASH=$(sha256sum db/openvpn-ui.db)
+LEGACY_HASH=$(sha256sum data/db/openvpn-ui.db)
 docker compose up -d --wait postgres
 docker compose run --rm --no-deps --entrypoint python openvpn-ui -m app.migrate_db import
-[ "$LEGACY_HASH" = "$(sha256sum db/openvpn-ui.db)" ] || fail "migration modified the legacy source"
+[ "$LEGACY_HASH" = "$(sha256sum data/db/openvpn-ui.db)" ] || fail "migration modified the legacy source"
 
 say "Start the service"
 # Connection accounting is a host setting: here the Docker-in-Docker container is the host.
@@ -257,12 +268,12 @@ docker exec openvpn test -e /tmp/openvpn-leases/10.8.0.100 || fail "the lease of
 say "The ends of the clients' connections are recorded with their bytes"
 # A closed TCP connection is forgotten (and reported) after TIME_WAIT, up to two minutes.
 for _ in $(seq 180); do
-    grep -qE 'src=10\.8\.0\.[0-9]+ dst=[0-9.]+ sport=[0-9]+ dport=8000 packets=[0-9]+ bytes=[1-9]' log/flows.log 2>/dev/null && break
+    grep -qE 'src=10\.8\.0\.[0-9]+ dst=[0-9.]+ sport=[0-9]+ dport=8000 packets=[0-9]+ bytes=[1-9]' data/log/flows.log 2>/dev/null && break
     sleep 1
 done
-grep -qE 'src=10\.8\.0\.[0-9]+ dst=[0-9.]+ sport=[0-9]+ dport=8000 packets=[0-9]+ bytes=[1-9]' log/flows.log \
-    || fail "no connection of a VPN client in log/flows.log"
-! grep -qvE 'src=10\.8\.0\.' log/flows.log || fail "log/flows.log holds connections that are not VPN clients'"
+grep -qE 'src=10\.8\.0\.[0-9]+ dst=[0-9.]+ sport=[0-9]+ dport=8000 packets=[0-9]+ bytes=[1-9]' data/log/flows.log \
+    || fail "no connection of a VPN client in data/log/flows.log"
+! grep -qvE 'src=10\.8\.0\.' data/log/flows.log || fail "data/log/flows.log holds connections that are not VPN clients'"
 
 say "At most OVPN_MAX_DEVICES connections per certificate"
 docker rm -f alice-phone alice-laptop gina-phone carl-pc >/dev/null
@@ -278,11 +289,11 @@ sleep 15                                # every session closed and recorded befo
 
 say "Backups: the UI's archive and the script's directory copy"
 api backup
-ARCHIVE=$(ls backups/openvpn-backup-*.tar.gz | tail -1)     # the first one was written by the daily task
-[ "$(ls backups | wc -l)" -ge 2 ] || fail "the daily backup task wrote no archive"
-docker exec openvpn-ui bash /etc/openvpn/scripts/backup.sh -y -b /etc/openvpn /etc/openvpn/.test-directory-backup | sed 's/^/    /'
+ARCHIVE=data/$(cd data && ls backups/openvpn-backup-*.tar.gz | tail -1)     # the first one was written by the daily task
+[ "$(ls data/backups | wc -l)" -ge 2 ] || fail "the daily backup task wrote no archive"
+docker exec -i openvpn-ui bash -s -- -y -b /etc/openvpn /etc/openvpn/.test-directory-backup < scripts/backup.sh | sed 's/^/    /'
 docker cp openvpn-ui:/etc/openvpn/.test-directory-backup /srv/copy
-rm -rf .test-directory-backup
+rm -rf data/.test-directory-backup
 [ -s /srv/copy/db/openvpn-ui.pgdump ] || fail "the directory backup has no clean database copy"
 [ -f /srv/copy/pki/private/ca.key ] && [ -d /srv/copy/guests ] || fail "the directory backup is incomplete"
 api summary > /srv/e2e/before.json
@@ -292,11 +303,11 @@ docker stop -t 30 openvpn >/dev/null
 docker logs --tail 5 openvpn 2>&1 | has 'OpenVPN stopped (exit code 0)' && [ "$(docker inspect -f '{{.State.ExitCode}}' openvpn)" = 0 ] \
     || fail "a stop signal did not shut OpenVPN down cleanly"
 docker compose down -v 2>&1 | sed 's/^/    /'
-rm -rf pki/* clients/* staticclients/* guests db/openvpn-ui.db* config/management.pw .env
+rm -rf data/pki/* data/clients/* data/staticclients/* data/guests data/db/openvpn-ui.db* data/config/management.pw .env
 restore() { docker run --rm -v /srv:/srv --entrypoint bash openvpn-server:local /srv/openvpn/scripts/backup.sh -y -r /srv/openvpn "$1" | sed 's/^/    /'; }
 restore /srv/openvpn/no-such-backup && fail "a restore from nothing must not succeed"
 restore "/srv/openvpn/$ARCHIVE"
-[ -f .env ] && [ -f pki/private/ca.key ] || fail "the restore left files missing"
+[ -f .env ] && [ -f data/pki/private/ca.key ] && [ -d data/guests ] || fail "the restore left files missing"
 docker compose up -d --wait postgres
 docker compose run --rm --no-deps --entrypoint python openvpn-ui -m app.migrate_db import
 up
@@ -313,24 +324,24 @@ docker run --rm -v /srv/e2e:/k --entrypoint age-keygen openvpn-ui:local -o /k/ba
 echo "OVPN_BACKUP_RECIPIENT=$(grep -o 'age1[a-z0-9]*' /srv/e2e/backup-key.txt)" >> .env
 up
 api backup
-SEALED=$(ls backups/openvpn-backup-*.tar.gz.age | tail -1)
+SEALED=data/$(cd data && ls backups/openvpn-backup-*.tar.gz.age | tail -1)
 gzip -t "$SEALED" 2>/dev/null && fail "the archive is not encrypted"
 restore_to() { docker run --rm -v /srv:/srv --entrypoint bash openvpn-ui:local /srv/openvpn/scripts/backup.sh -y "$@" 2>&1 | sed 's/^/    /'; }
 restore_to -r /srv/unsealed "/srv/openvpn/$SEALED" && fail "an encrypted archive must not open without the key"
 mkdir -p /srv/unsealed
 restore_to -i /srv/e2e/backup-key.txt -r /srv/unsealed "/srv/openvpn/$SEALED"
-cmp pki/private/ca.key /srv/unsealed/pki/private/ca.key || fail "the decrypted archive does not hold the CA key"
+cmp data/pki/private/ca.key /srv/unsealed/pki/private/ca.key || fail "the decrypted archive does not hold the CA key"
 [ -s /srv/unsealed/db/openvpn-ui.pgdump ] || fail "the decrypted archive has no database"
 
 say "A first start that was interrupted after the CA was built"
 docker compose down 2>&1 | sed 's/^/    /'
-rm -rf pki/* config/management.pw
-docker run --rm -v /srv/openvpn:/etc/openvpn -w /etc/openvpn --entrypoint bash openvpn-server:local -c '
+rm -rf data/pki/* data/config/management.pw
+docker run --rm -v /srv/openvpn/data:/etc/openvpn -w /etc/openvpn --entrypoint bash openvpn-server:local -c '
     export EASYRSA_BATCH=1
     EASYRSA_PKI=/tmp/pki /usr/share/easy-rsa/easyrsa init-pki >/dev/null && cp -a /tmp/pki/. pki/ && cp config/easy-rsa.vars pki/vars
     EASYRSA_PKI=/etc/openvpn/pki /usr/share/easy-rsa/easyrsa build-ca nopass >/dev/null 2>&1'
-[ -f pki/ca.crt ] && [ ! -e pki/issued/server.crt ] || fail "could not prepare a PKI with only a CA"
+[ -f data/pki/ca.crt ] && [ ! -e data/pki/issued/server.crt ] || fail "could not prepare a PKI with only a CA"
 up
-[ -f pki/issued/server.crt ] || fail "the server certificate was not built"
+[ -f data/pki/issued/server.crt ] || fail "the server certificate was not built"
 
 printf '\nEND-TO-END TEST PASSED\n'

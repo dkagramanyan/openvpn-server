@@ -100,6 +100,8 @@ def build_env():
 
 build_env()
 
+from app.core import db  # noqa: E402,F401  (after build_env; tests/relay-stack.py uses env.db)
+
 
 from app.core import db  # noqa: E402
 

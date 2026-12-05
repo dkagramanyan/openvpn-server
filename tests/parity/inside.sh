@@ -41,8 +41,9 @@ say "Networks and destinations"
 mkdir -p $WORK $OUT/out
 cp -a $SRC/. $WORK/
 cd $WORK
-cp services/openvpn/defaults/server.conf server.conf
-cp services/openvpn/defaults/client.conf config/client.conf
+mkdir -p data/config
+cp services/openvpn/defaults/server.conf data/server.conf
+cp services/openvpn/defaults/client.conf data/config/client.conf
 cp tests/parity/report.py $OUT/
 # "@HOST@": an address of the server that is neither its LAN's nor its tunnel's.
 sed "s/@HOST@/$(ip -4 -o addr show eth0 | awk '{print $4}' | cut -d/ -f1)/" tests/parity/cases.json > $OUT/cases.json
@@ -83,7 +84,7 @@ nslookup inet.test $DNS >/dev/null 2>&1 || fail "the test DNS server does not an
 say "Start the service"
 # The relay resolves names with its host's resolver; in production that is the LAN DNS
 # server, the one the VPN pushes to its clients.
-sed -i "s/1\.1\.1\.1/$DNS/g" server.conf
+sed -i "s/1\.1\.1\.1/$DNS/g" data/server.conf
 printf 'OPENVPN_ADMIN_PASSWORD=e2e-password\nOVPN_PUBLIC_HOST=%s\n' "$NET.1" > .env
 # The mobile-path comparison reads every flow's line in the relay's log.
 [ -z "${PARITY_MOBILE:-}" ] || echo APPLE_RELAY_DEBUG=1 >> .env
@@ -91,11 +92,11 @@ printf 'OPENVPN_ADMIN_PASSWORD=e2e-password\nOVPN_PUBLIC_HOST=%s\n' "$NET.1" > .
 for setting in ${PARITY_RELAY_ENV:-}; do echo "$setting" >> .env; done
 docker run --rm -v $WORK:/etc/openvpn --entrypoint python openvpn-ui:local /etc/openvpn/scripts/setup-env.py
 # The relay's own certificate: HTTP/2 and HTTP/3 straight from the devices on :8443.
-mkdir -p relay-tls
-docker run --rm -v $WORK/relay-tls:/tls --entrypoint openssl openvpn-server:local req -x509 -newkey ec \
+mkdir -p data/relay-tls
+docker run --rm -v $WORK/data/relay-tls:/tls --entrypoint openssl openvpn-server:local req -x509 -newkey ec \
     -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=relay.test -addext subjectAltName=DNS:relay.test \
     -keyout /tls/privkey.pem -out /tls/fullchain.pem 2>/dev/null
-chmod 644 relay-tls/*.pem
+chmod 644 data/relay-tls/*.pem
 echo "nameserver $DNS" > /etc/resolv.conf
 # Only what the test uses: OpenVPN, the UI, the relay and its policy service, PostgreSQL.
 docker compose up -d --no-build openvpn apple-relay 2>&1 | sed 's/^/    /'
@@ -109,7 +110,7 @@ done
 [ -n "${up:-}" ] || fail "OpenVPN, UI or Apple relay did not come up"
 
 say "A full-access client and a guest, each with an OpenVPN profile and a relay credential"
-api() { docker exec openvpn-ui python /etc/openvpn/tests/e2e/api.py "$@"; }
+api() { docker exec -i openvpn-ui python - "$@" < tests/e2e/api.py; }
 api create fiona
 api create gina guest
 api profile fiona > $OUT/fiona.ovpn

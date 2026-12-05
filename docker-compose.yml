@@ -2,6 +2,11 @@
 # it stays the same whatever the checkout folder is called.
 name: openvpn-server
 
+# Runtime state (PKI, profiles, settings, logs, the 3x-ui database, backups) lives in ./data,
+# made by scripts/setup-env.py (a new server) or scripts/move-to-data.py (an upgrade from 3.x).
+# Its mounts never create a missing folder: without ./data nothing starts, rather than a new,
+# empty server with a new CA.
+
 x-logging: &logging
   driver: json-file
   options: { max-size: "10m", max-file: "3" }
@@ -15,13 +20,13 @@ services:
       relay-policy: {condition: service_healthy}
     environment:
       # HTTP/2 always serves (through the gateway); HTTP/3 starts by itself
-      # once relay-tls/ holds the certificate. Old values http2 / http3 still work.
+      # once data/relay-tls/ holds the certificate. Old values http2 / http3 still work.
       RELAY_TRANSPORT: ${APPLE_RELAY_TRANSPORT:-http2+http3}
       RELAY_HTTP2_BIND: ${APPLE_RELAY_HTTP2_BIND:-:8444}
       RELAY_TRUSTED_PROXIES: ${APPLE_RELAY_TRUSTED_PROXIES:-127.0.0.1/32 ::1/128}
       RELAY_BIND: ${APPLE_RELAY_BIND:-:8443}
       # HTTP/2 straight from the devices over TLS (TCP of the same port as HTTP/3's
-      # UDP), with the certificate in relay-tls/. "off": HTTP/2 only through the gateway.
+      # UDP), with the certificate in data/relay-tls/. "off": HTTP/2 only through the gateway.
       RELAY_HTTP2_TLS_BIND: ${APPLE_RELAY_HTTP2_TLS_BIND:-:8443}
       RELAY_MAX_FLOWS: ${APPLE_RELAY_MAX_FLOWS:-2048}
       RELAY_MAX_FLOWS_PER_CLIENT: ${APPLE_RELAY_MAX_FLOWS_PER_CLIENT:-512}
@@ -46,8 +51,8 @@ services:
       RELAY_DEBUG: ${APPLE_RELAY_DEBUG:-}
     # The certificate for HTTP/3 and direct HTTP/2 (relay-cert keeps it renewed).
     volumes:
-      - ${APPLE_RELAY_TLS_DIR:-./relay-tls}:/tls:ro
-      - ./config/network:/etc/relay-network:ro
+      - { type: bind, source: "${APPLE_RELAY_TLS_DIR:-./data/relay-tls}", target: /tls, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: ./data/config/network, target: /etc/relay-network, read_only: true, bind: { create_host_path: false } }
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     read_only: true
@@ -75,10 +80,10 @@ services:
       SELECTELV2_PASSWORD: ${SELECTELV2_PASSWORD:-}
     volumes:
       - ./services/relay-cert/relay-cert.sh:/app/relay-cert.sh:ro
-      - ./config/acme:/data
-      - ${APPLE_RELAY_TLS_DIR:-./relay-tls}:/tls
+      - { type: bind, source: ./data/config/acme, target: /data, bind: { create_host_path: false } }
+      - { type: bind, source: "${APPLE_RELAY_TLS_DIR:-./data/relay-tls}", target: /tls, bind: { create_host_path: false } }
     cap_drop: [ALL]
-    # write into relay-tls/ whoever owns it, and hand the files to the relay's user
+    # write into data/relay-tls/ whoever owns it, and hand the files to the relay's user
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     security_opt: [no-new-privileges:true]
     read_only: true
@@ -86,7 +91,7 @@ services:
     logging: *logging
     restart: unless-stopped
 
-  # Signs Apple relay profiles with the relay's Let's Encrypt certificate (relay-tls/, kept
+  # Signs Apple relay profiles with the relay's Let's Encrypt certificate (data/relay-tls/, kept
   # renewed by relay-cert), so iPhones show them as verified. Listens on loopback only; the UI
   # calls it at http://127.0.0.1:8085/internal/relay-sign with RELAY_PROFILE_SIGNING_TOKEN.
   # Start it with: docker compose --profile profile-signing up -d
@@ -95,7 +100,7 @@ services:
     build: { context: ., dockerfile: services/signer/Dockerfile }
     profiles: [profile-signing]
     network_mode: host
-    user: "65532:65532"           # the owner of relay-tls/ (mode 0600)
+    user: "65532:65532"           # the owner of data/relay-tls/ (mode 0600)
     environment:
       PROFILE_SIGNER_LISTEN: ${PROFILE_SIGNER_LISTEN:-127.0.0.1:8085}
       PROFILE_SIGNER_TOKEN: ${RELAY_PROFILE_SIGNING_TOKEN:-}
@@ -107,7 +112,7 @@ services:
       PROFILE_SIGNER_RELAY_URL: ${APPLE_RELAY_URL:-https://${RELAY_CERT_DOMAIN:-}:8443}
       PROFILE_SIGNER_ACME_DIRECTORY: ${PROFILE_SIGNER_ACME_DIRECTORY:-${OVPN_PROFILE_BASE_URL:-}/acme/directory}
     volumes:
-      - ${APPLE_RELAY_TLS_DIR:-./relay-tls}:/tls:ro
+      - { type: bind, source: "${APPLE_RELAY_TLS_DIR:-./data/relay-tls}", target: /tls, read_only: true, bind: { create_host_path: false } }
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     read_only: true
@@ -130,7 +135,7 @@ services:
       XUI_SKIP_HSTS: "true"                  # HTTPS is the reverse proxy's; no HSTS for the shared hostname
     volumes:
       - ./services/xui/start.sh:/opt/xui-start.sh:ro
-      - ./xui:/etc/x-ui
+      - { type: bind, source: ./data/xui, target: /etc/x-ui, bind: { create_host_path: false } }
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]              # an inbound on port 443
     security_opt: [no-new-privileges:true]
@@ -161,8 +166,8 @@ services:
       # OVPN_STRICT_FORWARD: "1"    # set to 0 to allow unsolicited inbound to VPN clients
       # OVPN_MAX_DEVICES: "10"      # connections one certificate may have at a time; 0 = no limit
     volumes:
-      - ./:/etc/openvpn
-      - ./log:/var/log/openvpn
+      - { type: bind, source: ./data, target: /etc/openvpn, bind: { create_host_path: false } }
+      - { type: bind, source: ./data/log, target: /var/log/openvpn, bind: { create_host_path: false } }
     logging: *logging
     restart: unless-stopped
 
@@ -200,8 +205,11 @@ services:
       RELAY_PROFILE_SIGNING_TOKEN: ${RELAY_PROFILE_SIGNING_TOKEN:-}
       # OVPN_BACKUP_KEEP: "14"      # daily backup archives to keep in ./backups; 0 = no backups
     volumes:
-      - ./:/etc/openvpn
-      - ./log:/var/log/openvpn:ro
+      - { type: bind, source: ./data, target: /etc/openvpn, bind: { create_host_path: false } }
+      - { type: bind, source: ./data/log, target: /var/log/openvpn, read_only: true, bind: { create_host_path: false } }
+      # For the UI's backup archives (Settings → Backups): the Compose file and .env, read only.
+      - { type: bind, source: ./docker-compose.yml, target: /opt/host/docker-compose.yml, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: ./.env, target: /opt/host/.env, read_only: true, bind: { create_host_path: false } }
       # - /mnt/nas/openvpn-backups:/etc/openvpn/backups   # keep the archives on another machine
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
@@ -227,10 +235,10 @@ services:
       PGUSER: relay_policy
       PGPASSWORD: ${RELAY_POLICY_DB_PASSWORD:?Run python3 scripts/setup-env.py}
     volumes:
-      - ./pki:/etc/openvpn/pki:ro
-      - ./guests:/etc/openvpn/guests:ro
-      - ./suspended:/etc/openvpn/suspended:ro
-      - ./config/network:/etc/openvpn/config/network:ro
+      - { type: bind, source: ./data/pki, target: /etc/openvpn/pki, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: ./data/guests, target: /etc/openvpn/guests, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: ./data/suspended, target: /etc/openvpn/suspended, read_only: true, bind: { create_host_path: false } }
+      - { type: bind, source: ./data/config/network, target: /etc/openvpn/config/network, read_only: true, bind: { create_host_path: false } }
     # Private CA/client key areas are hidden; only public identity state is used.
     tmpfs:
       - /tmp

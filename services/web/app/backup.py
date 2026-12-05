@@ -18,6 +18,7 @@ from .settings import settings
 # Relative to the OpenVPN directory. The database goes in as a snapshot, see create().
 ITEMS = ("server.conf", "config", "pki", "clients", "staticclients", "guests", "suspended", "fw-rules.sh",
          "docker-compose.yml", ".env", "xui")      # xui: the 3x-ui database (inbounds, keys of clients)
+HOST_FILES = ("docker-compose.yml", ".env")       # in the checkout, next to data/: see settings.host_dir
 PREFIX, SUFFIX = "openvpn-backup-", ".tar.gz"
 MAX_AGE = 86400
 RECIPIENT_RE = re.compile(r"age1[a-z0-9]{58}")
@@ -39,6 +40,8 @@ def _write_archive(fh, snapshot: Path) -> None:
     with tarfile.open(fileobj=fh, mode="w|gz") as tar:
         for item in ITEMS:
             path = settings.openvpn_dir / item
+            if item in HOST_FILES and not path.exists():
+                path = settings.host_dir / item
             if path.exists():
                 tar.add(path, arcname=item)
         if snapshot.exists():

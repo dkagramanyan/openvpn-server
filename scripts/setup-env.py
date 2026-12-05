@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Generate missing local PostgreSQL secrets without replacing existing settings."""
+"""Prepare a checkout: the data/ folder Compose mounts, and missing local PostgreSQL secrets.
+Existing settings are never replaced."""
 from pathlib import Path
 import os
 import re
@@ -7,10 +8,20 @@ import secrets
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
+data = root / "data"
+# Before 4.0 the runtime state was in the checkout root. A new empty data/ next to it would start
+# a second server with a new CA, so the old state has to be moved first.
+OLD_STATE = ("pki", "server.conf", "clients", "config/network", "xui")
+if not data.exists() and any((root / name).exists() for name in OLD_STATE):
+    raise SystemExit("The server's state is still in the checkout root (3.x layout). Stop the stack and run "
+                     "scripts/move-to-data.py first, see README, Upgrading to 4.0.")
+# The folders docker-compose.yml mounts (it never creates them).
+for name in ("log", "pki", "guests", "suspended", "xui", "config/network", "config/acme", "relay-tls"):
+    (data / name).mkdir(parents=True, exist_ok=True)
 for name in ("server.conf", "config/client.conf"):
-    runtime = root / name
+    runtime = data / name
     if not runtime.exists():
-        saved = root / "config/network" / runtime.name
+        saved = data / "config/network" / runtime.name
         source = saved if saved.is_file() else root / "services/openvpn/defaults" / runtime.name
         runtime.parent.mkdir(parents=True, exist_ok=True)
         with runtime.open("x") as stream:

@@ -22,7 +22,7 @@ host() {
 }
 # The relay's certificate folder, as docker-compose.yml finds it (.env may move it).
 TLS_DIR=${APPLE_RELAY_TLS_DIR:-$(sed -n 's/^APPLE_RELAY_TLS_DIR=//p' .env 2>/dev/null | tail -1 | tr -d '"')}
-TLS_DIR=${TLS_DIR:-./relay-tls}
+TLS_DIR=${TLS_DIR:-./data/relay-tls}
 case "$TLS_DIR" in /*) ;; *) TLS_DIR="$PWD/${TLS_DIR#./}" ;; esac
 
 case "${1:-}" in
@@ -38,7 +38,7 @@ up)
         -e RELAY_HTTP2_BIND=127.0.0.1:8465 -e RELAY_ADMIN_BIND=127.0.0.1:8466 \
         -e RELAY_AUTH_URL=http://127.0.0.1:8447/api/relay/authorize \
         -e RELAY_NETWORK_CONFIG=/etc/relay-network/proxies.conf \
-        -v "$TLS_DIR:/tls:ro" -v "$PWD/config/network:/etc/relay-network:ro" \
+        -v "$TLS_DIR:/tls:ro" -v "$PWD/data/config/network:/etc/relay-network:ro" \
         openvpn-apple-relay:device-test >/dev/null
     docker run -d --name "$ACME" --network host --read-only --tmpfs /tmp --cap-drop ALL \
         --security-opt no-new-privileges:true \

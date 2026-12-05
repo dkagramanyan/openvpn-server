@@ -2,7 +2,7 @@
 # Backup / restore the OpenVPN server environment (PKI, profiles, configs, UI database).
 #
 # The web UI also writes an archive of the same files once a day into
-# <server dir>/backups; -r restores from such an archive as well, also from an
+# <server dir>/data/backups; -r restores from such an archive as well, also from an
 # encrypted one (.tar.gz.age) when given the private key with -i.
 set -euo pipefail
 
@@ -27,6 +27,10 @@ BACKUP_DIR=${3%/}
 
 ITEMS=(server.conf config pki clients staticclients guests suspended fw-rules.sh docker-compose.yml .env xui)
 DB=db/openvpn-ui.db
+# Since 4.0 the state is in <server dir>/data and only the Compose file and .env are in the checkout
+# root. A backup keeps every item at its top level, as before, so older backups restore here too.
+if [[ -d $SERVER_ENV/data || -d $SERVER_ENV/services ]]; then DATA=$SERVER_ENV/data; else DATA=$SERVER_ENV; fi
+home() { if [[ $1 == docker-compose.yml || $1 == .env ]]; then echo "$SERVER_ENV"; else echo "$DATA"; fi; }
 
 confirm() {
     (( YES )) && return 0
@@ -40,8 +44,8 @@ case $ACTION in
         mkdir -p "$BACKUP_DIR"
         chmod 700 "$BACKUP_DIR"       # it holds the CA key
         for item in "${ITEMS[@]}"; do
-            if [[ -e $SERVER_ENV/$item ]]; then
-                cp -Rp "$SERVER_ENV/$item" "$BACKUP_DIR/"
+            if [[ -e $(home "$item")/$item ]]; then
+                cp -Rp "$(home "$item")/$item" "$BACKUP_DIR/"
                 echo " $item backed up"
             fi
         done
@@ -63,6 +67,7 @@ case $ACTION in
         fi
         [[ -e $BACKUP_DIR ]] || { echo -e "\033[1;31mNo backup at $BACKUP_DIR\033[0m"; exit 1; }
         confirm "Replace the environment in \"$SERVER_ENV\" with \"$BACKUP_DIR\"?"
+        mkdir -p "$DATA"
         if [[ -f $BACKUP_DIR ]]; then     # an archive written by the web UI
             tmp=$(mktemp -d)
             trap 'rm -rf "$tmp"' EXIT
@@ -79,18 +84,18 @@ case $ACTION in
             if [[ $item == docker-compose.yml && -f $BACKUP_DIR/db/openvpn-ui.db && -f $SERVER_ENV/$item ]] \
                 && grep -q '^  postgres:' "$SERVER_ENV/$item" && ! grep -q '^  postgres:' "$BACKUP_DIR/$item"; then
                 # An older archive must not replace the current migration services.
-                mkdir -p "$SERVER_ENV/db"
-                cp -p "$BACKUP_DIR/$item" "$SERVER_ENV/db/legacy-docker-compose.yml"
+                mkdir -p "$DATA/db"
+                cp -p "$BACKUP_DIR/$item" "$DATA/db/legacy-docker-compose.yml"
                 echo " current PostgreSQL Compose kept; old Compose saved in db/legacy-docker-compose.yml"
             elif [[ $item == db && -e $BACKUP_DIR/db ]]; then
                 # Only the database: a write-ahead log left next to a restored database would corrupt it.
-                mkdir -p "$SERVER_ENV/db"
-                rm -f "$SERVER_ENV/$DB" "$SERVER_ENV/$DB"-wal "$SERVER_ENV/$DB"-shm "$SERVER_ENV/db/openvpn-ui.pgdump"
-                cp -Rp "$BACKUP_DIR/db/." "$SERVER_ENV/db/"
+                mkdir -p "$DATA/db"
+                rm -f "$DATA/$DB" "$DATA/$DB"-wal "$DATA/$DB"-shm "$DATA/db/openvpn-ui.pgdump"
+                cp -Rp "$BACKUP_DIR/db/." "$DATA/db/"
                 echo " $item restored"
             elif [[ -e $BACKUP_DIR/$item ]]; then
-                rm -rf "${SERVER_ENV:?}/$item"
-                cp -Rp "$BACKUP_DIR/$item" "$SERVER_ENV/"
+                rm -rf "$(home "$item")/${item:?}"
+                cp -Rp "$BACKUP_DIR/$item" "$(home "$item")/"
                 echo " $item restored"
             fi
         done

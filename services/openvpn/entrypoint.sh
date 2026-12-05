@@ -50,6 +50,9 @@ if [[ ! -f $OPENVPN_DIR/config/client.conf ]]; then
 fi
 load_network_settings || die "Invalid network configuration; review Settings → Network"
 chmod 600 "$SERVER_CONF" "$OPENVPN_DIR/config/client.conf"
+# The two other files the web UI edits: extra firewall rules and the easy-rsa variables.
+[[ -e $OPENVPN_DIR/fw-rules.sh ]] || cp /opt/app/defaults/fw-rules.sh "$OPENVPN_DIR/fw-rules.sh"
+[[ -e $OPENVPN_DIR/config/easy-rsa.vars ]] || cp /opt/app/defaults/easy-rsa.vars "$OPENVPN_DIR/config/easy-rsa.vars"
 
 export EASYRSA_BATCH=1
 export EASYRSA_PKI=$PKI_DIR
@@ -226,7 +229,7 @@ firewall() {
     iptables -A OVPN-INPUT -i 'tun+' -s "$GUEST_SUB" -j DROP
 
     # Custom rules supplied by the user (see fw-rules.sh).
-    for f in "$OPENVPN_DIR/fw-rules.sh" /opt/app/fw-rules.sh; do
+    for f in "$OPENVPN_DIR/fw-rules.sh"; do
         if [[ -s $f ]] && grep -qvE '^\s*(#|$)' "$f"; then
             log "Applying additional firewall rules from $f"
             bash "$f"
