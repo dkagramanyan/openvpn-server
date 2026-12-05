@@ -82,6 +82,35 @@ services:
     logging: *logging
     restart: unless-stopped
 
+  # Signs Apple relay profiles with the relay's Let's Encrypt certificate (relay-tls/, kept
+  # renewed by relay-cert), so iPhones show them as verified. Listens on loopback only; the UI
+  # calls it at http://127.0.0.1:8085/internal/relay-sign with RELAY_PROFILE_SIGNING_TOKEN.
+  # Start it with: docker compose --profile profile-signing up -d
+  profile-signer:
+    image: openvpn-profile-signer:local
+    build: { context: ., dockerfile: signer/Dockerfile }
+    profiles: [profile-signing]
+    network_mode: host
+    user: "65532:65532"           # the owner of relay-tls/ (mode 0600)
+    environment:
+      PROFILE_SIGNER_LISTEN: ${PROFILE_SIGNER_LISTEN:-127.0.0.1:8085}
+      PROFILE_SIGNER_TOKEN: ${RELAY_PROFILE_SIGNING_TOKEN:-}
+      PROFILE_SIGNER_CERT: /tls/fullchain.pem
+      PROFILE_SIGNER_KEY: /tls/privkey.pem
+      PROFILE_SIGNER_HOSTNAME: ${RELAY_CERT_DOMAIN:-}
+      # The relay URL in the profiles (Settings → Network) and the ACME directory of
+      # device-bound profiles; the signer signs nothing else.
+      PROFILE_SIGNER_RELAY_URL: ${APPLE_RELAY_URL:-https://${RELAY_CERT_DOMAIN:-}:8443}
+      PROFILE_SIGNER_ACME_DIRECTORY: ${PROFILE_SIGNER_ACME_DIRECTORY:-${OVPN_PROFILE_BASE_URL:-}/acme/directory}
+    volumes:
+      - ${APPLE_RELAY_TLS_DIR:-./relay-tls}:/tls:ro
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+    logging: *logging
+    restart: unless-stopped
+
   # Xray through 3x-ui. The OpenVPN UI adds and removes the clients of the inbound chosen in
   # Settings → Xray; the inbound itself is made in the 3x-ui panel. Host network: inbounds bind
   # this host's ports and leave through it like OpenVPN clients.

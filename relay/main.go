@@ -502,6 +502,9 @@ func main() {
 	handler.activity.listening = func() map[string]bool {
 		return map[string]bool{"http2": http2Up.Load() || http2Direct.Load(), "http2_direct": http2Direct.Load(), "http3": http3Up.Load()}
 	}
+	// For the status page: where each client listener binds (UDP for HTTP/3, TCP for HTTP/2).
+	handler.activity.addresses = map[string]string{"http3": env("RELAY_BIND", ":8443"), "http2": env("RELAY_HTTP2_BIND", ":8444"),
+		"http2_tls": env("RELAY_HTTP2_TLS_BIND", "off")}
 	// One certificate for HTTP/3 and the direct HTTP/2 listener, reloaded within 30 s when renewed.
 	files := &certificateFiles{chain: "/tls/fullchain.pem", key: "/tls/privkey.pem"}
 	handler.activity.certificate = files.details

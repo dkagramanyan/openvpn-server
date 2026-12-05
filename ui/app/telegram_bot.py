@@ -786,6 +786,8 @@ class Bot:
             return self.rename_input(ctx, ask, text)
         if what == "find" and ctx["scope"] is not None:
             return self.find_input(ctx, ask, text)
+        if what == "mail" and ctx["scope"] is not None:
+            return self.mail_input(ctx, ask, text)
         if what in ("adm", "bc") and ctx["scope"] is ALL:
             return self.owner_input(ctx, ask, text)
         with self._lock:
@@ -1425,6 +1427,7 @@ class Bot:
             if items:
                 lines += [""] + [self.device_line(item) for item in items]
         buttons = [[("Устройства", "ud:" + k), ("Выдать ключ", "uk:" + k)] if not c.get("suspended") else [("Устройства", "ud:" + k)],
+                   *([[("Отправить ссылки на почту", "um:" + k)]] if not c.get("suspended") and c["state"] == "valid" else []),
                    [("− место", f"ul:{k}:-"), (f"Мест: {c['limit']}", "noop"), ("+ место", f"ul:{k}:+")],
                    [("Продлить", "ux:" + k), ("Сделать гостем" if not c["guest"] else "Дать полный доступ", "ug:" + k)],
                    [("Возобновить доступ" if c.get("suspended") else "Приостановить", "us:" + k)]]
@@ -1442,7 +1445,7 @@ class Bot:
         actor = self.actor(ctx["sender"])
         if verb in OWNER_VERBS and ctx["scope"] is not ALL:
             return "Это только для владельца сервера"
-        if (verb == "find" or (verb, rest) == ("am", "new") or (verb == "bc" and rest.startswith("t:"))) \
+        if (verb in ("find", "um") or (verb, rest) == ("am", "new") or (verb == "bc" and rest.startswith("t:"))) \
                 and ctx["chat"] != ctx["sender"]["id"]:
             return "Откройте бота в личном чате"        # the answer is typed, and only a private chat is read
         if verb == "users":         # users:<page>:<filter>:<admin's Telegram ID or 0>[:s, with the last search]
@@ -1547,6 +1550,13 @@ class Bot:
                 return self.press_user_device(ctx, name, key, arg, actor)
             if verb == "uk":
                 return self.press_issue(ctx, name, key, arg)
+            if verb == "um":
+                with self._lock:
+                    self._asks[ctx["chat"]] = {"what": "mail", "key": key, "at": time.monotonic()}
+                self.render(ctx, f"Отправить ссылки {name} на почту\n\nПришлите адрес почты. Туда придут одноразовые ссылки "
+                                 "на каждый способ подключения (действуют 3 дня) и приглашение в бота, если человек ещё не писал боту.",
+                            [[("Отмена", "u:" + key)]], "ask")
+                return None
             if verb == "ur" and arg != "yes":
                 online = sum((self.admin.card(name)["online"] or {}).get(k) or 0 for k in KINDS)
                 self.render(ctx, f"Отозвать доступ {name}? Все устройства отключатся" + (f" (сейчас в сети: {online})" if online else "")
@@ -1898,6 +1908,20 @@ class Bot:
             return "Не получилось"
         self.render(ctx, *self.admin_card(ctx, admin_id))
         return None
+
+    def mail_input(self, ctx: dict, ask: dict, text: str) -> tuple:
+        with self._lock:
+            self._asks.pop(ctx["chat"], None)
+        name = self.find(ctx, ask["key"])        # still one of this admin's clients
+        if name is None:
+            return self.users_view(ctx, 0, "Этого пользователя нет в вашем списке.")
+        try:
+            sent = self.admin.email(name, text.strip(), self.actor(ctx["sender"]))
+        except Refused as exc:
+            return self.user_view(ctx, name, f"Письмо не отправлено: {exc}")
+        kinds = ", ".join(KINDS[k] for k in sent["sent"])
+        skipped = "".join(f"\nНе отправлено ({KINDS[s['kind']]}): {s['reason']}" for s in sent["skipped"])
+        return self.user_view(ctx, name, f"Письмо отправлено на {sent['to']}: {kinds}." + skipped)
 
     def find_input(self, ctx: dict, ask: dict, text: str) -> tuple:
         with self._lock:

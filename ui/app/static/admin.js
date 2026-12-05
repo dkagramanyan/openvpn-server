@@ -453,6 +453,7 @@ function clientDetailView(el) {
         } }) : null,
       c.state === 'valid' && c.tfa ? act('Disable 2FA', async () => { if (await confirmDialog('Disable 2FA', `Remove the TOTP secret of ${name}?`, 'Disable', true)) { await withToast(api(`/api/clients/${enc}/tfa`, { method: 'POST', body: { enabled: false } }), '2FA disabled'); load(); } }) : null,
       c.state === 'valid' ? act('Share link', () => shareDialog(name, c.relay_available, c.xray_available)) : null,
+      c.state === 'valid' && !c.suspended ? act('Send by email', () => emailDialog(name, c.relay_available, c.xray_available)) : null,
       c.state === 'valid' && !c.guest ? act('Static IP', () => staticIpDialog(c, load)) : null,
       c.state === 'valid' ? act(c.suspended ? 'Resume' : 'Suspend', async () => {
         if (c.suspended || await confirmDialog('Suspend', `${name} is disconnected now and cannot connect over OpenVPN, the relay or Xray until resumed. Profiles and keys are kept: resuming needs nothing new on the devices.`, 'Suspend', true)) {
@@ -633,6 +634,28 @@ function shareDialog(name, relayAvailable, xrayAvailable) {
   dialog({ title: `Share profile · ${name}`, wide: true, body: h('div', { class: 'stack' },
     h('div', { class: 'row', style: 'align-items:flex-end' }, relayAvailable || xrayAvailable ? field('Profile', kind) : null, field('Valid for', hours), h('button', { class: 'btn primary', onClick: make }, 'Create link')), out),
     buttons: [{ label: 'Done', cls: 'primary', value: true }] });
+}
+// One-time links to the chosen profiles, sent to the client's email address (Settings → Email),
+// with an invitation to the bot while no Telegram account is linked.
+function emailDialog(name, relayAvailable, xrayAvailable) {
+  const to = h('input', { class: 'input', type: 'email', placeholder: 'name@example.com', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Email address' });
+  const hours = h('select', { class: 'input' }, [['24', '24 hours'], ['72', '3 days'], ['168', '7 days']].map(([v, l]) => h('option', { value: v, selected: v === '72' }, l)));
+  const kinds = [['openvpn', 'OpenVPN', true], ['relay', 'Apple relay', relayAvailable], ['xray', 'Xray', xrayAvailable]].filter(o => o[2])
+    .map(([v, l]) => [v, h('input', { type: 'checkbox', checked: true, 'aria-label': l }), l]);
+  dialog({ title: `Send by email · ${name}`, body: h('div', { class: 'form' },
+    h('p', { class: 'small muted', style: 'margin:0' }, 'The email carries a one-time link for each profile ticked below, and an invitation to the Telegram bot if the client has not linked an account yet. Each link opens once.'),
+    field('Email address', to),
+    h('div', { class: 'row', style: 'gap:14px' }, kinds.map(([, box, label]) => h('label', { class: 'row', style: 'gap:6px;align-items:center' }, box, label))),
+    field('Links valid for', hours)),
+    buttons: [{ label: 'Cancel', value: null }, { label: 'Send', cls: 'primary', onClick: async () => {
+      const picked = kinds.filter(([, box]) => box.checked).map(([v]) => v);
+      if (!picked.length) { toast('Tick at least one profile', 'err'); return false; }
+      try {
+        const r = await api(`/api/clients/${encodeURIComponent(name)}/email`, { method: 'POST', body: { to: to.value.trim(), kinds: picked, hours: Number(hours.value) } });
+        toast(`Sent to ${r.to}` + (r.skipped.length ? ` · not sent: ${r.skipped.map(x => x.kind + ' (' + x.reason + ')').join(', ')}` : ''), r.skipped.length ? 'err' : 'ok');
+        return true;
+      } catch (e) { toast(e.message, 'err'); return false; }
+    } }] });
 }
 function staticIpDialog(c, after) {
   const ip = h('input', { class: 'input', value: c.static_ip || '', placeholder: 'leave empty for a dynamic address' });

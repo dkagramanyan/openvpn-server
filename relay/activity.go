@@ -32,6 +32,7 @@ type activityLog struct {
 	limits          map[string]int
 	readiness       func(context.Context) error
 	listening       func() map[string]bool // which client listeners are open
+	addresses       map[string]string      // the address each client listener binds (http3, http2, http2_tls)
 	certificate     func() map[string]any  // the TLS certificate in use, or nil
 	clients         map[string]*clientActivity
 	sequence        uint64
@@ -396,7 +397,7 @@ func (a *activityLog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if a.certificate != nil {
 		certificate = a.certificate()
 	}
-	json.NewEncoder(w).Encode(map[string]any{"ready": true, "transport": a.transport, "transports": transports, "tls": certificate, "started_at": a.started,
+	json.NewEncoder(w).Encode(map[string]any{"ready": true, "transport": a.transport, "transports": transports, "addresses": a.addresses, "tls": certificate, "started_at": a.started,
 		"total": total, "denied": denied, "failed": failed, "logs_suppressed": suppressed, "clients": clients, "active": active, "events": events, "sessions": sessionSnapshot(sessions, active, time.Now().Unix()), "session_idle_seconds": relaySessionIdleSeconds, "instance": a.instance, "policy_ready": policyReady, "limits": a.limits, "metrics": a.runtime.snapshot()})
 }
 

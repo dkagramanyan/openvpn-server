@@ -3587,3 +3587,133 @@ def test_client_actions_read_one_client_not_all(client, monkeypatch):
     assert {k: detail[k] for k in listed if k not in ("spark", "top_section")} == \
         {k: v for k, v in listed.items() if k not in ("spark", "top_section")}
     assert client.get("/api/clients/nobody").status_code == 404
+
+
+class FakeSmtp:
+    """A plain SMTP server on loopback that keeps what it was sent (no TLS, no login)."""
+    def __init__(self):
+        import socketserver
+        outer = self
+        self.messages = []
+
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                say = lambda line: self.wfile.write(line.encode() + b"\r\n")
+                say("220 fake")
+                mail = {"to": [], "data": b""}
+                while line := self.rfile.readline():
+                    verb = line[:4].upper()
+                    if verb in (b"EHLO", b"HELO"):
+                        say("250 fake")
+                    elif verb == b"MAIL":
+                        say("250 ok")
+                    elif verb == b"RCPT":
+                        mail["to"].append(line.decode().split(":", 1)[1].strip().strip("<>"))
+                        say("250 ok")
+                    elif verb == b"DATA":
+                        say("354 go")
+                        while (chunk := self.rfile.readline()) != b".\r\n":
+                            mail["data"] += chunk
+                        outer.messages.append(mail)
+                        mail = {"to": [], "data": b""}
+                        say("250 queued")
+                    elif verb == b"QUIT":
+                        say("221 bye")
+                        return
+                    else:
+                        say("250 ok")
+
+        self.server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def test_mail_settings_keep_the_password_write_only(client):
+    body = {"host": "smtp.example.test", "port": 587, "security": "starttls", "username": "vpn", "password": "secret-1",
+            "sender": "VPN@Example.TEST", "sender_name": "VPN"}
+    r = client.put("/api/mail/settings", json=body, headers=H)
+    assert r.status_code == 200, r.text
+    assert r.json()["password_set"] and "password" not in r.json() and r.json()["sender"] == "VPN@example.test"
+    assert client.put("/api/mail/settings", json={**body, "password": None}, headers=H).json()["password_set"]
+    assert json.loads(db.get_setting("mail"))["password"] == "secret-1"          # None kept it
+    assert "secret-1" not in client.get("/api/mail/settings").text
+    assert client.put("/api/mail/settings", json={**body, "sender": "not an address"}, headers=H).status_code == 400
+    assert client.put("/api/mail/settings", json={**body, "host": "smtp://x"}, headers=H).status_code == 400
+    db.execute("DELETE FROM settings WHERE key = 'mail'")
+
+
+def test_keys_go_by_email_with_one_time_links(client, monkeypatch):
+    from app import main
+    smtp = FakeSmtp()
+    try:
+        assert client.post("/api/clients/alice/email", json={"to": "a@example.test", "kinds": ["openvpn"]}, headers=H).status_code == 400   # not set up
+        client.put("/api/mail/settings", json={"host": "127.0.0.1", "port": smtp.port, "security": "none",
+                                               "sender": "vpn@example.test"}, headers=H)
+        monkeypatch.setattr(main.settings, "profile_base_url", "https://get.example.test")
+        assert client.post("/api/clients/alice/email", json={"to": "not-an-address", "kinds": ["openvpn"]}, headers=H).status_code == 400
+        assert client.post("/api/clients/old/email", json={"to": "a@example.test", "kinds": ["openvpn"]}, headers=H).status_code == 400   # expired
+        r = client.post("/api/clients/alice/email", json={"to": "Alice@Example.TEST", "kinds": ["openvpn"], "hours": 24}, headers=H)
+        assert r.status_code == 200, r.text
+        assert r.json()["to"] == "Alice@example.test" and r.json()["sent"] == ["openvpn"]
+        assert len(smtp.messages) == 1 and smtp.messages[0]["to"] == ["Alice@example.test"]
+        text = smtp.messages[0]["data"].decode()
+        import email as email_lib
+        message = email_lib.message_from_string(text)
+        content = message.get_payload(decode=True).decode()
+        url = re.search(r"https://get\.example\.test/p/\S+", content).group(0)
+        assert "OpenVPN:" in content and "alice" in content
+        path = url.removeprefix("https://get.example.test")
+        cookies = dict(client.cookies)
+        client.cookies.clear()
+        try:
+            assert client.get(path).status_code == 200 and client.get(path + "/download").status_code == 200   # a working link
+        finally:
+            client.cookies.update(cookies)
+        events = db.query("SELECT detail FROM events WHERE kind = 'keys_emailed' AND client_name = 'alice'")
+        assert events and "Alice@example.test" in events[-1]["detail"]
+        # From the bot: every kind the client may use, through the same path.
+        sent = main.BotAdmin().email("alice", "b@example.test", {"username": "telegram:@owner"})
+        assert sent["sent"][0] == "openvpn" and smtp.messages[-1]["to"] == ["b@example.test"]
+        with pytest.raises(main.telegram_bot.Refused):
+            main.BotAdmin().email("alice", "nope", {"username": "telegram:@owner"})
+    finally:
+        smtp.close()
+        db.execute("DELETE FROM settings WHERE key = 'mail'")
+
+
+def test_first_use_of_each_key_is_reported_once(client):
+    from app import key_usage
+    now = int(time.time())
+    db.execute("DELETE FROM key_usage")
+    db.execute("DELETE FROM settings WHERE key = ?", (key_usage.SEEDED,))
+    db.execute("INSERT INTO vpn_sessions (client_name, connected_at, last_seen) VALUES ('alice', ?, ?)", (now - 60, now))
+    sent = []
+    # The first look records what was used before the upgrade, without a message.
+    assert key_usage.check(db, sent.append) == [] and sent == []
+    assert db.one("SELECT 1 FROM key_usage WHERE kind = 'openvpn' AND client_name = 'alice'")
+
+    def relay_session(credential):
+        db.execute("INSERT INTO relay_sessions (id, grp, client_name, credential_id, transport, started_at, last_seen, sampled_at, "
+                   "active, accepted, denied, failed, bytes_up, bytes_down, uncounted) VALUES (?, 'g', 'alice', ?, 'http3', ?, ?, ?, "
+                   "0, 1, 0, 0, 0, 0, 0)", (credential + str(now), credential, now - 5, now, now))
+
+    relay_session("device:test-1")
+    new = key_usage.check(db, sent.append)
+    assert [(i["kind"], i["key"], i["client"]) for i in new] == [("relay", "device:test-1", "alice")] and len(sent) == 1
+    assert key_usage.message(sent[0]) == "Ключ начал работать: alice, Apple Relay."
+    assert key_usage.check(db, sent.append) == [] and len(sent) == 1          # once
+    event = db.query("SELECT detail FROM events WHERE kind = 'key_first_used' AND client_name = 'alice'")[-1]
+    assert event["detail"] == "Apple Relay"
+    # A renewed certificate is a new OpenVPN profile: its first connection is reported again.
+    db.execute("DELETE FROM key_usage WHERE kind = 'openvpn'")
+    assert [i["kind"] for i in key_usage.check(db, sent.append)] == ["openvpn"]
+    # A message that cannot be sent does not stop the look, and the key stays recorded.
+    relay_session("device:test-2")
+    assert len(key_usage.check(db, lambda item: 1 / 0)) == 1
+    db.execute("DELETE FROM relay_sessions WHERE credential_id LIKE 'device:test-%'")
+    db.execute("DELETE FROM vpn_sessions WHERE client_name = 'alice' AND cid IS NULL")

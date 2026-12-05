@@ -78,7 +78,7 @@ function relayView(el) {
     const limits = info.limits;
     summary.replaceChildren(
       tile('Relay backend', !info.ready ? 'Unavailable' : info.policy_ready === false ? 'Policy unavailable' : 'Running', info.ready ? `started ${fmtDateTime(info.started_at)}` : info.message),
-      tile('Listening', !info.ready ? '—' : [open.http3 ? 'HTTP/3' : null, open.http2 ? 'HTTP/2' : null].filter(Boolean).join(' + ') || 'nothing', !info.ready ? '' : `HTTP/3 direct (UDP): ${open.http3 ? 'open' : 'closed'} · HTTP/2 ${open.http2_direct ? 'direct (TCP, TLS here)' : 'through the gateway'}: ${open.http2 ? 'open' : 'closed'}`),
+      tile('Listening', !info.ready ? '—' : [open.http3 ? 'HTTP/3' : null, open.http2 ? 'HTTP/2' : null].filter(Boolean).join(' + ') || 'nothing', !info.ready ? '' : relayPorts(info).join(' · ')),
       tile('Certificate', !info.ready ? '—' : !info.tls ? 'none' : `${Math.max(0, Math.floor((info.tls.not_after - Date.now() / 1000) / 86400))} days left`,
         !info.tls ? 'relay-tls/ is empty: HTTP/3 and direct HTTP/2 wait for it' : `${(info.tls.names || []).join(', ')} · ${info.tls.issuer || ''} · until ${fmtDate(info.tls.not_after)}`),
       tile('Open connections', info.ready ? fmtNum(info.active.length) : '—', limits ? `limit ${fmtNum(limits.flows)} in total · ${fmtNum(limits.per_client)} per client` : ''),
@@ -109,14 +109,14 @@ function relaySigningCard() {
       url.value = s.url || (location.protocol === 'https:' ? location.origin + '/internal/relay-sign' : '');
       required.checked = s.required; initialized = true;
     }
-    token.placeholder = s.token_configured ? 'Token saved · leave blank to keep it' : 'Enter the shared Traefik signing token';
+    token.placeholder = s.token_configured ? 'Token saved · leave blank to keep it' : 'Enter the shared signing token';
     status.replaceChildren(h('strong', null, s.ready ? 'Signed downloads enabled' : s.configured ? 'Signer unavailable — downloads blocked' : s.required ? 'Signed downloads blocked — complete signing setup' : 'Unsigned downloads explicitly allowed'),
       h('span', { class: 'small muted' }, s.ready ? `${s.subject} · certificate expires ${fmtDateTime(s.expires_at)}` : s.message));
   }
   async function load() { try { show(await api('/api/relay/signing')); } catch(e) { status.textContent = e.message; } }
   const result = card('Profile signing', h('div', { class: 'form' }, status,
-    field('Profile signer URL', url, 'HTTPS endpoint on your Traefik host.'),
-    field('Shared signing token', token, 'Use the existing RELAY_PROFILE_SIGNING_TOKEN from the Traefik .env. The token is never returned to this page.'),
+    field('Profile signer URL', url, 'The profile-signer service on this server: http://127.0.0.1:8085/internal/relay-sign.'),
+    field('Shared signing token', token, 'RELAY_PROFILE_SIGNING_TOKEN from this server’s .env. The token is never returned to this page.'),
     h('label', { class: 'check' }, required, 'Require signed relay profiles'),
     h('p', { class: 'small muted' }, 'After signing is ready, download the profile again and replace the old unsigned profile on the iPhone. Signing does not change relay connectivity.'),
     h('div', { class: 'row' }, h('button', { class: 'btn primary', onClick: async () => {
@@ -134,6 +134,18 @@ function relaySigningCard() {
   return { card: result, load };
 }
 
+// The relay's client listeners with their ports, from its status ("addresses": what each one binds).
+function relayPorts(status) {
+  const open = status.transports || { http2: status.transport === 'http2', http3: status.transport === 'http3' };
+  const at = status.addresses || {};
+  const port = bind => bind && bind !== 'off' ? bind.replace(/^.*:/, '') : null;
+  const state = up => up ? 'open' : 'closed';
+  return [
+    `HTTP/3: UDP ${port(at.http3) || '?'} ${state(open.http3)}`,
+    port(at.http2_tls) ? `HTTP/2 with TLS: TCP ${port(at.http2_tls)} ${state(open.http2_direct)}` : null,
+    port(at.http2) ? `HTTP/2 without TLS, for a proxy: TCP ${port(at.http2)}` : null,
+  ].filter(Boolean);
+}
 function relayButton(c, small = false, portal = false, onError = null) {
   return h('button', { class: 'btn' + (small ? ' sm' : ''), disabled: !c.relay_available,
     title: c.relay_available ? 'Download a profile to install on your Apple device' : 'Ask your administrator to enable Apple relay',

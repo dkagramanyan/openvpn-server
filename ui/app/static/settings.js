@@ -74,8 +74,11 @@ function networkForm(saved, relay, general) {
     const rows = [];
     if (!status.ready) rows.push(statusRow(false, 'Relay not reachable', 'its listeners cannot be checked now'));
     else {
-      rows.push(statusRow(!!open.http3, 'HTTP/3 (UDP)', open.http3 ? 'open: devices use it first' : 'closed: devices use HTTP/2'));
-      rows.push(statusRow(!!open.http2, 'HTTP/2 (TCP)', !open.http2 ? 'closed' : open.http2_direct ? 'open on this server (TLS here): the fallback' : 'open through the gateway: the fallback'));
+      const at = status.addresses || {};
+      const port = bind => bind && bind !== 'off' ? bind.replace(/^.*:/, '') : '?';
+      rows.push(statusRow(!!open.http3, `HTTP/3 (UDP ${port(at.http3)})`, open.http3 ? 'open: devices use it first' : 'closed: devices use HTTP/2'));
+      rows.push(statusRow(!!open.http2, `HTTP/2 (TCP ${open.http2_direct ? port(at.http2_tls) : port(at.http2)})`, !open.http2 ? 'closed' : open.http2_direct ? 'open on this server (TLS here): the fallback' : 'open without TLS, behind a proxy: the fallback'));
+      rows.push(statusRow(null, 'Router', `forward UDP ${port(at.http3)}` + (open.http2_direct ? ` and TCP ${port(at.http2_tls)}` : '') + ' to this server'));
     }
     const tls = status.tls;
     if (tls && tls.not_after) {
@@ -377,6 +380,7 @@ const SETTINGS_PANES = [
   { id: 'vpn', title: 'VPN network', hint: 'Subnets, pool, DNS, routes', form: true, needs: ['restart'] },
   { id: 'gateway', title: 'Gateway', hint: 'How Traefik reaches this server', form: true, needs: ['gateway'] },
   { id: 'telegram', title: 'Telegram', hint: 'Bot token and your chat', needs: ['own'] },
+  { id: 'email', title: 'Email', hint: 'Mail server for sending links', needs: ['own'] },
   { id: 'xray', title: 'Xray', hint: '3x-ui inbound for client keys', needs: ['own'] },
   { id: 'router', title: 'Router', hint: 'Traffic by podkop section', needs: ['own'] },
   { id: 'account', title: 'Account', hint: 'Password, appearance, version', needs: ['own'] },
@@ -400,6 +404,7 @@ function settingsView(el) {
     const panes = {
       ...form.panes,
       telegram: telegramCard(),
+      email: mailCard(),
       xray: xrayCard(),
       router: routerCard(),
       account: h('div', { class: 'stack' }, h('div', { class: 'grid two' }, passwordCard(), appearanceCard()),
@@ -559,6 +564,42 @@ function xrayCard() {
       } }, 'Save')),
       h('p', { class: 'small muted', style: 'margin:0' }, 'The panel login is printed once in docker compose logs xui. The panel listens on XUI_LISTEN, port XUI_PORT.'));
   })();
+  return body;
+}
+
+// The mail server that sends clients their links (Send by email on the client page). The password is never shown again.
+function mailCard() {
+  const body = h('div', { class: 'stack' }, h('div', { class: 'small muted' }, 'Loading…'));
+  const render = info => {
+    const host = h('input', { class: 'input', value: info.host, placeholder: 'smtp.example.com', spellcheck: 'false', 'aria-label': 'SMTP server' });
+    const port = h('input', { class: 'input', inputmode: 'numeric', value: info.port, 'aria-label': 'Port', style: 'max-width:7rem' });
+    const security = h('select', { class: 'input' }, [['starttls', 'STARTTLS (port 587)'], ['tls', 'TLS (port 465)'], ['none', 'None']]
+      .map(([v, l]) => h('option', { value: v, selected: v === info.security }, l)));
+    const username = h('input', { class: 'input', value: info.username, autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Login' });
+    const password = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', 'aria-label': 'Password',
+      placeholder: info.password_set ? 'Saved · leave blank to keep it' : 'The mailbox or app password' });
+    const sender = h('input', { class: 'input', value: info.sender, placeholder: 'vpn@example.com', spellcheck: 'false', 'aria-label': 'Sender address' });
+    const senderName = h('input', { class: 'input', value: info.sender_name, placeholder: 'VPN', 'aria-label': 'Sender name' });
+    const testTo = h('input', { class: 'input', type: 'email', placeholder: 'your address', 'aria-label': 'Test address', style: 'max-width:16rem' });
+    const save = async () => {
+      try {
+        render(await withToast(api('/api/mail/settings', { method: 'PUT', body: { host: host.value.trim(), port: Number(port.value) || 587,
+          security: security.value, username: username.value.trim(), password: password.value ? password.value : null,
+          sender: sender.value.trim(), sender_name: senderName.value.trim() } }), 'Email settings saved'));
+      } catch (_) {}
+    };
+    setChildren(body,
+      h('p', { class: 'small muted', style: 'margin:0' }, info.configured ? 'Email is set up: Send by email on a client page sends that client its one-time links.'
+        : 'Enter a mail server that accepts your login, e.g. your mail provider’s SMTP with an app password. The server needs outgoing access to its port.'),
+      h('div', { class: 'row', style: 'align-items:flex-end' }, field('SMTP server', host), field('Port', port), field('Encryption', security)),
+      h('div', { class: 'row', style: 'align-items:flex-end' }, field('Login', username), field('Password', password)),
+      h('div', { class: 'row', style: 'align-items:flex-end' }, field('Sender address', sender), field('Sender name', senderName)),
+      h('div', { class: 'row' }, h('button', { class: 'btn primary', onClick: save }, 'Save')),
+      h('div', { class: 'row', style: 'gap:8px' }, testTo, h('button', { class: 'btn', onClick: async () => {
+        try { await withToast(api('/api/mail/test', { method: 'POST', body: { to: testTo.value.trim() } }), 'Test email sent'); } catch (_) {}
+      } }, 'Send test email')));
+  };
+  api('/api/mail/settings').then(render, e => setChildren(body, h('div', { class: 'notice', role: 'alert' }, e.message)));
   return body;
 }
 

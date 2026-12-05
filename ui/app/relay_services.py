@@ -44,10 +44,13 @@ def validate_signer_url(url):
         valid_port = parsed.port != 0
     except ValueError:
         raise PkiError("Signing URL must be a valid HTTPS URL") from None
-    if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+    # Plain HTTP only to a signer on this host (the profile-signer service listens on loopback).
+    local = parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "::1", "localhost")
+    if (not (parsed.scheme == "https" or local) or not parsed.hostname or parsed.username is not None
             or parsed.password is not None or parsed.query or parsed.fragment or not valid_port
             or parsed.path != "/internal/relay-sign" or any(c.isspace() for c in url) or "\\" in url):
-        raise PkiError("Signing URL must be HTTPS and end in /internal/relay-sign")
+        raise PkiError("Signing URL must be HTTPS, or http://127.0.0.1:<port> for the signer on this server, "
+                       "and end in /internal/relay-sign")
 
 
 def save_signing(db, body):
@@ -59,7 +62,7 @@ def save_signing(db, body):
     if url: validate_signer_url(url)
     token = current["token"] if body.token is None else body.token.strip()
     if token and (not 32 <= len(token) <= 512 or any(ord(c) < 33 or ord(c) > 126 for c in token)):
-        raise PkiError("Use the shared signing token from Traefik (32–512 printable characters)")
+        raise PkiError("Use the signer's shared token (32–512 printable characters)")
     db.set_setting("relay_signing", json.dumps({"url": url, "token": token, "required": body.required}))
     # Never return the token to the browser, including after saving it.
     return signing_status(db)
@@ -81,19 +84,19 @@ def signing_request(content=None, config=None):
                 raise PkiError("Profile signer returned an oversized response")
             return body
     except HTTPError as exc:
-        detail = {403: "check the shared token and allowed source IP", 404: "the Traefik signing route was not found",
-                  422: "check the signing certificate and ACME store on the Pi", 503: "the signer is temporarily unavailable"}.get(exc.code, "check the signer service")
+        detail = {403: "check the shared token and allowed source IP", 404: "the signing address was not found",
+                  422: "check the signer's certificate files", 503: "the signer is temporarily unavailable"}.get(exc.code, "check the signer service")
         raise PkiError("Cannot reach the profile signer: " + detail) from exc
     except (OSError, URLError) as exc:
         # Keep credentials, response bodies and exception URLs out of the UI.
-        raise PkiError("Cannot reach the profile signer; check its certificate, token and Traefik route") from exc
+        raise PkiError("Cannot reach the profile signer; check that it runs, its address and token") from exc
 
 
 def sign_profile(content, hostname, db=None):
     config = signing_config(db)
     if not config["url"]:
         if config["required"]:
-            raise SigningUnavailable("Signed relay downloads require setup in Relay → Profile signing. Configure the HTTPS signer URL and shared Traefik token.")
+            raise SigningUnavailable("Signed relay downloads require setup in Relay → Profile signing. Configure the signer URL and its shared token.")
         return content
     try:
         signed = signing_request(content, config=config)
@@ -115,7 +118,7 @@ def signing_status(db=None):
     base = {"configured": bool(config["url"]), "url": config["url"], "token_configured": bool(config["token"]),
             "required": config["required"], "source": config["source"]}
     if not config["url"]:
-        return {**base, "ready": False, "message": "Set the signer URL and shared Traefik token; signed downloads are blocked until setup is complete" if config["required"] else "Unsigned downloads explicitly allowed"}
+        return {**base, "ready": False, "message": "Set the signer URL and its shared token; signed downloads are blocked until setup is complete" if config["required"] else "Unsigned downloads explicitly allowed"}
     try:
         info = json.loads(signing_request(config=config))
         return {**base, "ready": bool(info["ready"]), "subject": info["subject"],

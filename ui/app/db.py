@@ -232,6 +232,14 @@ CREATE INDEX IF NOT EXISTS xray_keys_client ON xray_keys (client_name);
 CREATE TABLE IF NOT EXISTS xray_removals (
     client_name TEXT PRIMARY KEY
 );
+-- 3.0: when each key (OpenVPN certificate, relay credential, Xray key) was first used.
+CREATE TABLE IF NOT EXISTS key_usage (
+    kind        TEXT NOT NULL,
+    key         TEXT NOT NULL,
+    client_name TEXT NOT NULL,
+    first_at    BIGINT NOT NULL,
+    PRIMARY KEY (kind, key)
+);
 -- 2.14: Telegram accounts that may add and manage clients in the bot (Settings → Telegram).
 -- Entered by username or numeric ID. A username gets its ID on the account's first message.
 CREATE TABLE IF NOT EXISTS telegram_admins (

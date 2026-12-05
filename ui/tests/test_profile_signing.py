@@ -209,3 +209,34 @@ def test_signer_signs_dns_settings_for_the_relay_and_its_credential_only(signing
     for payloads in (document["PayloadContent"][1:], document["PayloadContent"][::-1], document["PayloadContent"] + document["PayloadContent"][1:]):
         with pytest.raises(ValueError):
             signer.sign(plistlib.dumps({**document, "PayloadContent": payloads}, sort_keys=False))
+
+
+def test_signer_reads_a_pem_pair_and_reloads_it(tmp_path, monkeypatch):
+    """The relay's certificate files from relay-cert (full chain + key) instead of an ACME store."""
+    make_identity(tmp_path / "initial")
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "initial/ca.pem"))
+    tls = tmp_path / "tls"
+    tls.mkdir()
+    (tls / "fullchain.pem").write_bytes((tmp_path / "initial/fullchain.pem").read_bytes())
+    (tls / "privkey.pem").write_bytes((tmp_path / "initial/key.pem").read_bytes())
+    signer = service.Signer(tmp_path / "missing.json", "relay.example.com", "https://relay.example.com:8443", "t" * 64,
+                            cert=str(tls / "fullchain.pem"), key=str(tls / "privkey.pem"))
+    first = signer.identity()[2]["fingerprint"]
+    assert signer.sign(profile())
+    make_identity(tmp_path / "renewed", tmp_path / "initial")
+    (tls / "privkey.pem").write_bytes((tmp_path / "renewed/key.pem").read_bytes())
+    (tls / "fullchain.pem").write_bytes((tmp_path / "renewed/fullchain.pem").read_bytes())
+    assert signer.identity()[2]["fingerprint"] != first
+    (tls / "fullchain.pem").write_bytes((tmp_path / "initial/fullchain.pem").read_bytes())   # key of the other pair
+    with pytest.raises(ValueError, match="No valid"):
+        signer.sign(profile())
+
+
+def test_signer_url_allows_plain_http_only_on_loopback():
+    from app import relay_services
+    relay_services.validate_signer_url("http://127.0.0.1:8085/internal/relay-sign")
+    relay_services.validate_signer_url("https://signer.example.com/internal/relay-sign")
+    for url in ("http://192.0.2.20:8085/internal/relay-sign", "http://signer.example.com/internal/relay-sign",
+                "http://127.0.0.1:8085/other"):
+        with pytest.raises(relay_services.PkiError, match="Signing URL"):
+            relay_services.validate_signer_url(url)

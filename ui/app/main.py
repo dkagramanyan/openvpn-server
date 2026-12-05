@@ -28,7 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
-from . import __version__, auth, backup, configs, guest_check, pki, relay, relay_devices, relay_services, relay_history, sections, telegram_bot, watchdog, xray, network, network_discovery
+from . import __version__, auth, backup, configs, guest_check, key_usage, mail, pki, relay, relay_devices, relay_services, relay_history, sections, telegram_bot, watchdog, xray, network, network_discovery
 from .collector import Collector, Maintenance
 from .db import Database, HOUR_RETENTION, MINUTE_RETENTION, RELAY_FLOW_RETENTION, _TRAFFIC_UNION, empty_point
 from .mgmt import Management, ManagementError
@@ -229,6 +229,12 @@ class BotAdmin:
     def suspend(self, name: str, value: bool, actor: dict) -> None:
         self._run(lambda: set_suspended(name, SuspendBody(suspended=value), actor))
 
+    def email(self, name: str, to: str, actor: dict) -> dict:
+        """The client's one-time links (every kind it may use) sent to an email address."""
+        info = bot_info(name)
+        kinds = ["openvpn"] + (["relay"] if info["relay"] else []) + (["xray"] if info["xray"] else [])
+        return self._run(lambda: email_keys(name, EmailKeysBody(to=to, kinds=kinds), None, actor))
+
     # -- the owner's (the admin chat of Settings) -----------------------------------------
     @staticmethod
     def health() -> dict:
@@ -307,6 +313,17 @@ bot = telegram_bot.Bot(telegram_bot.Api(_tg["token"]) if _tg["token"] else None,
 relay_collector = relay_history.RelayCollector(db, collector.set_relay)
 section_collector = sections.SectionCollector(db)
 xray_watch = xray.OnlineWatcher(db)
+
+
+def notify_key_used(item: dict) -> None:
+    """The first use of a key: to the owner's chat, and to the bot admin who added the client."""
+    text = key_usage.message(item)
+    bot.notify_admin(text)
+    if bot.manager_chat(item["client"]) not in (None, bot.admin_chat):
+        bot.notify_manager(item["client"], text)
+
+
+key_watch = key_usage.Watcher(db, notify_key_used)
 limiter = auth.LoginLimiter()
 
 
@@ -384,6 +401,7 @@ async def lifespan(_: FastAPI):
     relay_collector.start()
     section_collector.start()
     xray_watch.start()
+    key_watch.start()
     dog = watchdog.start()
     bot.start()
     yield
@@ -395,6 +413,7 @@ async def lifespan(_: FastAPI):
     relay_collector.stop()
     section_collector.stop()
     xray_watch.stop()
+    key_watch.stop()
     mgmt.close()
 
 
@@ -631,6 +650,16 @@ class RouterKeyBody(BaseModel):
 class ShareBody(BaseModel):
     hours: int = Field(default=24, ge=1, le=24 * 30)
     kind: Literal["openvpn", "relay", "xray"] = "openvpn"
+
+
+class EmailKeysBody(BaseModel):
+    to: str = Field(min_length=3, max_length=254)
+    kinds: list[Literal["openvpn", "relay", "xray"]] = Field(min_length=1, max_length=3)
+    hours: int = Field(default=72, ge=1, le=24 * 30)
+
+
+class MailTestBody(BaseModel):
+    to: str = Field(min_length=3, max_length=254)
 
 
 class ControlChannelBody(BaseModel):
@@ -1946,6 +1975,57 @@ def share_profile(name: str, body: ShareBody, request: Request, user: dict[str, 
     link = create_share_link(name, body.kind, body.hours, user["username"], request)
     event("profile_link_created", user, name, f"{body.kind}, valid {body.hours} h")
     return {**link, "qr_svg": pki.qr_svg(link["import_url"] or link["url"])}
+
+
+@app.post("/api/clients/{name}/email", dependencies=[Csrf])
+def email_keys(name: str, body: EmailKeysBody, request: Request, user: dict[str, Any] = Authed):
+    """One-time links to the chosen profiles, sent to an email address, with an invitation to the bot
+    while the client has no Telegram account bound."""
+    to = mail.address(body.to)
+    row = find_client(name)
+    if row["state"] != "valid":
+        raise HTTPException(400, "Only a client with a valid certificate can get links")
+    if not share_base(request)[1]:
+        raise HTTPException(400, "Set the public address of links first (OVPN_PROFILE_BASE_URL or the website hostname "
+                                 "in Settings → Network): a link to this admin address would not open for the client")
+    if not mail.status(db)["configured"]:
+        raise HTTPException(400, "Email is not set up (Settings → Email)")
+    links, skipped = [], []
+    for kind in dict.fromkeys(body.kinds):
+        try:
+            links.append(create_share_link(name, kind, body.hours, user["username"], request))
+        except HTTPException as exc:
+            skipped.append({"kind": kind, "reason": str(exc.detail)})
+        except PkiError as exc:
+            skipped.append({"kind": kind, "reason": str(exc)})
+    if not links:
+        raise HTTPException(400, "No link could be made: " + "; ".join(s["reason"] for s in skipped))
+    bound = db.one("SELECT telegram_id FROM clients WHERE name = ?", (name,))
+    start = bot.start_link(name) if bot.configured and not (bound and bound["telegram_id"]) else None
+    mail.send(db, to, "Доступ к VPN", mail.keys_text(name, links, start))
+    kinds = ", ".join(link["kind"] for link in links)
+    event("keys_emailed", user, name, f"{to}: {kinds}, valid {body.hours} h")
+    return {"to": to, "sent": [link["kind"] for link in links], "skipped": skipped, "bot_invite": bool(start)}
+
+
+@app.get("/api/mail/settings")
+def get_mail_settings(user: dict[str, Any] = Authed):
+    return mail.status(db)
+
+
+@app.put("/api/mail/settings", dependencies=[Csrf])
+def set_mail_settings(body: mail.MailSettings, user: dict[str, Any] = Authed):
+    result = mail.save(db, body)
+    event("mail_settings_changed", user, None, "password changed" if body.password is not None else None)
+    return result
+
+
+@app.post("/api/mail/test", dependencies=[Csrf])
+def test_mail(body: MailTestBody, user: dict[str, Any] = Authed):
+    to = mail.address(body.to)
+    mail.send(db, to, "Проверка почты VPN-сервера", "Это проверочное письмо. Почта настроена.\n")
+    event("mail_test_sent", user, None, to)
+    return {"to": to}
 
 
 def create_share_link(name: str, kind: str, hours: int, created_by: str, request: Request | None = None,

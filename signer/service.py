@@ -1,4 +1,5 @@
-"""Private CMS signer for Apple relay profiles, using Traefik's ACME identity."""
+"""Private CMS signer for Apple relay profiles, with a Let's Encrypt identity: a PEM pair
+(the relay's certificate from relay-cert) or Traefik's ACME store."""
 from __future__ import annotations
 
 import base64
@@ -27,10 +28,13 @@ def openssl(*args, data=None):
 
 
 class Signer:
-    def __init__(self, acme, hostname, relay_url, token, acme_directory=""):
+    def __init__(self, acme, hostname, relay_url, token, acme_directory="", cert="", key=""):
         if len(token) < 32:
             raise ValueError("PROFILE_SIGNER_TOKEN must contain at least 32 characters")
         self.acme, self.hostname, self.relay_url, self.token = Path(acme), hostname, relay_url.rstrip("/"), token
+        # A PEM pair (full chain, key), e.g. the relay's certificate from relay-cert, instead of
+        # Traefik's ACME store.
+        self.pem = (Path(cert), Path(key)) if cert and key else None
         # Device-bound profiles (OpenVPN server 2.10) fetch their identity here; empty = not signed.
         self.acme_directory = acme_directory
         self.lock = threading.Lock()
@@ -39,50 +43,59 @@ class Signer:
 
     def identity(self):
         with self.lock:
-            stat = self.acme.stat()
-            signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            files = self.pem or (self.acme,)
+            signature = tuple((st.st_ino, st.st_mtime_ns, st.st_size) for st in (f.stat() for f in files))
             if (self.cached and self.cached[0] == signature and time.monotonic() < self.cached[1]
                     and self.cached[4]["expires_at"] > time.time()):
                 return self.cached[2:]
-            store = json.loads(self.acme.read_text())
             candidates = []
-            for resolver in store.values():
-                if not isinstance(resolver, dict):
+            for fullchain, key in self.pairs():
+                try:
+                    certs = re.findall(rb"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", fullchain, re.S)
+                    if not certs:
+                        continue
+                    with tempfile.TemporaryDirectory() as temp:
+                        root = Path(temp)
+                        leaf, chain, private = root / "cert.pem", root / "chain.pem", root / "key.pem"
+                        leaf.write_bytes(certs[0]); chain.write_bytes(b"\n".join(certs[1:])); private.write_bytes(key)
+                        private.chmod(0o600)
+                        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(leaf, private)
+                        args = ["verify", "-purpose", "sslserver", "-verify_hostname", self.hostname]
+                        if certs[1:]:
+                            args += ["-untrusted", str(chain)]
+                        openssl(*args, str(leaf))
+                        info = openssl("x509", "-in", str(leaf), "-noout", "-enddate", "-subject", "-fingerprint", "-sha256").decode().splitlines()
+                        expires = ssl.cert_time_to_seconds(info[0].split("=", 1)[1])
+                        metadata = {"subject": info[1].split("=", 1)[1].strip(), "expires_at": int(expires),
+                                    "fingerprint": hashlib.sha256(ssl.PEM_cert_to_DER_cert(certs[0].decode())).hexdigest()}
+                        candidates.append((expires, certs, key, metadata))
+                except (ValueError, ssl.SSLError, subprocess.SubprocessError):
                     continue
-                for entry in resolver.get("Certificates") or []:
-                    domain = entry.get("domain") or {}
-                    names = [domain.get("main", ""), *(domain.get("sans") or [])]
-                    if not any(n == self.hostname or n.startswith("*.") and self.hostname.partition(".")[2] == n[2:] for n in names):
-                        continue
-                    try:
-                        fullchain = base64.b64decode(entry["certificate"], validate=True)
-                        key = base64.b64decode(entry["key"], validate=True)
-                        certs = re.findall(rb"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", fullchain, re.S)
-                        if not certs:
-                            continue
-                        with tempfile.TemporaryDirectory() as temp:
-                            root = Path(temp)
-                            leaf, chain, private = root / "cert.pem", root / "chain.pem", root / "key.pem"
-                            leaf.write_bytes(certs[0]); chain.write_bytes(b"\n".join(certs[1:])); private.write_bytes(key)
-                            private.chmod(0o600)
-                            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(leaf, private)
-                            args = ["verify", "-purpose", "sslserver", "-verify_hostname", self.hostname]
-                            if certs[1:]:
-                                args += ["-untrusted", str(chain)]
-                            openssl(*args, str(leaf))
-                            info = openssl("x509", "-in", str(leaf), "-noout", "-enddate", "-subject", "-fingerprint", "-sha256").decode().splitlines()
-                            expires = ssl.cert_time_to_seconds(info[0].split("=", 1)[1])
-                            metadata = {"subject": info[1].split("=", 1)[1].strip(), "expires_at": int(expires),
-                                        "fingerprint": hashlib.sha256(ssl.PEM_cert_to_DER_cert(certs[0].decode())).hexdigest()}
-                            candidates.append((expires, certs, key, metadata))
-                    except (KeyError, ValueError, ssl.SSLError, subprocess.SubprocessError):
-                        continue
             if not candidates:
                 raise ValueError("No valid, trusted certificate and matching key for the signing hostname")
             _, certs, key, metadata = max(candidates, key=lambda c: c[0])
             # Recheck validity every minute, and reload immediately after renewal.
             self.cached = (signature, time.monotonic() + 60, certs, key, metadata)
             return certs, key, metadata
+
+    def pairs(self):
+        """(full chain, key) PEM pairs that may hold the signing identity."""
+        if self.pem:
+            return [(self.pem[0].read_bytes(), self.pem[1].read_bytes())]
+        pairs = []
+        for resolver in json.loads(self.acme.read_text()).values():
+            if not isinstance(resolver, dict):
+                continue
+            for entry in resolver.get("Certificates") or []:
+                domain = entry.get("domain") or {}
+                names = [domain.get("main", ""), *(domain.get("sans") or [])]
+                if not any(n == self.hostname or n.startswith("*.") and self.hostname.partition(".")[2] == n[2:] for n in names):
+                    continue
+                try:
+                    pairs.append((base64.b64decode(entry["certificate"], validate=True), base64.b64decode(entry["key"], validate=True)))
+                except (KeyError, ValueError):
+                    continue
+        return pairs
 
     def sign(self, content):
         if len(content) > MAX_PROFILE:
@@ -223,9 +236,12 @@ def main():
                     os.environ.get("PROFILE_SIGNER_HOSTNAME", ""),
                     os.environ.get("PROFILE_SIGNER_RELAY_URL", ""),
                     os.environ.get("PROFILE_SIGNER_TOKEN", ""),
-                    os.environ.get("PROFILE_SIGNER_ACME_DIRECTORY", ""))
-    server = SigningServer(("0.0.0.0", 8085), handler(signer))
-    print("Relay profile signer listening on port 8085; certificate keys stay on this host", flush=True)
+                    os.environ.get("PROFILE_SIGNER_ACME_DIRECTORY", ""),
+                    os.environ.get("PROFILE_SIGNER_CERT", ""),
+                    os.environ.get("PROFILE_SIGNER_KEY", ""))
+    host, _, port = os.environ.get("PROFILE_SIGNER_LISTEN", "0.0.0.0:8085").rpartition(":")
+    server = SigningServer((host.strip("[]"), int(port)), handler(signer))
+    print(f"Relay profile signer listening on {host}:{port}; certificate keys stay on this host", flush=True)
     server.serve_forever()
 
 
