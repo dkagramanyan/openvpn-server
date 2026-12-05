@@ -1,3 +1,7 @@
+# The project name names the database volume (openvpn-server_postgres-data) and the networks:
+# it stays the same whatever the checkout folder is called.
+name: openvpn-server
+
 x-logging: &logging
   driver: json-file
   options: { max-size: "10m", max-file: "3" }
