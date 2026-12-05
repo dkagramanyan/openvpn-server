@@ -93,7 +93,7 @@ def check_metadata():
     if not index.is_file():
         raise OSError("PKI index unavailable")
     index.read_bytes()
-    if not settings.guests_dir.is_dir():
+    if not settings.guests_dir.is_dir() or not settings.suspended_dir.is_dir():
         raise OSError("Access role directory unavailable")
 
 

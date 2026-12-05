@@ -60,7 +60,7 @@ COMMANDS = [{"command": "start", "description": "Меню"},
             {"command": "help", "description": "Помощь"}]
 KINDS = {"openvpn": "OpenVPN", "relay": "Apple Relay", "xray": "Xray"}
 HOME, BACK = ("Главное меню", "home"), ("Назад", "home")
-PAGE = 8                    # clients per page in the admin's list
+PAGE = 10                   # clients per page in the admin's list (two a row)
 WIZARD_TTL = 900            # seconds an unfinished "add a user" waits for the admin
 DAYS = ((30, "30 дн."), (90, "90 дн."), (365, "1 год"))
 
@@ -121,6 +121,8 @@ HELP = {
 }
 ONCE = "\n\nСсылка одноразовая и работает час."
 ENDED = "Ваш доступ закончился или отозван. Чтобы его вернуть, напишите администратору."
+SUSPENDED = ("Доступ приостановлен администратором: устройства сейчас не подключаются. Профили и ключи сохранены, "
+             "когда доступ вернут, всё заработает без новой настройки.")
 TOO_MANY = "Слишком много запросов. Попробуйте через час."
 ADD_REFUSED = {"name": "Имя клиента не подходит: до 64 латинских букв, цифр и знаков _ . @ -, первый знак — буква или цифра.",
                "name_taken": "Клиент {name} уже есть.",
@@ -138,6 +140,11 @@ def normalize(username: str) -> str:
 
 def day(ts: float) -> str:
     return time.strftime("%d.%m.%Y", time.localtime(ts))
+
+
+def usable(info: dict) -> bool:
+    """The client may connect now: a valid certificate and not suspended."""
+    return bool(info["valid"]) and not info.get("suspended")
 
 
 def ago(ts: float) -> str:
@@ -236,6 +243,7 @@ class Bot:
         self._wizards: dict[int, dict] = {}         # chat -> an admin's unfinished "add a user"
         self._asks: dict[int, dict] = {}            # chat -> what the bot asked to type (a device's name)
         self._links: dict[int, tuple] = {}          # chat -> (the last link shown, when): for its QR code
+        self._full: dict[str, float] = {}           # client -> when its admin was told all its places are taken
         self._housekept = 0.0
 
     @property
@@ -456,7 +464,7 @@ class Bot:
         except ApiError as exc:
             log.info("Telegram: the old keyboard was not removed: %s", exc)
 
-    def show(self, chat: int, text: str, buttons: list[list], view: str, message_id: int | None = None) -> int:
+    def show(self, chat: int, text: str, buttons: list[list], view: str, message_id: int | None = None, keep: bool = False) -> int:
         """Put a screen in front of the person. message_id: the message whose button was pressed. The
         chat's current screen is edited in place. Any other message (one without protection: a list of
         2.13, a notice to the admin), a typed command, or a screen that cannot be edited gets a new
@@ -472,7 +480,8 @@ class Bot:
             self.clear_keyboard(chat)
         sent = self.send(chat, text, buttons, protect=True)
         self.remember(chat, sent["message_id"], view)
-        for gone in {old["message_id"] if old else None, message_id} - {None, sent["message_id"]}:
+        # keep: the pressed message is a notice (a request, a new device): it stays as a record.
+        for gone in {old["message_id"] if old else None, None if keep else message_id} - {None, sent["message_id"]}:
             self.drop(chat, gone)
         return sent["message_id"]
 
@@ -537,14 +546,27 @@ class Bot:
         self.db.set_setting("telegram_enrolled", str(until))
         if since is None:                   # the first look: nothing earlier is news
             return
-        rows = self.db.query("SELECT c.telegram_id FROM relay_devices d JOIN clients c ON c.name = d.client_name "
-                             "WHERE c.telegram_id IS NOT NULL AND d.revoked_at IS NULL AND d.enrolled_at > ? "
-                             "AND d.enrolled_at <= ? ORDER BY d.enrolled_at", (max(int(since), until - 3600), until))
+        window = (max(int(since), until - 3600), until)
+        rows = self.db.query("SELECT c.name, c.telegram_id, c.added_by, d.label FROM relay_devices d JOIN clients c ON c.name = d.client_name "
+                             "WHERE d.revoked_at IS NULL AND d.enrolled_at > ? AND d.enrolled_at <= ? ORDER BY d.enrolled_at", window)
         for row in rows:
+            if row["telegram_id"] is None:
+                continue
             try:
                 self.send(row["telegram_id"], "Профиль Apple Relay установлен на устройство.")
             except ApiError as exc:
                 log.info("Telegram: an install notice was not sent: %s", exc)
+        # The bot admin who added the client hears of each new device (the owner does not: too many).
+        rows += self.db.query("SELECT c.name, c.added_by, k.label, 'xray' AS kind FROM xray_keys k JOIN clients c ON c.name = k.client_name "
+                              "WHERE k.created_at > ? AND k.created_at <= ? ORDER BY k.created_at", window)
+        for row in rows:
+            if row["added_by"] is None or self.configs is None:
+                continue
+            data = self.configs(row["name"])
+            kind = KINDS[row.get("kind") or "relay"]
+            self.notify_manager(row["name"], f"У {row['name']} новое устройство: " + (f"{row['label']} · " if row["label"] else "")
+                                + f"{kind}. Устройств: {data['used']} из {data['limit']}.",
+                                [[("Открыть карточку", "nu:" + self.key(row["name"]))]])
 
     # -- who is writing --------------------------------------------------------------
     def bound_client(self, telegram_id: int) -> str | None:
@@ -573,7 +595,7 @@ class Bot:
         if bound:
             with self._lock:
                 self._asked.pop(sender["id"], None)
-            self.notify_admin(f"@{username} ({display or 'без имени'}) привязан к клиенту {bound['name']}.")
+            self.notify_manager(bound["name"], f"@{username} ({display or 'без имени'}) привязан к клиенту {bound['name']}.")
         return bound["name"] if bound else None
 
     def admin_scope(self, sender: dict, chat: dict | None = None):
@@ -641,7 +663,7 @@ class Bot:
         with self._lock:
             self._asked.pop(sender["id"], None)
         account = "@" + sender["username"] if sender.get("username") else f"ID {sender['id']}"
-        self.notify_admin(f"{account} ({display or 'без имени'}) привязан к клиенту {bound['name']} по ссылке.")
+        self.notify_manager(bound["name"], f"{account} ({display or 'без имени'}) привязан к клиенту {bound['name']} по ссылке.")
         return bound["name"]
 
     def admin_add(self, chat: int, args: list[str], scope) -> None:
@@ -723,7 +745,7 @@ class Bot:
             self.forget_message(chat_id, message)
             screen = self.screen(chat_id)
             ctx["message"] = screen["message_id"] if screen else None
-            self.render(ctx, *self.rename_input(ctx, ask, text))
+            self.render(ctx, *(self.message_input(ctx, text) if ask["what"] == "msg" else self.rename_input(ctx, ask, text)))
             return
         wizard = self.wizard(chat_id) if scope is not None else None
         if wizard and wizard.get("step") == "username" and not text.startswith("/"):
@@ -746,7 +768,7 @@ class Bot:
             pass
 
     def render(self, ctx: dict, text: str, buttons: list[list], view: str, after: Callable | None = None) -> None:
-        message = self.show(ctx["chat"], text, buttons, view, ctx["message"])
+        message = self.show(ctx["chat"], text, buttons, view, ctx["message"], ctx.get("keep", False))
         if after:
             after(message)
 
@@ -774,7 +796,8 @@ class Bot:
         scope = self.admin_scope(sender, chat)
         if name is None and scope is None:
             return "У вас нет доступа"
-        ctx = {"chat": chat["id"], "sender": sender, "name": name, "scope": scope, "message": message.get("message_id")}
+        ctx = {"chat": chat["id"], "sender": sender, "name": name, "scope": scope, "message": message.get("message_id"),
+               "text": message.get("text"), "keep": str(query.get("data") or "").startswith(("nu:", "rq:"))}
         data = str(query.get("data") or "")
         verb, _, rest = data.partition(":")
         with self._lock:            # a press ends any typing the bot asked for
@@ -797,6 +820,14 @@ class Bot:
             return self.press_step(ctx, verb, rest)
         if verb == "qr":
             return self.press_qr(ctx)
+        if verb == "more":
+            return self.press_more(ctx)
+        if verb == "msg":
+            with self._lock:
+                self._asks[ctx["chat"]] = {"what": "msg", "at": time.monotonic()}
+            self.render(ctx, "Написать администратору\n\nОпишите одним сообщением, что случилось и на каком устройстве. "
+                             "Его получит администратор, который вас добавил.", [[("Отмена", "help")]], "ask")
+            return None
         if verb in ("dv", "rn", "re"):
             return self.press_device(ctx, verb, rest)
         if verb == "hp":
@@ -820,9 +851,9 @@ class Bot:
         info = self.info(name)
         if action in KINDS:
             return self.step_view(ctx, info, "-", action, 2)
-        if not info["valid"] and action not in ("home", "help"):
+        if not usable(info) and action not in ("home", "help"):
             action = "home"
-        if action == "connect" or (action == "home" and ctx.get("new") and info["valid"]):
+        if action == "connect" or (action == "home" and ctx.get("new") and usable(info)):
             return self.connect_view(ctx, info)
         if action == "devices":
             return self.devices_view(ctx, info)
@@ -874,17 +905,17 @@ class Bot:
 
     def home_view(self, ctx: dict, info: dict) -> tuple:
         name = ctx["name"]
-        admin_row = [[("Пользователи", "users")]] if ctx["scope"] is not None else []
-        if not info["valid"]:
-            return f"{name}\n\n{ENDED}", [[("Обновить", "home")], [("Помощь", "help")]] + admin_row, "home"
+        admin_row = self.admin_rows(ctx)
+        if not usable(info):
+            return f"{name}\n\n{SUSPENDED if info['valid'] else ENDED}", [[("Обновить", "home")], [("Помощь", "help")]] + admin_row, "home"
         lines = [name + (f" · устройств {info['used']} из {info['limit']}" if self.has_configs(info) else ""), ""]
         if self.has_configs(info):
             lines += [self.device_line(item) for item in self.configs(name)["items"]]
         lines += [self.openvpn_line(info), "",
                   "Доступ: " + ("гостевой, только интернет" if info["guest"] else "полный, интернет и домашняя сеть"),
                   "Действует до: " + (day(info["expires_at"]) if info["expires_at"] else "неизвестно")]
-        buttons = [[("Мои устройства", "devices"), ("+ Устройство", "connect")],
-                   [("Пароль от сайта", "password"), ("Помощь", "help")]] + admin_row
+        buttons = admin_row + [[("Мои устройства", "devices"), ("+ Устройство", "connect")],
+                               [("Пароль от сайта", "password"), ("Помощь", "help")]]
         return "\n".join(lines), buttons, "home"
 
     def connect_view(self, ctx: dict, info: dict, note: str = "") -> tuple:
@@ -914,8 +945,8 @@ class Bot:
 
     def step_view(self, ctx: dict, info: dict, platform: str, kind: str, step: int, label: str | None = None) -> tuple:
         """Setting up a device: 1 the app, 2 the link, 3 the check. A relay profile needs no app."""
-        if not info["valid"]:
-            return ENDED, [[HOME]], "home"
+        if not usable(info):
+            return SUSPENDED if info["valid"] else ENDED, [[HOME]], "home"
         if not self.offered(info, kind):
             return self.connect_view(ctx, info, "Этот способ сейчас не работает.")
         where = PLATFORMS.get(platform)
@@ -977,7 +1008,15 @@ class Bot:
         if idle:
             lines += ["", self.device_line(idle[0])]
             buttons.append([(f"Удалить «{self.device_name(idle[0])}»", f"ask:{idle[0]['kind']}:{idle[0]['key']}", "danger")])
-        buttons += [[("Все устройства", "devices")], [other]]
+        buttons += [[("Попросить ещё место", "more")], [("Все устройства", "devices")], [other]]
+        now = time.monotonic()
+        with self._lock:
+            self._prune(self._full, now - 86400)
+            told = now - self._full.get(ctx["name"], -86400) < 86400
+            self._full[ctx["name"]] = now if not told else self._full[ctx["name"]]
+        if not told:
+            self.notify_manager(ctx["name"], f"У {ctx['name']} заняты все места для устройств: {data['used']} из {data['limit']}.",
+                                [[("Открыть карточку", "nu:" + self.key(ctx["name"]))]])
         return "\n".join(lines), buttons, "connect"
 
     def check_view(self, info: dict, platform: str, kind: str, title: str) -> tuple:
@@ -1009,9 +1048,9 @@ class Bot:
             if (platform not in PLATFORMS and platform != "-") or kind not in KINDS or step not in ("1", "2", "3"):
                 return "Кнопка устарела"
         info = self.info(ctx["name"])
-        if not info["valid"]:
+        if not usable(info):
             self.render(ctx, *self.home_view(ctx, info))
-            return "Доступ закончился"
+            return "Доступ приостановлен" if info["valid"] else "Доступ закончился"
         if verb == "alt":
             self.render(ctx, *self.alt_view(info, platform))
             return None
@@ -1088,9 +1127,9 @@ class Bot:
         if kind not in KINDS or (kind == "openvpn" and verb != "dv"):
             return "Кнопка устарела"
         info = self.info(ctx["name"])
-        if not info["valid"]:
+        if not usable(info):
             self.render(ctx, *self.home_view(ctx, info))
-            return "Доступ закончился"
+            return "Доступ приостановлен" if info["valid"] else "Доступ закончился"
         item = None if kind == "openvpn" else self.find_item(ctx["name"], kind, key)
         if verb == "dv" or (item is None and kind != "openvpn"):
             self.render(ctx, *self.device_view(ctx, info, kind, key))
@@ -1148,9 +1187,9 @@ class Bot:
             self.render(ctx, *self.devices_view(ctx, info))
             return "Ничего не удалено"
         kind, _, key = rest.partition(":")
-        if not info["valid"]:
+        if not usable(info):
             self.render(ctx, *self.home_view(ctx, info))
-            return "Доступ закончился"
+            return "Доступ приостановлен" if info["valid"] else "Доступ закончился"
         item = self.find_item(name, kind, key)
         if item is None:        # removed already (a second press, an old message): show what is left
             self.render(ctx, *self.devices_view(ctx, info))
@@ -1202,7 +1241,7 @@ class Bot:
     def help_view(self, ctx: dict, info: dict) -> tuple:
         return ("Помощь\n\nЧто случилось? Выберите, и бот подскажет, что сделать.",
                 [[("Не подключается", "hp:conn")], [("Не открывается сайт или приложение", "hp:site")],
-                 [("Медленно", "hp:slow"), ("Как всё устроено", "hp:about")], [BACK]], "help")
+                 [("Медленно", "hp:slow"), ("Как всё устроено", "hp:about")], [("Написать админу", "msg"), BACK]], "help")
 
     def help_topic(self, info: dict, topic: str) -> tuple:
         if topic == "about":
@@ -1245,10 +1284,23 @@ class Bot:
                                  "Чтобы дать доступ, впишите имя пользователя на странице клиента, раздел «Telegram & portal»."), add)
 
     # -- bot admins: their clients -------------------------------------------------------
-    def admin_home(self, ctx: dict) -> tuple:
-        whose = "всеми клиентами" if ctx["scope"] is ALL else "клиентами, которых вы добавили"
-        return (f"Вы администратор бота: можете добавлять пользователей и управлять {whose}.",
-                [[("Пользователи", "users")], [("Добавить пользователя", "add")]], "home")
+    def admin_rows(self, ctx: dict) -> list[list]:
+        """The admin's buttons, above the client's own ones."""
+        if ctx["scope"] is None:
+            return []
+        pending = len(self.pending(ctx))
+        return [[("Все пользователи" if ctx["scope"] is ALL else "Мои пользователи", "users"), ("+ Пользователь", "add")]] + \
+            ([[(f"Запросы ({pending})", "rqs")]] if pending else [])
+
+    def admin_home(self, ctx: dict, note: str = "") -> tuple:
+        rows = [c for c in self.scoped(ctx) if c["state"] != "revoked"]
+        whose = "Все пользователи" if ctx["scope"] is ALL else "Ваши пользователи"
+        pending = len(self.pending(ctx))
+        lines = ([note, ""] if note else []) + ["Вы администратор бота", "",
+                 f"{whose}: {len(rows)} · в сети: {sum(1 for c in rows if c['online'])}"]
+        if pending:
+            lines.append(f"Ждут ответа: {pending}")
+        return "\n".join(lines), self.admin_rows(ctx), "home"
 
     @staticmethod
     def key(name: str) -> str:
@@ -1261,20 +1313,36 @@ class Bot:
     def find(self, ctx: dict, key: str) -> str | None:
         return next((c["name"] for c in self.scoped(ctx) if self.key(c["name"]) == key), None)
 
-    def users_view(self, ctx: dict, page: int, note: str = "") -> tuple:
+    @staticmethod
+    def mark(c: dict) -> str:
+        if c.get("suspended"):
+            return "⏸"
+        if c["state"] != "valid":
+            return "✕"
+        return "●" if c.get("online") else "○"
+
+    def users_view(self, ctx: dict, page: int, note: str = "", show: str = "all") -> tuple:
         rows = [c for c in self.scoped(ctx) if c["state"] != "revoked"]
+        total = len(rows)
+        rows = [c for c in rows if FILTERS[show][1](c)] if show in FILTERS else rows
         pages = max(1, -(-len(rows) // PAGE))
         page = min(max(page, 0), pages - 1)
-        whose = "Все клиенты" if ctx["scope"] is ALL else "Клиенты, которых вы добавили"
-        lines = ([note, ""] if note else []) + [f"{whose}: {len(rows)}." + (f" Страница {page + 1} из {pages}." if pages > 1 else "")]
+        whose = "Все пользователи" if ctx["scope"] is ALL else "Мои пользователи"
+        lines = ([note, ""] if note else []) + [f"{whose} · {total}" + (f" · {FILTERS[show][0]}: {len(rows)}" if show != "all" else ""),
+                                                "● в сети  ○ не в сети  ⏸ приостановлен  ✕ истёк"]
+        if pages > 1:
+            lines.append(f"Страница {page + 1} из {pages}")
         if not rows:
-            lines.append("\nПока никого. Добавьте пользователя кнопкой ниже.")
-        buttons = []
-        for c in rows[page * PAGE:(page + 1) * PAGE]:
-            mark = "истёк" if c["state"] == "expired" else ("до " + day(c["expires_at"]) if c["expires_at"] else "")
-            buttons.append([(f"{c['name']} · {mark}" + (" · гость" if c["guest"] else ""), "u:" + self.key(c["name"]))])
-        nav = ([("‹ Назад", f"users:{page - 1}")] if page > 0 else []) + ([("Дальше ›", f"users:{page + 1}")] if page < pages - 1 else [])
-        return "\n".join(lines), buttons + ([nav] if nav else []) + [[("Добавить пользователя", "add")], [HOME]], "users"
+            lines.append("\nПока никого." if show == "all" else "\nТаких нет.")
+        cells = [(f"{self.mark(c)} {c['name']} · {c['used']}/{c['limit']}", "u:" + self.key(c["name"]))
+                 for c in rows[page * PAGE:(page + 1) * PAGE]]
+        buttons = [cells[i:i + 2] for i in range(0, len(cells), 2)]
+        if pages > 1:
+            buttons.append([("‹", f"users:{max(page - 1, 0)}:{show}"), (f"{page + 1} / {pages}", "noop"),
+                            ("›", f"users:{min(page + 1, pages - 1)}:{show}")])
+        following = list(FILTERS)[(list(FILTERS).index(show) + 1) % len(FILTERS)] if show in FILTERS else "all"
+        buttons += [[(f"Фильтр: {FILTERS.get(show, FILTERS['all'])[0]}", f"users:0:{following}"), ("+ Пользователь", "add")], [HOME]]
+        return "\n".join(lines), buttons, "users"
 
     def user_view(self, ctx: dict, name: str, note: str = "") -> tuple:
         c = self.admin.card(name)
@@ -1284,17 +1352,23 @@ class Bot:
         telegram = ("@" + c["telegram"] + (", привязан" if c["telegram_linked"] else ", ещё не писал боту")) if c["telegram"] else \
             ("привязан по ссылке" if c["telegram_linked"] else "не указан")
         lines = ([note, ""] if note else []) + [
-            name, "",
+            name + (" · приостановлен" if c.get("suspended") else ""), "",
             "Доступ: " + ("гостевой, только интернет" if c["guest"] else "полный, интернет и домашняя сеть") + f", {state}",
-            "Telegram: " + telegram,
-            "Сейчас подключено устройств: " + self.online_text(c["online"]),
-            f"Подключения Apple Relay и Xray: {c['used']} из {c['limit']}"]
-        if c.get("added_by"):
-            lines.append("Добавил: " + c["added_by"])
+            "Telegram: " + telegram]
+        if c.get("created_at"):
+            lines.append("Добавлен " + day(c["created_at"]) + (f", добавил {c['added_by']}" if c.get("added_by") and ctx["scope"] is ALL else ""))
+        lines += [f"Подключения Apple Relay и Xray: {c['used']} из {c['limit']}",
+                  "Сейчас подключено устройств: " + self.online_text(c["online"])]
         if c["state"] == "revoked":
             return "\n".join(lines), [[("К списку", "users")]], "user"
-        buttons = [[("Продлить", "ux:" + k), ("Сделать гостем" if not c["guest"] else "Дать полный доступ", "ug:" + k)],
-                   [("− подключение", "ul:" + k + ":-"), ("+ подключение", "ul:" + k + ":+")]]
+        if self.configs is not None:
+            items = self.configs(name)["items"]
+            if items:
+                lines += [""] + [self.device_line(item) for item in items]
+        buttons = [[("Устройства", "ud:" + k), ("Выдать ключ", "uk:" + k)] if not c.get("suspended") else [("Устройства", "ud:" + k)],
+                   [("− место", f"ul:{k}:-"), (f"Мест: {c['limit']}", "noop"), ("+ место", f"ul:{k}:+")],
+                   [("Продлить", "ux:" + k), ("Сделать гостем" if not c["guest"] else "Дать полный доступ", "ug:" + k)],
+                   [("Возобновить доступ" if c.get("suspended") else "Приостановить", "us:" + k)]]
         if not c["telegram_linked"]:
             buttons.append([("Ссылка-приглашение", "ui:" + k)])
         buttons += [[("Отозвать доступ", "ur:" + k, "danger")], [("К списку", "users")]]
@@ -1308,19 +1382,25 @@ class Bot:
     def press_admin(self, ctx: dict, verb: str, rest: str) -> str | None:
         actor = self.actor(ctx["sender"])
         if verb == "users":
-            self.render(ctx, *self.users_view(ctx, int(rest) if rest.lstrip("-").isdigit() else 0))
+            page, _, show = rest.partition(":")
+            self.render(ctx, *self.users_view(ctx, int(page) if page.lstrip("-").isdigit() else 0, show=show or "all"))
             return None
         if verb == "add":
             return self.start_wizard(ctx, rest)
         if verb == "wa":
             return self.wizard_press(ctx, rest)
+        if verb == "rqs":
+            self.render(ctx, *self.requests_view(ctx))
+            return None
+        if verb == "rq":
+            return self.press_request(ctx, rest)
         key, _, arg = rest.partition(":")
         name = self.find(ctx, key)
         if name is None:
             self.render(ctx, *self.users_view(ctx, 0, "Этого пользователя нет в вашем списке."))
             return "Нет такого пользователя"
         try:
-            if verb == "u":
+            if verb in ("u", "nu"):
                 self.render(ctx, *self.user_view(ctx, name))
                 return None
             if verb == "ux" and not arg:
@@ -1345,7 +1425,7 @@ class Bot:
                     return "Кнопка устарела"
                 expires = self.admin.renew(name, days, actor)
                 self.notify_client(name, f"Доступ продлён до {day(expires)}. Получите новый профиль OpenVPN: "
-                                         "/start → «Подключить устройство» → OpenVPN. Apple Relay и Xray работают как раньше.")
+                                         "/start → «Мои устройства» → OpenVPN. Apple Relay и Xray работают как раньше.")
                 self.render(ctx, *self.user_view(ctx, name, "Продлено."))
                 return "Продлено"
             if verb == "ug":
@@ -1360,7 +1440,7 @@ class Bot:
                     return "Так нельзя"
                 self.admin.limit(name, value, actor)
                 self.render(ctx, *self.user_view(ctx, name))
-                return f"Подключений: {value}"
+                return f"Мест: {value}"
             if verb == "ui":
                 link = self.start_link(name)
                 if not link:
@@ -1371,9 +1451,18 @@ class Bot:
                           [[{"text": "Скопировать ссылку", "copy_text": {"text": link}}]])
                 self.render(ctx, *self.user_view(ctx, name, "Приглашение отправлено отдельным сообщением ниже."))
                 return None
+            if verb == "us":
+                return self.press_suspend(ctx, name, key, arg, actor)
+            if verb == "ud":
+                return self.press_user_device(ctx, name, key, arg, actor)
+            if verb == "uk":
+                return self.press_issue(ctx, name, key, arg)
             if verb == "ur" and arg != "yes":
-                self.render(ctx, f"Отозвать доступ {name}? Все устройства отключатся, OpenVPN, Apple Relay и Xray перестанут "
-                            "работать. Это нельзя отменить: вернуть доступ можно, только добавив пользователя заново.",
+                online = sum((self.admin.card(name)["online"] or {}).get(k) or 0 for k in KINDS)
+                self.render(ctx, f"Отозвать доступ {name}? Все устройства отключатся" + (f" (сейчас в сети: {online})" if online else "")
+                            + ", OpenVPN, Apple Relay и Xray перестанут работать, ключи будут удалены. Это нельзя отменить: "
+                              "вернуть доступ можно, только добавив пользователя заново. Чтобы временно закрыть доступ, "
+                              "выберите «Приостановить».",
                             [[("Да, отозвать", f"ur:{key}:yes", "danger"), ("Нет", "u:" + key)]], "user")
                 return "Подтвердите"
             if verb == "ur":
@@ -1384,6 +1473,188 @@ class Bot:
             self.render(ctx, *self.user_view(ctx, name, f"Не получилось: {exc}"))
             return "Не получилось"
         return "Кнопка устарела"
+
+    def press_suspend(self, ctx: dict, name: str, key: str, arg: str, actor: dict) -> str | None:
+        """us:<key> asks first (resuming does not), us:<key>:y suspends."""
+        card = self.admin.card(name)
+        if card.get("suspended"):
+            self.admin.suspend(name, False, actor)
+            self.notify_client(name, "Доступ снова работает: устройства подключатся сами, ничего настраивать не нужно.")
+            self.render(ctx, *self.user_view(ctx, name, "Доступ возобновлён."))
+            return "Возобновлено"
+        if arg != "y":
+            online = sum((card["online"] or {}).get(k) or 0 for k in KINDS)
+            self.render(ctx, f"Приостановить доступ {name}?\n\nВсе устройства сразу отключатся" + (f" (сейчас в сети: {online})" if online else "")
+                        + ": OpenVPN, Apple Relay и Xray. Профили и ключи сохранятся: вернуть доступ можно одной кнопкой.",
+                        [[("Да, приостановить", f"us:{key}:y", "danger"), ("Отмена", "u:" + key)]], "user")
+            return "Подтвердите"
+        self.admin.suspend(name, True, actor)
+        self.notify_client(name, SUSPENDED)
+        self.render(ctx, *self.user_view(ctx, name, "Доступ приостановлен."))
+        return "Приостановлено"
+
+    def press_user_device(self, ctx: dict, name: str, key: str, arg: str, actor: dict) -> str | None:
+        """ud:<key> lists the user's devices, ud:<key>:<kind>:<device> asks, ...:y removes."""
+        items = self.configs(name)["items"] if self.configs else []
+        if not arg:
+            lines = [f"Устройства {name}", ""] + [self.device_line(i) for i in items] + \
+                    ([] if items else ["Устройств Apple Relay и Xray нет."]) + ["", "OpenVPN — один профиль на все устройства, удалить его нельзя."]
+            buttons = [[(f"Удалить «{self.device_name(i)[:32]}»", f"ud:{key}:{i['kind']}:{i['key']}")] for i in items]
+            self.render(ctx, "\n".join(lines), buttons + [[("Назад", "u:" + key)]], "user")
+            return None
+        kind, _, device = arg.partition(":")
+        device, _, sure = device.partition(":")
+        item = next((i for i in items if i["kind"] == kind and i["key"] == device), None)
+        if item is None:
+            self.render(ctx, *self.user_view(ctx, name, "Этого устройства уже нет."))
+            return "Уже удалено"
+        if sure != "y":
+            self.render(ctx, f"Удалить «{self.device_name(item)}» ({KINDS[kind]}) у {name}? На этом устройстве VPN перестанет работать.",
+                        [[("Да, удалить", f"ud:{key}:{kind}:{device}:y", "danger"), ("Нет", "ud:" + key)]], "user")
+            return "Подтвердите удаление"
+        if not self.remove(name, kind, device):
+            self.render(ctx, *self.user_view(ctx, name, "Этого устройства уже нет."))
+            return "Уже удалено"
+        self.db.add_event("config_removed", name, actor["username"], f"{kind} {item['id']}")
+        self.notify_client(name, f"Администратор удалил устройство «{self.device_name(item)}» ({KINDS[kind]}).")
+        self.render(ctx, *self.user_view(ctx, name, "Устройство удалено."))
+        return "Удалено"
+
+    def press_issue(self, ctx: dict, name: str, key: str, arg: str) -> str | None:
+        """uk:<key> asks which kind, uk:<key>:<kind> sends the admin a one-time link to forward."""
+        info = self.info(name)
+        if not usable(info):
+            self.render(ctx, *self.user_view(ctx, name, "Сейчас доступ не действует: ключ выдать нельзя."))
+            return "Нельзя"
+        if arg not in KINDS:
+            kinds = [k for k in ("openvpn", "relay", "xray") if self.offered(info, k)]
+            self.render(ctx, f"Выдать ключ за {name}\n\nБот пришлёт вам одноразовую ссылку отдельным сообщением: перешлите её "
+                             "человеку. Это для тех, кто не пользуется ботом сам.",
+                        [[(KINDS[k], f"uk:{key}:{k}") for k in kinds], [("Назад", "u:" + key)]], "user")
+            return None
+        if not self.offered(info, arg) or not self.allowed(ctx["sender"]["id"]):
+            return "Сейчас нельзя"
+        try:
+            link = self.link(name, arg, label=None)
+        except ConfigLimit:
+            self.refund(ctx["sender"]["id"])
+            self.render(ctx, *self.user_view(ctx, name, f"У {name} заняты все места. Удалите старое устройство или добавьте место."))
+            return "Места заняты"
+        if not link["public"]:
+            self.refund(ctx["sender"]["id"])
+            return "Нет адреса сайта"
+        self.send(ctx["chat"], f"Ссылка для {name} ({KINDS[arg]}). Перешлите её человеку:\n{link['url']}\n\n"
+                               f"{LINK_STEPS[arg]}{ONCE}", [[{"text": "Скопировать ссылку", "copy_text": {"text": link["url"]}}]])
+        self.render(ctx, *self.user_view(ctx, name, "Ссылка отправлена отдельным сообщением ниже."))
+        return None
+
+    # -- requests from clients to the admin who added them ------------------------------
+    def manager_chat(self, name: str) -> int | None:
+        """The bot admin who added the client, while still listed and linked; else the owner's chat."""
+        row = self.db.one("SELECT a.telegram_id FROM clients c JOIN telegram_admins a ON a.telegram_id = c.added_by "
+                          "WHERE c.name = ?", (name,))
+        return row["telegram_id"] if row else self.admin_chat
+
+    def notify_manager(self, name: str, text: str, buttons: list[list] | None = None) -> bool:
+        chat = self.manager_chat(name)
+        if chat is None:
+            return False
+        try:
+            self.send(chat, text, buttons)
+            return True
+        except ApiError as exc:
+            log.warning("Telegram: a notice about %s was not sent: %s", name, exc)
+            return False
+
+    def who(self, ctx: dict) -> str:
+        sender = ctx["sender"]
+        return f"{ctx['name']} (" + ("@" + sender["username"] if sender.get("username") else f"ID {sender['id']}") + ")"
+
+    def pending(self, ctx: dict) -> list[dict]:
+        rows = self.db.query("SELECT r.id, r.client_name, r.kind, r.text, r.created_at, c.added_by FROM telegram_requests r "
+                             "JOIN clients c ON c.name = r.client_name WHERE r.answered_at IS NULL ORDER BY r.id")
+        if ctx["scope"] is ALL:
+            return rows
+        return [r for r in rows if r["added_by"] == ctx["scope"]]
+
+    def press_more(self, ctx: dict) -> str:
+        """A client asks for one more place for a device."""
+        name = ctx["name"]
+        if self.db.one("SELECT 1 AS x FROM telegram_requests WHERE client_name = ? AND kind = 'place' AND answered_at IS NULL", (name,)):
+            return "Запрос уже отправлен"
+        if not self.allowed(ctx["sender"]["id"]):
+            return TOO_MANY
+        info = self.info(name)
+        rid = self.db.execute("INSERT INTO telegram_requests (client_name, kind, created_at) VALUES (?, 'place', ?) RETURNING id",
+                              (name, int(time.time()))).fetchone()["id"]
+        sent = self.notify_manager(name, f"Запрос от {self.who(ctx)}: просит ещё одно место для устройства "
+                                         f"(сейчас {info['used']} из {info['limit']}).",
+                                   [[(f"Разрешить {info['limit'] + 1}", f"rq:{rid}:y", "success"), ("Отказать", f"rq:{rid}:n")],
+                                    [("Открыть карточку", "nu:" + self.key(name))]])
+        self.render(ctx, "Запрос отправлен администратору. Когда он ответит, бот напишет вам." if sent else
+                    "Не получилось отправить запрос: администратор не подключил бота.", [[("Мои устройства", "devices")], [HOME]], "home-note")
+        return "Отправлено" if sent else "Не отправлено"
+
+    def message_input(self, ctx: dict, text: str) -> tuple:
+        with self._lock:
+            self._asks.pop(ctx["chat"], None)
+        text = text.strip()[:500]
+        if not self.allowed(ctx["sender"]["id"]):
+            return TOO_MANY, [[HOME]], "home-note"
+        rid = self.db.execute("INSERT INTO telegram_requests (client_name, kind, text, created_at) VALUES (?, 'msg', ?, ?) RETURNING id",
+                              (ctx["name"], text, int(time.time()))).fetchone()["id"]
+        sent = self.notify_manager(ctx["name"], f"Сообщение от {self.who(ctx)}:\n\n{text}\n\nОтветьте ему в Telegram.",
+                                   [[("Готово", f"rq:{rid}:d")], [("Открыть карточку", "nu:" + self.key(ctx["name"]))]])
+        return ("Сообщение отправлено администратору. Он ответит вам в Telegram." if sent else
+                "Не получилось отправить: администратор не подключил бота."), [[HOME]], "home-note"
+
+    def requests_view(self, ctx: dict, note: str = "") -> tuple:
+        rows = self.pending(ctx)
+        lines = ([note, ""] if note else []) + [f"Запросы · {len(rows)}", ""]
+        buttons = []
+        for r in rows[:10]:
+            if r["kind"] == "place":
+                lines.append(f"{r['client_name']}: ещё одно место для устройства")
+                buttons.append([(f"Разрешить · {r['client_name']}"[:40], f"rq:{r['id']}:y", "success"), ("Отказать", f"rq:{r['id']}:n")])
+            else:
+                lines.append(f"{r['client_name']}: «{r['text']}»")
+                buttons.append([(f"Готово · {r['client_name']}"[:40], f"rq:{r['id']}:d")])
+        if not rows:
+            lines.append("Новых нет.")
+        return "\n".join(lines), buttons + [[HOME]], "requests"
+
+    def press_request(self, ctx: dict, rest: str) -> str:
+        """rq:<id>:y (one more place), :n (no), :d (a message read). From a notice or the list of requests."""
+        rid, _, answer = rest.partition(":")
+        row = self.db.one("SELECT client_name, kind FROM telegram_requests WHERE id = ?", (int(rid),)) if rid.isdigit() else None
+        if row is None or self.find(ctx, self.key(row["client_name"])) is None or answer not in ("y", "n", "d"):
+            return "Нет такого запроса"
+        name = row["client_name"]
+        if not self.db.execute("UPDATE telegram_requests SET answered_at = ? WHERE id = ? AND answered_at IS NULL",
+                               (int(time.time()), int(rid))).rowcount:
+            result = "На запрос уже ответили."
+        elif row["kind"] == "place" and answer == "y":
+            limit = self.admin.card(name)["limit"] + 1
+            try:
+                self.admin.limit(name, limit, self.actor(ctx["sender"]))
+            except Refused as exc:
+                self.db.execute("UPDATE telegram_requests SET answered_at = NULL WHERE id = ?", (int(rid),))
+                return f"Не получилось: {exc}"
+            self.notify_client(name, f"Администратор добавил место для устройства: теперь их {limit}. "
+                                     "Подключите новое: /start → «+ Устройство».")
+            result = f"Разрешено: у {name} одним местом больше, всего {limit}."
+        elif row["kind"] == "place":
+            self.notify_client(name, "Администратор не добавил место. Чтобы подключить новое устройство, удалите старое "
+                                     "в «Мои устройства».")
+            result = "Отказано."
+        else:
+            result = "Отмечено как прочитанное."
+        screen = self.screen(ctx["chat"])
+        if screen and screen["message_id"] == ctx["message"]:
+            self.render(ctx, *self.requests_view(ctx, result))
+        else:       # a notice: it keeps its text and says what was done
+            self.edit(ctx["chat"], ctx["message"], (ctx.get("text") or "") + "\n\n" + result, [])
+        return result.split(":")[0].rstrip(".")
 
     # -- bot admins: add a user, step by step ----------------------------------------------
     def wizard(self, chat: int) -> dict | None:
@@ -1409,13 +1680,20 @@ class Bot:
 
     @staticmethod
     def wizard_ask(note: str) -> tuple:
-        return ((note + "\n\n" if note else "") + "Новый пользователь\n\nПришлите его имя в Telegram, например @ivan_petrov. "
-                "Можно сразу с именем клиента латиницей: @ivan_petrov ivan-phone", [[("Отмена", "users")]], "wizard")
+        return ((note + "\n\n" if note else "") + "Новый пользователь\n\n"
+                "По имени в Telegram: пришлите его, например @ivan_petrov (можно сразу с именем клиента латиницей: "
+                "@ivan_petrov ivan-phone).\n\n"
+                "По ссылке-приглашению: пришлите только имя клиента латиницей без @, например ivan-phone. Бот даст "
+                "одноразовую ссылку, её можно переслать, и опечатка в имени Telegram не помешает.",
+                [[("Отмена", "users")]], "wizard")
 
     def wizard_input(self, ctx: dict, w: dict, text: str) -> tuple:
         parts = text.split()
         if not parts or len(parts) > 2:
-            return self.wizard_ask("Не понял. Нужно имя в Telegram и, по желанию, имя клиента.")
+            return self.wizard_ask("Не понял. Нужно имя в Telegram и, по желанию, имя клиента — или только имя клиента.")
+        if len(parts) == 1 and not parts[0].startswith("@"):        # an invite link only
+            w.update(step="rights", username=None, name=parts[0], at=time.monotonic())
+            return self.wizard_rights(w)
         try:
             username = normalize(parts[0])
         except ValueError:
@@ -1427,7 +1705,7 @@ class Bot:
     def wizard_rights(w: dict, note: str = "") -> tuple:
         text = ((note + "\n\n") if note else "") + "\n".join([
             "Новый пользователь", "",
-            f"Telegram: @{w['username']}",
+            f"Telegram: @{w['username']}" if w["username"] else "Telegram: по ссылке-приглашению",
             f"Имя клиента: {w['name']}",
             "Доступ: " + ("гостевой, только интернет" if w["guest"] else "полный, интернет и домашняя сеть"),
             f"Срок: {dict(DAYS)[w['days']]}",
@@ -1467,25 +1745,32 @@ class Bot:
             text = ADD_REFUSED[exc.reason].format(name=w["name"], username=w["username"], other=exc.other)
             if exc.reason in ("name", "name_taken"):
                 w["step"] = "username"
-                self.render(ctx, *self.wizard_ask(text + " Пришлите имя в Telegram и другое имя клиента: "
-                                                  f"@{w['username']} другое-имя"))
+                self.render(ctx, *self.wizard_ask(text + (" Пришлите имя в Telegram и другое имя клиента: "
+                                                  f"@{w['username']} другое-имя" if w["username"] else " Пришлите другое имя клиента.")))
             else:
                 self.render(ctx, *self.wizard_rights(w, text))
             return "Не получилось"
         with self._lock:
             self._wizards.pop(ctx["chat"], None)
         self.db.add_event("telegram_client_added", name, self.actor(ctx["sender"])["username"],
-                          f"@{w['username']} {'guest' if w['guest'] else 'full'} {w['days']} days, {w['limit']} configs")
+                          (f"@{w['username']}" if w["username"] else "invite link")
+                          + f" {'guest' if w['guest'] else 'full'} {w['days']} days, {w['limit']} configs")
         link = self.start_link(name)
         if link:        # a separate message, not protected: the admin forwards it to the person
             self.send(ctx["chat"], f"Приглашение для {name}. Перешлите это сообщение или ссылку:\n{link}\n\n"
-                                   f"Ссылка одноразовая и работает {START_DAYS} дней. Можно и без неё: "
-                                   f"пусть напишет боту @{self.username} с аккаунта @{w['username']}.",
+                                   f"Ссылка одноразовая и работает {START_DAYS} дней."
+                                   + (f" Можно и без неё: пусть напишет боту @{self.username} с аккаунта @{w['username']}."
+                                      if w["username"] else ""),
                       [[{"text": "Скопировать ссылку", "copy_text": {"text": link}}]])
         self.render(ctx, *self.user_view(ctx, name, "Пользователь добавлен. Приглашение — отдельным сообщением ниже."
-                                         if link else f"Пользователь добавлен. Пусть напишет боту с аккаунта @{w['username']}."))
+                                         if link else f"Пользователь добавлен. Пусть напишет боту с аккаунта @{w['username']}."
+                                         if w["username"] else "Пользователь добавлен, но бот ещё не подключился: ссылки нет."))
         return "Создано"
 
 
 ALL = "all"
-ADMIN_VERBS = {"users", "add", "wa", "u", "ux", "ug", "ul", "ui", "ur"}
+ADMIN_VERBS = {"users", "add", "wa", "u", "nu", "ux", "ug", "ul", "ui", "ur", "us", "ud", "uk", "rq", "rqs"}
+# The filters of the users list: label, test.
+FILTERS = {"all": ("все", lambda c: True), "on": ("в сети", lambda c: c.get("online")),
+           "none": ("без устройств", lambda c: not c.get("used") and not c.get("online")),
+           "sus": ("приостановлены", lambda c: c.get("suspended"))}

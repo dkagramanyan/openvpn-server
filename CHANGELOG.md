@@ -1,6 +1,29 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 2.16.0 - 2026-12-05
+
+* **Suspend a client** (client page, and bot admins in the bot): every way in
+  stops at once - OpenVPN sessions are killed and refused (`suspended` among
+  the rejected attempts), relay devices are refused, the client's Xray keys
+  are switched off in 3x-ui, open one-time links are dropped and new ones
+  refused. Nothing is removed; *Resume* turns it all back on. The marker is a
+  file in the new `suspended/` folder, which backups now include.
+* **Telegram bot: bot admins.** The main menu counts the admin's users and
+  those online, *+ Пользователь* takes a client name alone for an
+  invite-only user, the list shows two users per row with their state and
+  places and a filter, and a user's card lists the devices with *Устройства*
+  (delete), *Выдать ключ* (a one-time link to forward), *− место / + место*
+  and *Приостановить*.
+* **Requests**: a client asks for one more place (when all are taken) or
+  writes to the admin from *Помощь*; the admin who added them answers from the
+  message or from *Запросы* (new table `telegram_requests`). That admin also
+  hears of a new device of their users.
+* Upgrading: `git pull && sudo docker compose up -d --build`. The OpenVPN
+  container changes (the suspend check on connect) and the relay-policy
+  service gets the `suspended` folder mounted read-only, so clients reconnect
+  once.
+
 ## 2.15.0 - 2026-12-05
 
 * **Telegram bot: setting up a device.** *+ Устройство* asks what the device is

@@ -213,6 +213,18 @@ for _ in $(seq 40); do reaches carl-pc 192.0.2.10:8000 && break; sleep 1; done
 reaches carl-pc 192.0.2.10:8000 || fail "carl with full access again does not reach the LAN"
 echo "    carl: full, guest, full again without touching the device"
 
+say "A suspended client is cut off and refused; resumed, the same profile works again"
+api suspend carl on
+for _ in $(seq 30); do reaches carl-pc 198.51.100.10:8000 || break; sleep 1; done
+reaches carl-pc 198.51.100.10:8000 && fail "the suspended client still has traffic"
+api rejected carl "suspended"
+docker exec carl-pc ip -4 addr show tun0 2>/dev/null | has 'inet ' && fail "the suspended client was let in again"
+api suspend carl off
+docker restart carl-pc >/dev/null        # the client gives up after a refusal; a new attempt, the same profile
+for _ in $(seq 40); do reaches carl-pc 198.51.100.10:8000 && break; sleep 1; done
+reaches carl-pc 198.51.100.10:8000 || fail "carl, resumed, does not connect again"
+echo "    carl: suspended, refused, resumed"
+
 say "A revoked client is cut off and cannot come back"
 api revoke carl
 for _ in $(seq 30); do reaches carl-pc 198.51.100.10:8000 || break; sleep 1; done

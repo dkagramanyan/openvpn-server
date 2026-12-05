@@ -1815,7 +1815,7 @@ def test_unknown_telegram_accounts_learn_their_id_and_the_admin_hears_once(clien
     bot.handle(tg("hello", sender=5555, username="stranger"))
     assert len(api.sent) == sent                      # one answer an hour: a flood gets no flood back
     bot.handle(tg("/start", sender=4242, username="the_admin"))     # the owner: the admin's menu
-    assert api.screen["chat_id"] == 4242 and "администратор бота" in api.screen["text"] and "Пользователи" in labels(api.screen)
+    assert api.screen["chat_id"] == 4242 and "администратор бота" in api.screen["text"] and "Все пользователи" in labels(api.screen)
     assert client.put("/api/clients/alice/telegram", json={"username": "stranger"}, headers=H).status_code == 200
     bot.handle(tg("/start", sender=5555, username="stranger"))
     assert any(m["chat_id"] == 4242 and "привязан к клиенту alice" in m["text"] for m in api.sent[-3:])
@@ -2294,6 +2294,39 @@ def test_one_time_xray_link_at_the_limit(client, panel):
     assert len(panel.clients) == 2
 
 
+def test_a_suspended_client_is_refused_everywhere_and_comes_back(client, panel, tmp_path, monkeypatch):
+    """Suspend: OpenVPN sessions end, relay devices and Xray keys stop, links go; nothing is removed."""
+    from app import main, xray
+    killed = []
+    monkeypatch.setattr(main.mgmt, "kill", lambda name: killed.append(name) or "SUCCESS")
+    monkeypatch.setattr(xray, "ensure_rule", lambda tag: False)
+    client.post("/api/clients/alice/xray-keys", json={}, headers=H)
+    email = next(iter(panel.clients))
+    _, code, device = bound_download(client)
+    token, fp = "Bearer device:" + device, fingerprint(Phone(client, tmp_path / "phone").enrol(code, "relay-device-" + device)[1])
+    assert relay.authorize(db, token, device=fp)["client"] == "alice"
+    link = client.post("/api/clients/alice/share", json={"kind": "openvpn"}, headers=H).json()["url"]
+    try:
+        assert client.put("/api/clients/alice/suspend", json={"suspended": True}).status_code == 403
+        r = client.put("/api/clients/alice/suspend", json={"suspended": True}, headers=H)
+        assert r.status_code == 200 and killed == ["alice"] and (TMP / "suspended" / "alice").is_file()
+        assert relay.authorize(db, token, device=fp) is None
+        assert panel.clients[email]["enable"] is False
+        xray.reconcile(db)                                      # the hourly check keeps it off
+        assert panel.clients[email]["enable"] is False and email in panel.clients
+        assert client.get(urlsplit_path(link)).status_code == 404
+        assert client.post("/api/clients/alice/share", json={"kind": "openvpn"}, headers=H).status_code == 400
+        assert client.get("/api/clients/alice").json()["suspended"] is True
+        assert client.get("/api/clients/alice/relay-devices").json()["used"] == 2     # kept for the return
+        r = client.put("/api/clients/alice/suspend", json={"suspended": False}, headers=H)
+        assert r.status_code == 200 and not (TMP / "suspended" / "alice").exists()
+        assert relay.authorize(db, token, device=fp)["client"] == "alice" and panel.clients[email]["enable"] is True
+        kinds = [e["kind"] for e in client.get("/api/events").json()["events"]]
+        assert "client_suspended" in kinds and "client_resumed" in kinds
+    finally:
+        pki.set_suspended("alice", False)
+
+
 def test_bot_says_when_the_number_is_used_up(client, panel, telegram):
     bot, api = telegram
     client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
@@ -2754,11 +2787,11 @@ def test_bot_admins_add_users_with_rights_and_manage_only_their_own(client, tele
         tap("users", {"id": 8008, "username": "nobody_tg"})
         assert api.notes[-1] == "У вас нет доступа"
         bot.handle(tg("/start", sender=3003, username="Boss_TG"))
-        assert "клиентами, которых вы добавили" in api.screen["text"] and labels(api.screen) == ["Пользователи", "Добавить пользователя"]
+        assert "Ваши пользователи: 0 · в сети: 0" in api.screen["text"] and labels(api.screen) == ["Мои пользователи", "+ Пользователь"]
         assert client.get("/api/telegram/admins").json()["admins"][0]["telegram_id"] == 3003
         # Add: the username (and a client name), then the rights, then "Создать".
         tap("add")
-        assert "Пришлите его имя в Telegram" in api.screen["text"]
+        assert "По имени в Telegram: пришлите его" in api.screen["text"]
         bot.handle({**tg("@Newbie_TG", sender=3003, username="Boss_TG"), "message_id": 91})
         assert (3003, 91) in api.deleted and "Telegram: @newbie_tg" in api.screen["text"] and "Имя клиента: newbie_tg" in api.screen["text"]
         tap("wa:g:1")
@@ -2771,12 +2804,14 @@ def test_bot_admins_add_users_with_rights_and_manage_only_their_own(client, tele
         assert made == {"name": "newbie_tg", "days": 30, "guest": True} and row == {"telegram": "newbie_tg", "added_by": 3003, "config_limit": 3}
         invite = next(m for m in reversed(api.sent) if "Приглашение для newbie_tg" in m["text"])
         assert "protect_content" not in invite and "https://t.me/access_bot?start=" in invite["text"]
-        assert "Пользователь добавлен" in api.screen["text"] and "Добавил: @boss_tg" in api.screen["text"]
+        assert "Пользователь добавлен" in api.screen["text"] and "Добавлен " in api.screen["text"] and "добавил" not in api.screen["text"]
+        owner = {"id": 4242, "username": "the_admin"}           # the owner sees which admin added them
+        assert ", добавил @boss_tg" in tap("u:" + telegram_bot.Bot.key("newbie_tg"), owner)["text"]
         # Their list holds what they added; the owner's list holds everyone.
         screen = tap("users")
-        assert [label.split(" · ")[0] for label in labels(screen)[:-2]] == ["newbie_tg"]
+        assert labels(screen)[:-3] == ["○ newbie_tg · 0/3"]          # a mark, the name, places used of the limit
         bot.handle(tg("/users", sender=4242, username="the_admin"))
-        assert {"alice", "newbie_tg"} <= {label.split(" · ")[0] for label in labels(api.screen)}
+        assert {"alice", "newbie_tg"} <= {label.split(" · ")[0][2:] for label in labels(api.screen)}
         # Managing: number of configs, access, extend, revoke - through the web UI's own code.
         db.execute("INSERT INTO clients (name, created_at, added_by) VALUES ('alice', 1, 3003) "
                    "ON CONFLICT (name) DO UPDATE SET added_by = excluded.added_by")
@@ -2816,6 +2851,103 @@ def test_bot_admins_add_users_with_rights_and_manage_only_their_own(client, tele
             (TMP / "pki" / path).unlink(missing_ok=True)
         real_guest("newbie_tg", False)
     assert client.delete(f"/api/telegram/admins/{other}", headers=H).status_code == 404
+
+
+def test_bot_admin_answers_requests_suspends_and_manages_devices(client, panel, telegram, monkeypatch):
+    """2.16: a client asks the admin who added them; that admin answers, suspends, removes and issues."""
+    from app import main, telegram_bot, xray
+    bot, api = telegram
+    bot.admin_chat = 4242
+    monkeypatch.setattr(main.mgmt, "kill", lambda name: "SUCCESS")
+    monkeypatch.setattr(xray, "ensure_rule", lambda tag: False)
+    boss, other = {"id": 3003, "username": "Boss_TG", "first_name": "Boss"}, {"id": 7007, "username": "x_admin"}
+    def tap(data, who=boss, message_id=None):
+        bot.handle_button(press(data, who["id"], who.get("username"), message_id=message_id) | {"from": who})
+        return api.screen
+    to = lambda chat, text: [m for m in api.sent if m["chat_id"] == chat and text in m["text"]]
+    index = (TMP / "pki" / "index.txt").read_text()
+    def create(name, days, passphrase, static_ip):
+        issue(TMP / "pki", name, "client", "20260101000000Z", "20360101000000Z")
+    monkeypatch.setattr(main.pki, "create_client", create)
+    monkeypatch.setattr(main.pki, "set_static_ip", lambda *args, **kwargs: None)
+    client.post("/api/telegram/admins", json={"account": "@boss_tg"}, headers=H)
+    client.post("/api/telegram/admins", json={"account": "7007"}, headers=H)
+    client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
+    db.execute("INSERT INTO clients (name, created_at, added_by) VALUES ('alice', 1, 3003) "
+               "ON CONFLICT (name) DO UPDATE SET added_by = excluded.added_by")
+    key = telegram_bot.Bot.key("alice")
+    try:
+        bot.handle(tg("/start", sender=3003, username="Boss_TG"))
+        bot.handle(tg("/start"))                                    # alice binds: the admin who added her hears it
+        assert to(3003, "привязан к клиенту alice") and not to(4242, "привязан к клиенту alice")
+        # Both places are taken: alice asks for one more, once.
+        client.post("/api/clients/alice/xray-keys", json={}, headers=H)
+        client.post("/api/clients/alice/xray-keys", json={}, headers=H)
+        bot.handle_button(press("more"))
+        assert "Запрос отправлен администратору" in api.screen["text"]
+        notice = to(3003, "Запрос от alice (@Alice_TG): просит ещё одно место")[-1]
+        rid, notice_id = data_of(notice, "Разрешить 3").split(":")[1], api.sent.index(notice) + 1
+        bot.handle_button(press("more"))
+        assert api.notes[-1] == "Запрос уже отправлен"
+        bot.handle(tg("/start", sender=3003, username="Boss_TG"))
+        assert "Ждут ответа: 1" in api.screen["text"] and "Запросы (1)" in labels(api.screen)
+        tap(f"rq:{rid}:y", other)                                   # not this admin's user
+        assert api.notes[-1] == "Нет такого запроса"
+        tap(f"rq:{rid}:y", message_id=notice_id)                    # from the notice: it stays and says what was done
+        assert db.one("SELECT config_limit FROM clients WHERE name = 'alice'")["config_limit"] == 3
+        assert api.edits[-1]["message_id"] == notice_id and "одним местом больше, всего 3" in api.edits[-1]["text"]
+        assert (3003, notice_id) not in api.deleted and to(1001, "теперь их 3")
+        tap(f"rq:{rid}:y", message_id=notice_id)
+        assert api.notes[-1] == "На запрос уже ответили"
+        # A message to the admin, marked read from the list of requests.
+        bot.handle_button(press("help"))
+        bot.handle_button(press("msg"))
+        bot.handle({**tg("Не открывается YouTube на ноутбуке"), "message_id": 77})
+        assert "Сообщение отправлено" in api.screen["text"] and to(3003, "Не открывается YouTube на ноутбуке")
+        bot.handle(tg("/start", sender=3003, username="Boss_TG"))
+        assert "alice: «Не открывается YouTube на ноутбуке»" in tap("rqs")["text"]
+        assert "Отмечено как прочитанное" in tap(data_of(api.screen, "Готово · alice"))["text"] and "Новых нет" in api.screen["text"]
+        # Suspend asks first, resume does not; the client hears both.
+        assert "Приостановить доступ alice?" in tap("us:" + key)["text"] and not (TMP / "suspended" / "alice").exists()
+        screen = tap(f"us:{key}:y")
+        assert (TMP / "suspended" / "alice").is_file() and screen["text"].startswith("Доступ приостановлен.\n\nalice · приостановлен")
+        assert "Выдать ключ" not in labels(screen) and to(1001, telegram_bot.SUSPENDED)
+        assert labels(tap("users:0:sus"))[0] == "⏸ alice · 2/3"
+        assert "Доступ возобновлён" in tap("us:" + key)["text"] and not (TMP / "suspended" / "alice").exists()
+        assert to(1001, "Доступ снова работает")
+        assert not [label for label in labels(tap("users:0:sus")) if "alice" in label]
+        # The admin removes one of her devices, then issues a key for her as a link to forward.
+        first = tap("ud:" + key)["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        assert tap(first)["text"].startswith("Удалить «Xray от") and len(panel.clients) == 2
+        assert "Устройство удалено" in tap(first + ":y")["text"] and len(panel.clients) == 1
+        assert to(1001, "Администратор удалил устройство")
+        assert labels(tap("uk:" + key))[:3] == ["OpenVPN", "Apple Relay", "Xray"]
+        tap(f"uk:{key}:xray")
+        link = to(3003, "Ссылка для alice (Xray)")[-1]
+        assert "/p/" in link["text"] and "protect_content" not in link
+        # A new device of alice's: the admin who added her hears it.
+        email = xray.keys(db, "alice")[0]["id"]
+        db.set_setting("telegram_enrolled", str(int(time.time()) - 100))
+        db.execute("UPDATE xray_keys SET created_at = ?, label = 'Pixel' WHERE email = ?", (int(time.time()) - 10, email))
+        bot.notice_enrolments()
+        assert to(3003, "У alice новое устройство: Pixel · Xray. Устройств: 1 из 3.")
+        # A user without a Telegram name: invite link only.
+        tap("add")
+        bot.handle({**tg("plain_one", sender=3003, username="Boss_TG"), "message_id": 92})
+        assert "Telegram: по ссылке-приглашению" in api.screen["text"] and "Имя клиента: plain_one" in api.screen["text"]
+        tap("wa:ok")
+        assert db.one("SELECT telegram, added_by FROM clients WHERE name = 'plain_one'") == {"telegram": None, "added_by": 3003}
+        invite = to(3003, "Приглашение для plain_one")[-1]
+        assert "https://t.me/access_bot?start=" in invite["text"] and "без неё" not in invite["text"]
+    finally:
+        pki.set_suspended("alice", False)
+        db.execute("UPDATE clients SET added_by = NULL, config_limit = NULL WHERE name = 'alice'")
+        db.execute("DELETE FROM clients WHERE name = 'plain_one'")
+        db.execute("DELETE FROM telegram_admins")
+        db.execute("DELETE FROM telegram_requests")
+        (TMP / "pki" / "index.txt").write_text(index)
+        for path in ("issued/plain_one.crt", "private/plain_one.key", "reqs/plain_one.req"):
+            (TMP / "pki" / path).unlink(missing_ok=True)
 
 
 def test_clients_list_counts_devices_now_and_configs(client, panel, monkeypatch):

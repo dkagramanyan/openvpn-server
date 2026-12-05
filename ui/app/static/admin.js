@@ -247,7 +247,8 @@ function clientsView(el) {
       used ? h('span', { class: 'sub', title: 'Configs: Apple relay devices and Xray keys, one device each. OpenVPN is one profile for every device.' }, `${held} · ${used} of ${k.limit}`) : null);
   }
   function badges(c) {
-    return h('div', { class: 'row', style: 'gap:6px' }, stateBadge(c), c.tfa ? h('span', { class: 'badge plain', title: 'Two-factor authentication enabled' }, '2FA') : null,
+    return h('div', { class: 'row', style: 'gap:6px' }, stateBadge(c), c.suspended ? h('span', { class: 'badge plain expiring', title: 'Suspended: OpenVPN, the relay and Xray refuse it until resumed' }, 'suspended') : null,
+      c.tfa ? h('span', { class: 'badge plain', title: 'Two-factor authentication enabled' }, '2FA') : null,
       c.guest ? h('span', { class: 'subnet', title: 'Guest: internet and the personal portal, no LAN' }, 'guest') : c.static_ip ? h('span', { class: 'subnet', title: 'Static IP' }, c.static_ip) : null,
       c.previous ? h('span', { class: 'badge plain expiring', title: 'Previous certificate still valid' }, 'renewed') : null);
   }
@@ -438,7 +439,7 @@ function clientDetailView(el) {
   async function load() {
     body.classList.add('loading');
     try { c = await api(`/api/clients/${enc}?tz=${TZ}`); } catch (e) { toast(e.message, 'err'); body.replaceChildren(h('div', { class: 'empty' }, e.message)); return; }
-    setChildren(badges, stateBadge(c), c.tfa ? h('span', { class: 'badge plain' }, '2FA') : null, c.guest ? h('span', { class: 'subnet' }, 'guest') : c.static_ip ? h('span', { class: 'subnet' }, 'static ' + c.static_ip) : null, c.previous ? h('span', { class: 'badge plain expiring' }, 'renewed · previous cert still valid') : null);
+    setChildren(badges, stateBadge(c), c.suspended ? h('span', { class: 'badge plain expiring' }, 'suspended') : null, c.tfa ? h('span', { class: 'badge plain' }, '2FA') : null, c.guest ? h('span', { class: 'subnet' }, 'guest') : c.static_ip ? h('span', { class: 'subnet' }, 'static ' + c.static_ip) : null, c.previous ? h('span', { class: 'badge plain expiring' }, 'renewed · previous cert still valid') : null);
     setChildren(actions, 
       c.state === 'valid' ? h('a', { class: 'btn primary', href: `/api/clients/${enc}/ovpn`, download: name + '.ovpn' }, icon('download'), 'OpenVPN config') : null,
       c.state === 'valid' ? relayButton(c) : null,
@@ -453,6 +454,10 @@ function clientDetailView(el) {
       c.state === 'valid' && c.tfa ? act('Disable 2FA', async () => { if (await confirmDialog('Disable 2FA', `Remove the TOTP secret of ${name}?`, 'Disable', true)) { await withToast(api(`/api/clients/${enc}/tfa`, { method: 'POST', body: { enabled: false } }), '2FA disabled'); load(); } }) : null,
       c.state === 'valid' ? act('Share link', () => shareDialog(name, c.relay_available, c.xray_available)) : null,
       c.state === 'valid' && !c.guest ? act('Static IP', () => staticIpDialog(c, load)) : null,
+      c.state === 'valid' ? act(c.suspended ? 'Resume' : 'Suspend', async () => {
+        if (c.suspended || await confirmDialog('Suspend', `${name} is disconnected now and cannot connect over OpenVPN, the relay or Xray until resumed. Profiles and keys are kept: resuming needs nothing new on the devices.`, 'Suspend', true)) {
+          await withToast(api(`/api/clients/${enc}/suspend`, { method: 'PUT', body: { suspended: !c.suspended } }), c.suspended ? 'Resumed' : 'Suspended'); load();
+        } }) : null,
       c.state !== 'revoked' && !c.previous ? act('Renew', async () => { if (await confirmDialog('Renew certificate', 'A new certificate is issued for the same key. The previous certificate stays valid until you revoke it, so the client keeps working while you deliver the new profile.', 'Renew')) { await withToast(api(`/api/clients/${enc}/renew`, { method: 'POST', body: {} }), 'Certificate renewed'); load(); } }) : null,
       c.previous ? act('Revoke previous cert', async () => { if (await confirmDialog('Revoke previous certificate', 'The old certificate will be added to the CRL. Make sure the client already uses the new profile.', 'Revoke', true)) { await withToast(api(`/api/clients/${enc}/revoke-previous`, { method: 'POST' }), 'Previous certificate revoked'); load(); } }, 'danger') : null,
       c.state !== 'revoked' ? act('Revoke', async () => { if (await confirmDialog('Revoke certificate', `${name} will be disconnected and can no longer connect. This cannot be undone.`, 'Revoke', true)) { await withToast(api(`/api/clients/${enc}/revoke`, { method: 'POST', body: {} }), 'Certificate revoked'); load(); } }, 'danger') : null,

@@ -364,6 +364,8 @@ def authorize(db, authorization: str, *, device: str = "", strict_state: bool = 
         if not config["enabled"] or not cert or cert["serial"] != grant["serial"]:
             return None
         credential = hashlib.sha256(grant["secret"].encode()).hexdigest()
+    if pki.is_suspended(name):          # suspended by an admin: every credential of the client waits
+        return None
     guest = is_guest(name)
     try:
         portal = network.guest_portal() if guest else None

@@ -64,7 +64,7 @@ log "OpenVPN dir: $OPENVPN_DIR  PKI: $PKI_DIR"
 trap 'log "Received stop signal"; exit 143' TERM INT
 
 [[ -f $SERVER_CONF ]] || die "$SERVER_CONF not found. Mount the repository at $OPENVPN_DIR."
-mkdir -p "$PKI_DIR" "$LOG_DIR" "$OPENVPN_DIR"/{clients,config,staticclients,guests,db}
+mkdir -p "$PKI_DIR" "$LOG_DIR" "$OPENVPN_DIR"/{clients,config,staticclients,guests,suspended,db}
 
 # --------------------------------------------------------------------------
 # 1. PKI
@@ -149,8 +149,8 @@ chmod 600 "$MGMT_PW_FILE"
 # Files OpenVPN reads *after* dropping privileges to nobody must be readable.
 chmod 644 "$PKI_DIR/crl.pem" "$PKI_DIR/ca.crt" 2>/dev/null || true
 chmod 600 "$PKI_DIR/private/"*.key 2>/dev/null || true
-chmod 755 "$PKI_DIR" "$OPENVPN_DIR/staticclients" "$OPENVPN_DIR/guests"
-chmod 644 "$OPENVPN_DIR/staticclients/"* "$OPENVPN_DIR/guests/"* 2>/dev/null || true
+chmod 755 "$PKI_DIR" "$OPENVPN_DIR/staticclients" "$OPENVPN_DIR/guests" "$OPENVPN_DIR/suspended"
+chmod 644 "$OPENVPN_DIR/staticclients/"* "$OPENVPN_DIR/guests/"* "$OPENVPN_DIR/suspended/"* 2>/dev/null || true
 # 2FA secrets: for the unprivileged OpenVPN user (the verify script) only.
 if [[ -f $OPENVPN_DIR/clients/oath.secrets ]]; then
     chown nobody "$OPENVPN_DIR/clients/oath.secrets" && chmod 600 "$OPENVPN_DIR/clients/oath.secrets"

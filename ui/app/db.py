@@ -242,6 +242,16 @@ CREATE TABLE IF NOT EXISTS telegram_admins (
     added_at    BIGINT NOT NULL,
     CHECK (username IS NOT NULL OR telegram_id IS NOT NULL)
 );
+-- 2.16: what clients ask in the bot (one more place for a device, a message) of the admin who
+-- added them. answered_at stays empty until an admin answers.
+CREATE TABLE IF NOT EXISTS telegram_requests (
+    id          BIGSERIAL PRIMARY KEY,
+    client_name TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    text        TEXT,
+    created_at  BIGINT NOT NULL,
+    answered_at BIGINT
+);
 -- 2.14: the bot's one menu message in each chat: buttons edit it, a typed command replaces it.
 CREATE TABLE IF NOT EXISTS telegram_screens (
     chat_id     BIGINT PRIMARY KEY,

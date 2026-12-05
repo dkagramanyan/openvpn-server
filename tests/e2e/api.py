@@ -97,6 +97,8 @@ def main():
         call(f"/api/clients/{args[0]}/static-ip", {"ip": args[1]}, "PUT")
     elif cmd == "access":       # access NAME guest|full
         call(f"/api/clients/{args[0]}/access", {"guest": args[1] == "guest"}, "PUT")
+    elif cmd == "suspend":      # suspend NAME on|off
+        call(f"/api/clients/{args[0]}/suspend", {"suspended": args[1] == "on"}, "PUT")
     elif cmd == "revoke":
         call(f"/api/clients/{args[0]}/revoke", {})
     elif cmd == "live":         # live NAME COUNT: that many devices connected, each with its own address

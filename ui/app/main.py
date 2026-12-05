@@ -75,6 +75,7 @@ def bot_info(name: str) -> dict:
     gateway = network.get_settings(db)["gateway"]
     config = relay.get_settings(db)
     return {"valid": bool(cert), "guest": relay.is_guest(name), "expires_at": cert["not_after"] if cert else None,
+            "suspended": pki.is_suspended(name),
             "relay": config["enabled"], "xray": xray.enabled(db), "configs": (config["enabled"] and config["devices"]) or xray.enabled(db),
             "portal_url": f"https://{gateway['openvpn_host']}/portal" if gateway["openvpn_host"] else "the website of this server",
             "online": online_now(name), "used": configs.used(db, name), "limit": configs.limit(db, name)}
@@ -128,14 +129,15 @@ def bot_rename_config(name: str, kind: str, key: str, label: str) -> bool:
     return False
 
 
-def bot_add_client(name: str, username: str, guest: bool = False, days: int | None = None, limit: int | None = None,
+def bot_add_client(name: str, username: str | None, guest: bool = False, days: int | None = None, limit: int | None = None,
                    added_by: int | None = None) -> str:
     """A client added in the bot (/add, or a bot admin's "Добавить пользователя"): made as POST
     /api/clients makes it, with this Telegram username, access, validity and number of configs.
-    added_by: the bot admin's Telegram ID (None: the owner), who then manages it."""
+    added_by: the bot admin's Telegram ID (None: the owner), who then manages it. username None: the
+    person gets an invite link instead."""
     # Asked before the client is made: a refusal leaves no certificate behind. A revoked client of
     # this name keeps its row and username until it is made again: that is no conflict.
-    taken = db.one("SELECT name FROM clients WHERE telegram = ? AND name != ?", (username, name.strip()))
+    taken = username and db.one("SELECT name FROM clients WHERE telegram = ? AND name != ?", (username, name.strip()))
     if taken:
         raise telegram_bot.AddRefused("username_taken", taken["name"])
     try:
@@ -155,7 +157,8 @@ def bot_add_client(name: str, username: str, guest: bool = False, days: int | No
     except psycopg.errors.UniqueViolation:  # the same username saved for another client at the same moment
         other = db.one("SELECT name FROM clients WHERE telegram = ?", (username,))
         raise telegram_bot.AddRefused("username_taken", other["name"] if other else "?") from None
-    db.add_event("telegram_set", name, "telegram", f"@{username}")
+    if username:
+        db.add_event("telegram_set", name, "telegram", f"@{username}")
     return name
 
 
@@ -179,15 +182,18 @@ class BotAdmin:
         own = None if scope is None else {r["name"] for r in db.query("SELECT name FROM clients WHERE added_by = ?", (scope,))}
         rows = [r for r in clients_payload() if own is None or r["name"] in own]
         rows.sort(key=lambda r: ({"valid": 0, "expired": 1}.get(r["state"], 2), r["name"].lower()))
-        return [{"name": r["name"], "state": r["state"], "guest": r["guest"], "expires_at": r["expires"]} for r in rows]
+        held = lambda r: sum(r["devices"]["configs"].get(k) or 0 for k in ("relay", "waiting", "xray"))
+        return [{"name": r["name"], "state": r["state"], "guest": r["guest"], "expires_at": r["expires"], "online": r["online"],
+                 "suspended": r["suspended"], "used": held(r), "limit": r["devices"]["configs"]["limit"]} for r in rows]
 
     @staticmethod
     def card(name: str) -> dict:
         row = find_client(name)
-        tg = db.one("SELECT telegram, telegram_id, added_by FROM clients WHERE name = ?", (name,)) or {}
+        tg = db.one("SELECT telegram, telegram_id, added_by, created_at FROM clients WHERE name = ?", (name,)) or {}
         admin = db.one("SELECT username, telegram_id FROM telegram_admins WHERE telegram_id = ?", (tg["added_by"],)) \
             if tg.get("added_by") is not None else None
         return {"state": row["state"], "guest": row["guest"], "expires_at": row["expires"], "previous": row["previous"],
+                "suspended": row["suspended"], "created_at": tg.get("created_at"),
                 "telegram": tg.get("telegram"), "telegram_linked": tg.get("telegram_id") is not None,
                 "online": online_now(name), "used": configs.used(db, name), "limit": configs.limit(db, name),
                 "added_by": ("@" + admin["username"] if admin and admin["username"] else f"ID {tg['added_by']}")
@@ -215,6 +221,9 @@ class BotAdmin:
     def revoke(self, name: str, actor: dict) -> None:
         self._run(lambda: revoke(name, ReasonBody(reason="Telegram"), actor))
 
+    def suspend(self, name: str, value: bool, actor: dict) -> None:
+        self._run(lambda: set_suspended(name, SuspendBody(suspended=value), actor))
+
 
 _tg = telegram_config()
 bot = telegram_bot.Bot(telegram_bot.Api(_tg["token"]) if _tg["token"] else None, db, link=bot_link,
@@ -233,7 +242,7 @@ def bootstrap() -> None:
     # Ensure mount targets before the policy container masks private key areas.
     for relative in ("private", "renewed", "revoked"):
         (settings.pki_dir / relative).mkdir(parents=True, exist_ok=True)
-    for d in (settings.clients_dir, settings.static_dir, settings.guests_dir, settings.db_path.parent):
+    for d in (settings.clients_dir, settings.static_dir, settings.guests_dir, settings.suspended_dir, settings.db_path.parent):
         d.mkdir(parents=True, exist_ok=True)
     if settings.db_path.exists() and db.get_setting("migration:legacy_sqlite") is None and db.get_setting("migration:postgres_dump") is None:
         raise RuntimeError("Legacy state needs migration: run bin/upgrade-relay.sh before starting this UI")
@@ -690,6 +699,7 @@ def clients_payload(period: Period | None = None, extras: bool = False, name: st
         certs = {name: certs[name]} if name in certs else {}
     statics = pki.static_ips()
     guests = pki.guests()
+    paused = pki.suspended()
     relay_enabled = relay.get_settings(db)["enabled"]
     xray_enabled = xray.enabled(db)
     tfa = pki.tfa_secrets()
@@ -723,6 +733,7 @@ def clients_payload(period: Period | None = None, extras: bool = False, name: st
             "days_left": (cert["not_after"] - now) // 86400 if cert["not_after"] else None,
             "static_ip": statics.get(name),
             "guest": name in guests,
+            "suspended": name in paused,
             "relay_available": relay_enabled and cert["state"] == "valid",
             "xray_available": xray_enabled and cert["state"] == "valid",
             "tfa": name in tfa,
@@ -1147,6 +1158,7 @@ def _create_client(body: NewClientBody, user: dict[str, Any]) -> dict[str, Any]:
     # would otherwise log in for the new certificate.
     relay_devices.forget(db, name)
     pki.set_guest(name, body.guest)
+    pki.set_suspended(name, False)          # nor a suspension
     if not static_ip:
         pki.set_static_ip(name, None)
     db.execute("INSERT INTO clients (name, note, created_at) VALUES (?, ?, ?) "
@@ -1741,6 +1753,7 @@ def delete_client(name: str, user: dict[str, Any] = Authed):
     if row["state"] != "revoked":
         raise HTTPException(400, "Revoke the certificate before deleting the client")
     pki.remove_client(name)
+    pki.set_suspended(name, False)
     disable_portal(name)
     relay.revoke(db, name)
     relay_devices.forget(db, name)     # a new client with this name starts without them
@@ -1795,6 +1808,35 @@ def set_access(name: str, body: AccessBody, user: dict[str, Any] = Authed):
                     "the relay follows within seconds"}
 
 
+class SuspendBody(BaseModel):
+    suspended: bool
+
+
+@app.put("/api/clients/{name}/suspend", dependencies=[Csrf])
+def set_suspended(name: str, body: SuspendBody, user: dict[str, Any] = Authed):
+    """Suspend: OpenVPN and the relay refuse the client and its Xray keys are switched off, with its
+    certificate, profiles and keys kept. Resume undoes it; nothing has to be installed again."""
+    row = find_client(name)
+    if row["state"] != "valid":
+        raise HTTPException(400, "Only a client with a valid certificate can be suspended or resumed")
+    pki.set_suspended(name, body.suspended)
+    if body.suspended:
+        drop_share_links(name)
+        try:
+            mgmt.kill(name)
+        except ManagementError as exc:
+            if "not found" not in str(exc).lower():
+                log.warning("could not disconnect %s after suspending it: %s", name, exc)
+    note = "Applies to OpenVPN and the relay now"
+    try:
+        xray.apply_suspension(db, name)
+    except PkiError as exc:
+        log.warning("xray: keys of %s not switched yet: %s", name, exc)
+        note += "; Xray follows at the next hourly check (3x-ui did not answer)"
+    event("client_suspended" if body.suspended else "client_resumed", user, name)
+    return {"suspended": body.suspended, "note": note}
+
+
 @app.post("/api/clients/{name}/share", dependencies=[Csrf])
 def share_profile(name: str, body: ShareBody, request: Request, user: dict[str, Any] = Authed):
     """A one-time link to the OpenVPN or the Apple relay profile, with a QR code."""
@@ -1814,6 +1856,8 @@ def create_share_link(name: str, kind: str, hours: int, created_by: str, request
         raise HTTPException(400, "Apple relay profiles are not offered (Settings → Apple relay)")
     if kind == "xray" and not xray.enabled(db):
         raise HTTPException(400, "Xray is off (Settings → Xray)")
+    if pki.is_suspended(name):
+        raise HTTPException(400, "This client is suspended; resume it first")
     if kind == "xray" or (kind == "relay" and relay.get_settings(db)["devices"]):
         configs.check(db, name)     # no link to a config the client has no room for
     token = secrets.token_urlsafe(24)

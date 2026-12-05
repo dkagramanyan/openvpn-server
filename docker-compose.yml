@@ -196,6 +196,7 @@ services:
     volumes:
       - ./pki:/etc/openvpn/pki:ro
       - ./guests:/etc/openvpn/guests:ro
+      - ./suspended:/etc/openvpn/suspended:ro
       - ./config/network:/etc/openvpn/config/network:ro
     # Private CA/client key areas are hidden; only public identity state is used.
     tmpfs:

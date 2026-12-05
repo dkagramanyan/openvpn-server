@@ -133,8 +133,9 @@ def owner(email: str) -> str:
 
 
 def _fields(email: str, expiry_ms: int, target: dict) -> dict:
-    """What this UI decides about a 3x-ui client. Everything else stays as 3x-ui has it."""
-    return {"email": email, "enable": True, "expiryTime": expiry_ms, "comment": MARK,
+    """What this UI decides about a 3x-ui client. Everything else stays as 3x-ui has it. The keys of
+    a suspended client are switched off, not removed."""
+    return {"email": email, "enable": not pki.is_suspended(owner(email)), "expiryTime": expiry_ms, "comment": MARK,
             "flow": "xtls-rprx-vision" if target.get("tlsFlowCapable") else ""}
 
 
@@ -203,7 +204,7 @@ def key_link(db, name: str, email: str) -> str:
         raise PkiError("3x-ui no longer has this key: remove it and issue a new one")
     if config["inbound_id"] not in existing["inboundIds"]:
         call("POST", f"panel/api/clients/{urllib.parse.quote(email)}/attach", body={"inboundIds": [config["inbound_id"]]})
-    if existing.get("expiryTime") != expiry or not existing.get("enable"):
+    if existing.get("expiryTime") != expiry or bool(existing.get("enable")) == pki.is_suspended(name):
         _update(email, expiry, target)
     host = pki.get_remote()["host"] or settings.public_host
     if not host:
@@ -239,6 +240,19 @@ def link(db, name: str, label: str | None = None) -> str:
     except PkiError:
         remove_key(db, name, email)     # a key nobody received holds no slot
         raise
+
+
+def apply_suspension(db, name: str) -> None:
+    """Switch the client's keys off (suspended) or on again now; the hourly check repeats it."""
+    if not enabled(db):
+        return
+    config = get_settings(db)
+    target = inbound(config["inbound_id"])
+    with _lock:
+        managed = managed_clients()
+        for email in [k["id"] for k in keys(db, name)]:
+            if email in managed:
+                _update(email, managed[email].get("expiryTime") or 0, target)
 
 
 def remove_key(db, name: str, email: str) -> None:
@@ -393,7 +407,8 @@ def reconcile(db) -> None:
                     call("POST", f"panel/api/clients/del/{urllib.parse.quote(email)}")
                     del managed[email]
                     log.info("xray: removed %s (certificate no longer valid)", email)
-                elif client.get("expiryTime") != int(cert["not_after"]) * 1000:
+                elif (client.get("expiryTime") != int(cert["not_after"]) * 1000
+                      or bool(client.get("enable")) == pki.is_suspended(name)):
                     _update(email, int(cert["not_after"]) * 1000, target)
             sync(db, managed)
     except PkiError as exc:

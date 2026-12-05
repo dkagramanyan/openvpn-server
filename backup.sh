@@ -25,7 +25,7 @@ ACTION=$1
 SERVER_ENV=${2%/}
 BACKUP_DIR=${3%/}
 
-ITEMS=(server.conf config pki clients staticclients guests fw-rules.sh docker-compose.yml .env xui)
+ITEMS=(server.conf config pki clients staticclients guests suspended fw-rules.sh docker-compose.yml .env xui)
 DB=db/openvpn-ui.db
 
 confirm() {

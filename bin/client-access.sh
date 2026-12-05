@@ -30,6 +30,8 @@ int2ip() { echo "$(( $1 >> 24 & 255 )).$(( $1 >> 16 & 255 )).$(( $1 >> 8 & 255 )
 
 case ${script_type:-} in
 client-connect)
+    # Suspended by an admin (suspended/<name>): the certificate stays valid, the connection is refused.
+    [[ -e $OPENVPN_DIR/suspended/$cn ]] && refuse suspended
     if (( ${MAX_DEVICES:-0} > 0 )); then
         n=$(grep -lE "^${cn//./\\.} " "$LEASES"/* 2>/dev/null | wc -l)
         (( n < MAX_DEVICES )) || refuse too-many-devices

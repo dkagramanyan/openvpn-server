@@ -661,7 +661,8 @@ back, and a password is taken off the screen after 10 minutes.
   Keys are never shown in the chat: the one-time page shows them. The relay
   profile or Xray key is named after the device picked (e.g. "Android").
 * When all places are taken, the bot names the device unused the longest with
-  a button to delete it.
+  a button to delete it, and *Попросить ещё место* asks the admin who added
+  the person (below) for one more.
 * **Мои устройства**: a button per relay device and Xray key, and OpenVPN. A
   device's card: type, when it was installed or issued, last seen, and
   *Переименовать* (the name is typed as an answer), *Перевыпустить* (the old
@@ -670,27 +671,44 @@ back, and a password is taken off the screen after 10 minutes.
   without asking you; it counts toward the 20 actions an hour and is in the
   event log (`config_removed_by_client`).
 * **Помощь**: short fixes for "не подключается", "не открывается сайт",
-  "медленно", and how it all works.
+  "медленно", how it all works, and *Написать админу*: the next message goes
+  to the admin who added the person.
 
 ### Bot admins
 
 **Settings → Telegram → Bot admins** lists Telegram accounts (by `@username`, or
 by numeric ID) that add and manage users in the bot. A username gets its
-account's ID on the first message, like a client's. In the bot such an admin has
-**Пользователи**:
+account's ID on the first message, like a client's. Such an admin's main menu
+counts their users and those online now and has *Мои пользователи*,
+*+ Пользователь* and, when there are any, *Запросы (N)*:
 
-* **Добавить пользователя**: the person's Telegram username (and optionally a
+* **+ Пользователь**: the person's Telegram username (and optionally a
   client name: `@ivan_petrov ivan-phone`; otherwise the username is the name),
-  then the rights: full access or guest, 30 days, 90 days or a year, and the
-  number of Apple relay and Xray configs. *Создать* makes the client as the web
-  UI does and sends a one-time start link (7 days) as a separate message to
-  forward; the person can also just write to the bot from that username.
-* The list of the users **this admin added**, and a card for each: access,
-  end date, Telegram link state, devices now and configs in use, with
-  *Продлить* (a new certificate for 30/90/365 days from today, offered only
-  when it ends later than now; the person is told to fetch a new OpenVPN
-  profile), guest / full access, one config more or less, a new invite link and
-  *Отозвать доступ* (after a confirmation).
+  or only a client name without `@` for a person reached by an invite link
+  alone. Then the rights: full access or guest, 30 days, 90 days or a year, and
+  the number of Apple relay and Xray configs. *Создать* makes the client as the
+  web UI does and sends a one-time start link (7 days) as a separate message to
+  forward; with a username the person can also just write to the bot.
+* The list of the users **this admin added**, two per row: ● online now,
+  ○ not, ⏸ suspended, ✕ expired, then the name and places used of the limit.
+  *Фильтр* cycles through all, online, without devices and suspended.
+* A card for each: access, end date, Telegram link state, when the user was
+  added, places in use and a line per device, with *Устройства* (delete one,
+  after a confirmation; the person is told), *Выдать ключ* (a one-time link as
+  a separate message to forward, for a person who does not use the bot),
+  one place more or less, *Продлить* (a new certificate for 30/90/365 days
+  from today, offered only when it ends later than now; the person is told to
+  fetch a new OpenVPN profile), guest / full access, *Приостановить* /
+  *Возобновить доступ* (as in the web UI; suspending asks first, the person is
+  told both times), a new invite link and *Отозвать доступ* (after a
+  confirmation).
+* **Requests**: a request for one more place arrives as a message with
+  *Разрешить* / *Отказать*, a message from a user with *Готово*; the answer is
+  written into that message and the person hears it. *Запросы* lists the open
+  ones. A request goes to the admin who added the user while that admin is
+  listed and has written to the bot, otherwise to your chat.
+* That admin also hears when a user of theirs links Telegram or installs a new
+  device.
 
 Your own chat (*Your chat ID*) manages every client the same way, and an access
 request from an unknown account arrives there with an *Добавить* button. Bot
@@ -812,6 +830,7 @@ pki/                 easy-rsa PKI (CA, certificates, CRL, tls-crypt keys)
 clients/             generated .ovpn profiles, 2FA secrets and QR codes
 staticclients/       per-client "ifconfig-push" files (static IPs)
 guests/              one empty file per guest client
+suspended/           one empty file per suspended client
 db/                  retained legacy SQLite source / restored PostgreSQL dumps
 backups/             daily backup archives written by the UI (git-ignored)
 log/                 openvpn.log, openvpn-status.log, oath.log
@@ -948,7 +967,9 @@ both, with the split shown next to each number.
   2FA. Download the `.ovpn` profile (always regenerated from the current
   template) or share it with a one-time link and QR code, switch between full
   access and guest, show the 2FA QR code and rejected connection attempts,
-  disconnect, renew, revoke, delete.
+  disconnect, suspend, renew, revoke, delete. **Suspend** stops every way in
+  at once (OpenVPN, Apple relay, Xray, one-time links) and removes nothing;
+  **Resume** brings it all back without new profiles or keys.
 * **Sessions** - OpenVPN and relay sessions in one list (filter by either);
   for OpenVPN every connection with duration, source address, protocol
   (UDP or the TCP fallback), device (platform and client version), VPN IP,

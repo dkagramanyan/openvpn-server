@@ -29,6 +29,7 @@ class Settings:
         self.clients_dir = self.openvpn_dir / "clients"
         self.static_dir = self.openvpn_dir / "staticclients"
         self.guests_dir = self.openvpn_dir / "guests"
+        self.suspended_dir = self.openvpn_dir / "suspended"
         self.oath_secrets = self.clients_dir / "oath.secrets"
 
         self.poll_interval = max(2.0, float(_env("OVPN_UI_POLL_INTERVAL", "5")))

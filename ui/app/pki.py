@@ -274,6 +274,33 @@ def set_guest(name: str, guest: bool) -> None:
         marker.unlink(missing_ok=True)
 
 
+# -- suspended clients (2.16) ---------------------------------------------------------
+# A suspended client is a file suspended/<name>. OpenVPN (bin/client-access.sh) and the relay refuse
+# it and its Xray keys are switched off; its certificate, profiles and keys stay for its return.
+def suspended() -> set[str]:
+    try:
+        return {f.name for f in settings.suspended_dir.iterdir() if f.is_file() and NAME_RE.match(f.name)}
+    except OSError:
+        return set()
+
+
+def is_suspended(name: str) -> bool:
+    return bool(NAME_RE.match(name)) and (settings.suspended_dir / name).is_file()
+
+
+@_locked
+def set_suspended(name: str, value: bool) -> None:
+    validate_name(name)
+    marker = settings.suspended_dir / name
+    if value:
+        settings.suspended_dir.mkdir(parents=True, exist_ok=True)
+        settings.suspended_dir.chmod(0o755)        # read by the unprivileged OpenVPN user
+        marker.touch()
+        marker.chmod(0o644)
+    else:
+        marker.unlink(missing_ok=True)
+
+
 def migrate_guest_static_ips() -> list[str]:
     """Up to 1.3, a guest was a static IP in the guest range. Turn those into guest markers."""
     moved = [n for n, ip in static_ips().items() if in_guest_range(ip) and NAME_RE.match(n)]

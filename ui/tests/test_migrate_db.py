@@ -43,7 +43,8 @@ def test_import_preserves_every_table_accounts_credentials_history_and_source(tm
     db = Database()
     result = import_sqlite(path, db)
     legacy_tables = set(TABLES) - {'relay_sessions', 'relay_flows', 'section_traffic', 'section_domains', 'section_pending',
-                                     'relay_devices', 'xray_keys', 'xray_removals', 'telegram_admins', 'telegram_screens'}
+                                     'relay_devices', 'xray_keys', 'xray_removals', 'telegram_admins', 'telegram_screens',
+                                     'telegram_requests'}
     assert result['verified'] and set(result['imported']) == legacy_tables
     assert db.query('SELECT * FROM relay_sessions') == []
     with sqlite3.connect(path) as source:

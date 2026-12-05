@@ -315,6 +315,7 @@ tls:
         policy_name = prefix + "-policy"
         command("docker", "run", "-d", "--name", policy_name, "--restart", "unless-stopped", "--network", "container:" + relay,
                 "-v", f"{fixture.TMP}/pki:/etc/openvpn/pki:ro", "-v", f"{fixture.TMP}/guests:/etc/openvpn/guests:ro",
+                "-v", f"{fixture.TMP}/suspended:/etc/openvpn/suspended:ro",
                 "-v", f"{fixture.TMP}/config/network:/etc/openvpn/config/network:ro",
                 "--tmpfs", "/etc/openvpn/pki/private:mode=0700", "--tmpfs", "/etc/openvpn/pki/renewed:mode=0700",
                 "--tmpfs", "/etc/openvpn/pki/revoked:mode=0700", "--read-only", "--tmpfs", "/tmp",
