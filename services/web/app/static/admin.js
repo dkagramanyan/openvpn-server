@@ -80,9 +80,9 @@ function dashboardView(el) {
     attention.replaceChildren(
       h('div', { class: 'card-h attention-h' }, h('h2', { id: 'att-title' }, 'Needs attention'),
         items.length ? h('span', { class: 'small ink2 att-counts' }, errors ? [h('span', { class: 'dot err' }), ' ' + plural(errors, 'error')] : null,
-          errors && warns ? ' · ' : null, warns ? [h('span', { class: 'dot amber' }), ' ' + plural(warns, 'warning')] : null) : null),
+          errors && warns ? ' · ' : null, warns ? [h('span', { class: 'dot soon' }), ' ' + plural(warns, 'warning')] : null) : null),
       items.length ? h('ul', { class: 'att-list' }, items.map(i => h('li', { class: 'att-row' },
-        h('span', { class: 'att-level' }, h('span', { class: 'dot ' + (i.level === 'error' ? 'err' : 'amber') }), i.level === 'error' ? 'Error' : 'Warning'),
+        h('span', { class: 'att-level' }, h('span', { class: 'dot ' + (i.level === 'error' ? 'err' : 'soon') }), i.level === 'error' ? 'Error' : 'Warning'),
         h('div', { class: 'att-text' }, h('b', null, i.title), i.detail ? h('span', { class: 'small ink2' }, i.detail) : null),
         attentionAction(i, loadAttention))))
         : h('div', { class: 'empty att-clear' }, h('span', { class: 'dot ok' }), ' All clear: nothing needs your attention.'));
@@ -169,7 +169,7 @@ function channelChips(c) {
   else if (k.xray) chips.push(channelChip(`Xray ${k.xray}`, false, 'Xray keys'));
   return h('span', { class: 'chip-row' }, chips.length ? chips : h('span', { class: 'muted small' }, '—'));
 }
-// Text and a thin bar of the certificate's remaining validity; amber under 30 days.
+// Text and a thin bar of the certificate's remaining validity; the warning colour under 30 days.
 function certCell(c) {
   if (c.state === 'revoked') return h('span', { class: 'cert-text' }, h('span', { class: 'dot err' }), ' Revoked');
   if (c.state === 'expired' || (c.days_left !== null && c.days_left < 0)) return h('span', { class: 'cert-text' }, h('span', { class: 'dot err' }), ' Expired');
@@ -187,7 +187,7 @@ function accessCell(c) {
   return h('div', { class: 'access-cell' },
     h('span', null, c.guest ? 'Guest · internet only' : 'Full access'),
     c.suspended || c.tfa || c.static_ip ? h('span', { class: 'small muted' },
-      c.suspended ? [h('span', { class: 'dot amber' }), ' suspended'] : null,
+      c.suspended ? [h('span', { class: 'dot soon' }), ' suspended'] : null,
       c.suspended && (c.tfa || c.static_ip) ? ' · ' : null, c.tfa ? '2FA' : null,
       c.tfa && c.static_ip ? ' · ' : null, c.static_ip || null) : null);
 }

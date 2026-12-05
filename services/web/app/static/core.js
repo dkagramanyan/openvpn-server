@@ -260,7 +260,7 @@ function drawAttentionPill() {
   if (!pill || !a) return;
   const errors = a.attention.filter(i => i.level === 'error').length, n = a.attention.length;
   pill.hidden = !n;
-  setChildren(pill, n ? [h('span', { class: 'dot ' + (errors ? 'err' : 'amber') }), String(n)] : '');
+  setChildren(pill, n ? [h('span', { class: 'dot ' + (errors ? 'err' : 'soon') }), String(n)] : '');
   pill.title = `${errors} error${errors === 1 ? '' : 's'}, ${n - errors} warning${n - errors === 1 ? '' : 's'}`;
 }
 function onLive() {

@@ -19,9 +19,10 @@
   --series-2: #a9c6ee;     /* upload   (client -> server) */
   --series-1-wash: rgba(42, 120, 214, 0.10);
   --series-2-wash: rgba(169, 198, 238, 0.22);
-  /* Status colours: only small dots, thin bars and destructive buttons. */
+  /* Three hues in all: the blue accent (also warnings: expiring soon, unsaved), green = working, one red = broken
+     or destructive. Status shows only in small dots, thin bars and destructive buttons. */
   --good: #0ca30c;
-  --warning: #e0a10b;
+  --warning: var(--accent);
   --critical: #d03b3b;
   --critical-wash: rgba(208, 59, 59, 0.08);
   --shadow: 0 1px 2px rgba(0,0,0,.05), 0 4px 16px rgba(0,0,0,.05);
@@ -41,7 +42,7 @@
     --border: rgba(255,255,255,0.10); --border-strong: rgba(255,255,255,0.20);
     --accent: #3987e5; --accent-ring: rgba(57,135,229,0.25); --series-1: #3987e5; --series-2: #3d5f8c;
     --series-1-wash: rgba(57,135,229,0.12); --series-2-wash: rgba(61,95,140,0.22);
-    --critical: #e04f4f; --critical-wash: rgba(224,79,79,0.12);
+    --critical-wash: rgba(208,59,59,0.14);
     --shadow: 0 1px 2px rgba(0,0,0,.4), 0 4px 16px rgba(0,0,0,.35);
     --shadow-pop: 0 8px 24px rgba(0,0,0,.5); --shadow-modal: 0 20px 60px rgba(0,0,0,.6); --bar: #2c2c2a;
   }
@@ -54,7 +55,7 @@
   --border: rgba(255,255,255,0.10); --border-strong: rgba(255,255,255,0.20);
   --accent: #3987e5; --accent-ring: rgba(57,135,229,0.25); --series-1: #3987e5; --series-2: #3d5f8c;
   --series-1-wash: rgba(57,135,229,0.12); --series-2-wash: rgba(61,95,140,0.22);
-  --critical: #e04f4f; --critical-wash: rgba(224,79,79,0.12);
+  --critical-wash: rgba(208,59,59,0.14);
   --shadow: 0 1px 2px rgba(0,0,0,.4), 0 4px 16px rgba(0,0,0,.35);
   --shadow-pop: 0 8px 24px rgba(0,0,0,.5); --shadow-modal: 0 20px 60px rgba(0,0,0,.6); --bar: #2c2c2a;
 }
@@ -218,7 +219,7 @@ textarea.code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, mono
 .chip.outline { background: transparent; color: var(--ink); border-color: var(--border-strong); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; vertical-align: middle; }
 .dot.ok { background: var(--good); }
-.dot.amber { background: var(--warning); }
+.dot.soon { background: var(--warning); }
 .dot.err { background: var(--critical); }
 .dot.off { background: var(--border-strong); }
 
