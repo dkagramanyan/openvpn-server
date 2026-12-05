@@ -50,59 +50,82 @@ function viaTag(s) {
   return h('span', { class: 'via-tag relay', title: 'Apple relay' + (t ? ' over ' + s.transport.replace(/http/g, 'HTTP/').replace('+', ' and ') : '') }, 'Relay' + (t ? ' ' + t : ''));
 }
 
+// A channel as a neutral chip; filled while connected.
+function channelChip(label, live, title) { return h('span', { class: 'chip' + (live ? ' live' : ''), title: title || null }, label); }
+function plural(n, word) { return `${fmtNum(n)} ${word}${n === 1 ? '' : 's'}`; }
+// An attention item's button: a link to the place to fix it, or the endpoint that fixes it.
+function attentionAction(item, after) {
+  const a = item.action;
+  if (!a) return null;
+  if (a.href) return h('a', { class: 'btn sm', href: a.href }, a.label);
+  return h('button', { class: 'btn sm', onClick: async e => {
+    e.currentTarget.disabled = true;
+    try { await withToast(api(a.call, { method: 'POST' }), a.label + ': done'); after(); } catch (_) { /* toast shown */ }
+  } }, a.label);
+}
+
 // Only what needs action or shows the current state; the charts are under Statistics.
 function dashboardView(el) {
-  let data = null;
   const sub = h('span', null, 'loading…');
-  const warn = h('div');
+  const attention = h('section', { class: 'card attention', 'aria-labelledby': 'att-title' });
+  const services = h('div', { class: 'services' });
   const liveTable = h('div');
   el.append(topbar('Overview', sub, h('a', { class: 'btn', href: '#/statistics' }, 'Statistics →'),
-    h('button', { class: 'btn primary', onClick: () => newClientDialog(load) }, icon('plus'), 'New client')),
-    h('div', { class: 'stack' }, warn, card('Connected now', liveTable, h('a', { class: 'btn sm ghost', href: '#/sessions' }, 'All sessions →'))));
+    h('button', { class: 'btn primary', onClick: () => newClientDialog(loadAttention) }, icon('plus'), 'New client')),
+    h('div', { class: 'stack' }, attention, card('Services', services),
+      card('Connected now', liveTable, h('a', { class: 'btn sm ghost', href: '#/sessions' }, 'All sessions →'))));
 
+  function drawAttention(a) {
+    const items = a.attention, errors = items.filter(i => i.level === 'error').length, warns = items.length - errors;
+    attention.replaceChildren(
+      h('div', { class: 'card-h attention-h' }, h('h2', { id: 'att-title' }, 'Needs attention'),
+        items.length ? h('span', { class: 'small ink2 att-counts' }, errors ? [h('span', { class: 'dot err' }), ' ' + plural(errors, 'error')] : null,
+          errors && warns ? ' · ' : null, warns ? [h('span', { class: 'dot amber' }), ' ' + plural(warns, 'warning')] : null) : null),
+      items.length ? h('ul', { class: 'att-list' }, items.map(i => h('li', { class: 'att-row' },
+        h('span', { class: 'att-level' }, h('span', { class: 'dot ' + (i.level === 'error' ? 'err' : 'amber') }), i.level === 'error' ? 'Error' : 'Warning'),
+        h('div', { class: 'att-text' }, h('b', null, i.title), i.detail ? h('span', { class: 'small ink2' }, i.detail) : null),
+        attentionAction(i, loadAttention))))
+        : h('div', { class: 'empty att-clear' }, h('span', { class: 'dot ok' }), ' All clear: nothing needs your attention.'));
+    services.replaceChildren(...a.services.map(s => h('div', { class: 'service', title: s.up === null ? 'Not in use' : s.up ? 'Working' : 'Not working' },
+      h('span', { class: 'dot ' + (s.up === null ? 'off' : s.up ? 'ok' : 'err') }),
+      h('div', { class: 'service-text' }, h('b', null, s.name), h('span', { class: 'small muted' }, s.detail)))));
+  }
   function renderLiveTable(live) {
     const rows = [...live.clients.map(c => ({ via: 'vpn', name: c.cn, c })), ...(live.relay || []).map(c => ({ via: 'relay', name: c.client, c }))]
       .sort((a, b) => a.name.localeCompare(b.name) || a.via.localeCompare(b.via));
     if (!rows.length) {
-      liveTable.replaceChildren(h('div', { class: 'empty' }, live.connected ? 'No clients connected' : ['OpenVPN is not reachable: ', live.error || '']));
+      liveTable.replaceChildren(h('div', { class: 'empty' }, live.connected || live.relay_ready ? 'No clients connected' : ['OpenVPN is not reachable: ', live.error || '']));
       return;
     }
     const now = live.server_time || Math.floor(Date.now() / 1000);
-    liveTable.replaceChildren(
-      live.connected ? null : warnings(['OpenVPN is not reachable: ' + (live.error || 'not connected')]),
-      h('div', { class: 'table-wrap' }, h('table', { class: 'tbl' },
-      h('thead', null, h('tr', null, h('th', null, 'Client'), h('th', null, 'Via'), h('th', null, 'From'), h('th', null, 'VPN IP'), h('th', null, 'Connected'), h('th', { class: 'r' }, 'Download'), h('th', { class: 'r' }, 'Upload'), h('th', { class: 'r' }, 'Rate ↓ / ↑'), h('th', null))),
-      h('tbody', null, rows.map(({ via, name, c }) => via === 'vpn' ? h('tr', null,
-        h('td', { class: 'name-cell' }, h('a', { href: '#/clients/' + encodeURIComponent(name) }, h('span', { class: 'dot-live' }), name)),
-        h('td', null, viaTag({ via: 'vpn', proto: addrParts(c.real_address)[1] })),
-        fromCell(c),
-        h('td', { class: 'mono small' }, c.vpn_ip || '—'),
-        h('td', null, fmtDur(now - c.connected_since), h('span', { class: 'muted small' }, ' · ' + fmtTime(c.connected_since))),
-        h('td', { class: 'r num' }, fmtBytes(c.bytes_out)), h('td', { class: 'r num' }, fmtBytes(c.bytes_in)),
-        h('td', { class: 'r num small' }, fmtBits(c.rate_out) + ' / ' + fmtBits(c.rate_in)),
-        h('td', { class: 'actions' }, h('button', { class: 'btn sm', onClick: async () => { if (await confirmDialog('Disconnect client', `Disconnect ${name}? The client will most likely reconnect automatically.`, 'Disconnect', true)) await withToast(api(`/api/clients/${encodeURIComponent(name)}/disconnect`, { method: 'POST', body: { cid: c.cid } }), 'Disconnect signal sent'); } }, 'Disconnect')))
-        : h('tr', null,
-        h('td', { class: 'name-cell' }, h('a', { href: '#/clients/' + encodeURIComponent(name) }, h('span', { class: 'dot-live' }), name)),
-        h('td', null, viaTag({ via: 'relay' })),
-        h('td', { class: 'small muted', colSpan: 3 }, `${fmtNum(c.active)} open connection${c.active === 1 ? '' : 's'} · ${c.tcp} TCP / ${c.udp} UDP · ${c.destinations} destination${c.destinations === 1 ? '' : 's'}`),
-        h('td', { class: 'r num', title: 'Since the relay started' }, fmtBytes(c.bytes_down)), h('td', { class: 'r num', title: 'Since the relay started' }, fmtBytes(c.bytes_up)),
-        h('td', { class: 'r num small' }, fmtBits(c.rate_down) + ' / ' + fmtBits(c.rate_up)),
-        h('td', null)))))));
+    const who = name => h('td', { class: 'name-cell' }, h('a', { href: '#/clients/' + encodeURIComponent(name) }, h('span', { class: 'dot-live' }), name));
+    liveTable.replaceChildren(h('div', { class: 'table-wrap' }, h('table', { class: 'tbl' },
+      h('thead', null, h('tr', null, h('th', null, 'Client'), h('th', null, 'Channel'), h('th', null, 'From'), h('th', null, 'For'), h('th', { class: 'r' }, 'Rate ↓ / ↑'), h('th', null))),
+      h('tbody', null, rows.map(({ via, name, c }) => {
+        if (via === 'relay') return h('tr', null, who(name), h('td', null, channelChip('Apple relay', true)),
+          h('td', { class: 'small muted' }, `${plural(c.active, 'connection')} · ${c.tcp} TCP / ${c.udp} UDP · ${plural(c.destinations, 'destination')}`),
+          h('td', { class: 'muted' }, '—'),
+          h('td', { class: 'r num small', title: `Since the relay started: ↓ ${fmtBytes(c.bytes_down)} · ↑ ${fmtBytes(c.bytes_up)}` }, fmtBits(c.rate_down) + ' / ' + fmtBits(c.rate_up)),
+          h('td', null));
+        const proto = addrParts(c.real_address)[1];
+        return h('tr', null, who(name),
+          h('td', null, channelChip('OpenVPN' + (proto ? ' · ' + proto.toUpperCase() : ''), true, proto === 'tcp' ? 'OpenVPN over the TCP fallback' : 'OpenVPN')),
+          h('td', { class: 'mono small', title: c.vpn_ip ? 'VPN address ' + c.vpn_ip : null }, addrParts(c.real_address)[0] || '—'),
+          h('td', { class: 'nowrap', title: 'Since ' + fmtDateTime(c.connected_since) }, fmtDur(now - c.connected_since)),
+          h('td', { class: 'r num small', title: `This connection: ↓ ${fmtBytes(c.bytes_out)} · ↑ ${fmtBytes(c.bytes_in)}` }, fmtBits(c.rate_out) + ' / ' + fmtBits(c.rate_in)),
+          h('td', { class: 'actions' }, h('button', { class: 'btn sm', onClick: async () => { if (await confirmDialog('Disconnect client', `Disconnect ${name}? The client will most likely reconnect automatically.`, 'Disconnect', true)) await withToast(api(`/api/clients/${encodeURIComponent(name)}/disconnect`, { method: 'POST', body: { cid: c.cid } }), 'Disconnect signal sent'); } }, 'Disconnect')));
+      })))));
   }
   function renderLive(live) {
-    const on = onlineClients(live);
-    sub.textContent = (live.connected ? shortVer(live.version) || 'OpenVPN' : 'OpenVPN unreachable') + (data ? ` · ${data.counts.valid} valid client${data.counts.valid === 1 ? '' : 's'}` : '') + ` · ${on.size} online`;
+    const a = state.attention;
+    sub.textContent = (live.connected ? shortVer(live.version) || 'OpenVPN' : 'OpenVPN unreachable') + (a ? ` · ${plural(a.counts.valid, 'valid client')}` : '') + ` · ${onlineClients(live).size} online`;
     renderLiveTable(live);
   }
-  async function load() {
-    try { data = await api(`/api/overview?${rangeQuery()}`); } catch (e) { toast(e.message, 'err'); return; }
-    state.live = data.live;
-    warn.replaceChildren(warnings(data.warnings) || '');
-    renderLive(data.live);
-  }
-  load();
-  every(60000, load);
-  return { onLive: live => renderLive(live) };
+  if (state.attention) drawAttention(state.attention);
+  else attention.replaceChildren(h('div', { class: 'card-h' }, h('h2', null, 'Needs attention')), h('div', { class: 'empty' }, 'Loading…'));
+  if (state.live) renderLive(state.live);
+  loadAttention();
+  return { onLive: renderLive, onAttention: a => { drawAttention(a); if (state.live) renderLive(state.live); } };
 }
 
 /* -------------------------------------------------------------- clients */

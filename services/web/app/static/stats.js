@@ -12,6 +12,37 @@ function exportCsv(data) {
   setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1000);
 }
 
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+// 7 weekdays x 24 hours of this browser's clock; the accent's opacity follows the traffic.
+function heatmap(heat) {
+  const max = Math.max(0, ...heat.flat());
+  if (!max) return h('div', { class: 'empty' }, 'No traffic in the last 7 days');
+  const grid = h('div', { class: 'heat', role: 'img', 'aria-label': 'Traffic by weekday and hour, last 7 days' });
+  heat.forEach((row, d) => {
+    grid.append(h('span', { class: 'heat-day small muted' }, WEEKDAYS[d]));
+    row.forEach((v, hr) => {
+      const cell = h('i', { class: v ? '' : 'zero', title: `${WEEKDAYS[d]} ${String(hr).padStart(2, '0')}:00–${String(hr + 1).padStart(2, '0')}:00 · ${fmtBytes(v)}` });
+      if (v) cell.style.setProperty('--a', (0.12 + 0.88 * v / max).toFixed(2));
+      grid.append(cell);
+    });
+  });
+  grid.append(h('span'), ...[0, 6, 12, 18, 23].map(hr => h('span', { class: 'heat-hour small muted', 'data-h': hr }, String(hr).padStart(2, '0'))));
+  return grid;
+}
+// Columns of the clients with traffic on each of the last 14 days.
+function dailyClients(days) {
+  const max = Math.max(1, ...days.map(d => d.clients));
+  const peak = days.reduce((a, b) => b.clients > a.clients ? b : a, days[0]);
+  const avg = days.reduce((n, d) => n + d.clients, 0) / days.length;
+  return h('div', null,
+    h('div', { class: 'vbars', role: 'img', 'aria-label': 'Active clients per day, last 14 days' }, days.map(d => {
+      const col = h('i', { title: `${fmtDate(d.ts)} · ${plural(d.clients, 'client')}` });
+      col.style.setProperty('--h', Math.max(2, d.clients / max * 100).toFixed(1) + '%');
+      return col;
+    })),
+    h('p', { class: 'small muted card-note' }, peak.clients ? `average ${avg.toFixed(1)} a day · peak ${peak.clients} on ${new Date(peak.ts * 1000).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}` : 'No traffic in the last 14 days'));
+}
+
 function statisticsView(el) {
   const sectionsBox = sectionsCard('/api/sections', { clients: true });
   let data = null, src = 'all';
@@ -26,14 +57,17 @@ function statisticsView(el) {
       draw();
     } }, label)));
   const kpi = h('div', { class: 'grid kpi' });
-  const hourEl = h('div'), rangeEl = h('div'), top = h('div'), channels = h('div'), rej = h('div');
+  const hourEl = h('div'), rangeEl = h('div'), top = h('div'), channels = h('div'), rej = h('div'), heatEl = h('div'), dailyEl = h('div');
   const hourTitle = h('h2'), topTitle = h('h2'), rangeTitle = h('h2'), channelTitle = h('h2');
   let hourChart = null, rangeChart = null;
   body.append(kpi,
     h('section', { class: 'card' }, h('div', { class: 'card-h' }, rangeTitle, sourceSeg), h('div', { class: 'card-b' }, rangeEl)),
     h('div', { class: 'grid two' },
-      h('section', { class: 'card' }, h('div', { class: 'card-h' }, hourTitle), h('div', { class: 'card-b' }, hourEl)),
+      h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Busiest hours · last 7 days'), h('span', { class: 'small muted' }, 'darker = more traffic')), h('div', { class: 'card-b' }, heatEl)),
       h('section', { class: 'card' }, h('div', { class: 'card-h' }, topTitle), h('div', { class: 'card-b' }, top))),
+    h('div', { class: 'grid two' },
+      h('section', { class: 'card' }, h('div', { class: 'card-h' }, hourTitle), h('div', { class: 'card-b' }, hourEl)),
+      h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Active clients per day · 14 days')), h('div', { class: 'card-b' }, dailyEl))),
     h('section', { class: 'card' }, h('div', { class: 'card-h' }, channelTitle), h('div', { class: 'card-b' }, channels)),
     sectionsBox.card, rej);
 
@@ -65,7 +99,6 @@ function statisticsView(el) {
       tile('Download · ' + rl, fmtBytes(t.bytes_out), `OpenVPN ${fmtBytes(t.vpn.bytes_out)} · relay ${fmtBytes(t.relay.bytes_out)}`, sparkline(data.series.map(p => p.bytes_out).slice(-24))),
       tile('Upload · ' + rl, fmtBytes(t.bytes_in), `OpenVPN ${fmtBytes(t.vpn.bytes_in)} · relay ${fmtBytes(t.relay.bytes_in)}`, sparkline(data.series.map(p => p.bytes_in).slice(-24))),
       throughputTile);
-    const plural = (n, word) => `${fmtNum(n)} ${word}${n === 1 ? '' : 's'}`;
     const all = t.bytes_in + t.bytes_out;
     channels.replaceChildren(
       bars([['OpenVPN', t.vpn], ['Apple relay', t.relay]].map(([label, v]) => ({ label, value: v.bytes_in + v.bytes_out, title: `↓ ${fmtBytes(v.bytes_out)} · ↑ ${fmtBytes(v.bytes_in)}` + share(v.bytes_in + v.bytes_out, all) })), { empty: 'No traffic in this period' }),
@@ -78,6 +111,8 @@ function statisticsView(el) {
     try {
       data = await api(`/api/overview?${rangeQuery()}`);
       sectionsBox.load();
+      api(`/api/statistics?tz=${TZ}`).then(st => { heatEl.replaceChildren(heatmap(st.heat)); dailyEl.replaceChildren(dailyClients(st.daily)); },
+        e => heatEl.replaceChildren(h('div', { class: 'empty' }, e.message)));
     } catch (e) { toast(e.message, 'err'); body.classList.remove('loading'); return; }
     state.live = data.live;
     exportBtn.disabled = !data.series.length;

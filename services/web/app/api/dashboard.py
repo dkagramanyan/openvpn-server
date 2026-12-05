@@ -2,14 +2,18 @@
 from __future__ import annotations
 
 import asyncio
+import datetime
 import json
+import os
 import time
+import urllib.request
 from typing import Any, AsyncIterator
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
-from .. import auth, backup, pki, relay_history, sections
+from .. import auth, backup, core, pki, relay, relay_history, sections
 from ..api.router import router_status
 from ..clients_view import merged_sessions
 from ..core import COOKIE, STARTED, collector, db
@@ -25,6 +29,164 @@ BACKUP_WARN_DAYS = 3
 SESSION_RECHECK = 60    # seconds between two looks at the session of an open live stream
 
 
+REJECTION_WARN = 20     # rejected OpenVPN attempts in 24 h that make a warning on the Overview
+TELEGRAM_STALE = 180    # seconds without an answered poll before the bot counts as down (one poll waits 50 s)
+POLICY_URL = "http://{}/healthz".format(os.environ.get("RELAY_POLICY_BIND", "127.0.0.1:8447"))
+
+
+def _item(level: str, key: str, title: str, detail: str = "", label: str = "", href: str | None = None,
+          call: str | None = None, warning: str | None = None) -> dict[str, Any]:
+    """One entry of "Needs attention". warning: the line /api/overview has always listed for it."""
+    action = {"label": label, "href": href} if href else {"label": label, "call": call} if call else None
+    return {"level": level, "key": key, "title": title, "detail": detail, "action": action, "warning": warning}
+
+
+def _clients_href(names: list[str], query: str) -> str:
+    return "#/clients/" + quote(names[0]) if len(names) == 1 else "#/clients?filter=" + query
+
+
+def services_status(live: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """The parts of the server: up True, down False, not in use None; detail is one short line."""
+    from ..bot_service import BotAdmin       # here: bot_service imports the API modules
+    live = live or collector.snapshot()
+    health = BotAdmin.health()
+    relay_on = relay.get_settings(db)["enabled"]
+    out = [{"key": "openvpn", "name": "OpenVPN", "up": health["openvpn"],
+            "detail": " ".join((live.get("version") or "").split(" ")[:2]) if live["connected"] else (live.get("error") or "starting")}]
+    out.append({"key": "relay", "name": "Apple relay", "up": health["relay"],
+                "detail": "off" if health["relay"] is None else "ready" if health["relay"] else "not answering"})
+    policy = None
+    if relay_on:
+        try:
+            with urllib.request.urlopen(POLICY_URL, timeout=1) as r:
+                policy = r.status == 200
+        except (OSError, ValueError):
+            policy = False
+    out.append({"key": "relay_policy", "name": "Relay policy", "up": policy,
+                "detail": "off" if policy is None else "ok" if policy else "not answering"})
+    try:
+        version = (db.one("SELECT current_setting('server_version') AS v") or {}).get("v") or ""
+        out.append({"key": "postgres", "name": "PostgreSQL", "up": True, "detail": version.split(" ")[0]})
+    except Exception as exc:       # noqa: BLE001 - any database error means: down
+        out.append({"key": "postgres", "name": "PostgreSQL", "up": False, "detail": type(exc).__name__})
+    out.append({"key": "xray", "name": "Xray (3x-ui)", "up": health["xray"],
+                "detail": "off" if health["xray"] is None else "running" if health["xray"] else "not running"})
+    bot = core.bot
+    if bot is None or not bot.configured:
+        tg, detail = None, "off"
+    elif bot.last_ok_poll is None:
+        tg, detail = (None, "starting") if time.time() - STARTED < TELEGRAM_STALE else (False, "no answer from Telegram")
+    else:
+        ago = int(time.time() - bot.last_ok_poll)
+        tg, detail = ago < TELEGRAM_STALE, ("polled " + ("just now" if ago < 60 else f"{ago // 60} min ago"))
+    out.append({"key": "telegram", "name": "Telegram bot", "up": tg, "detail": detail})
+    return out
+
+
+def attention_report(live: dict[str, Any], now: int, services: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """What needs the administrator: errors (broken now) first, then warnings (break soon)."""
+    certs = pki.list_clients(hidden_serials())
+    counts = {"valid": 0, "expiring": 0, "expired": 0, "revoked": 0}
+    expiring: list[tuple[int, str]] = []
+    for name, c in certs.items():
+        st = c["cert"]["state"]
+        counts[st] = counts.get(st, 0) + 1
+        if st == "valid" and c["cert"]["not_after"] and c["cert"]["not_after"] - now < EXPIRING_DAYS * 86400:
+            counts["expiring"] += 1
+            expiring.append(((c["cert"]["not_after"] - now) // 86400, name))
+    status = pki.pki_status()
+    items: list[dict[str, Any]] = []
+    if not live["connected"]:
+        error = live.get("error") or "not connected"
+        items.append(_item("error", "management", "OpenVPN management interface unreachable", error, "Server", "#/server",
+                           warning=f"OpenVPN management interface unreachable: {error}"))
+    remote, listen = pki.get_remote(), pki.server_listen()
+    if remote["host"] in ("", "127.0.0.1", "localhost", "::1"):
+        items.append(_item("error", "profile-host", "Client profiles point at " + (remote["host"] or "no address"),
+                           "Set this server's public address, then hand out the profiles again", "Settings", "#/settings/addresses",
+                           warning="Client profiles point at " + (remote["host"] or "no address")
+                           + " - set this server's public address under Settings, then hand out the profiles again"))
+    dial = {r["proto"]: r["port"] for r in remote["remotes"]}
+    for sock in listen:
+        port, proto = sock["port"], sock["proto"]
+        if proto not in dial:
+            items.append(_item("error", f"profile-{proto}", f"Client profiles have no {proto.upper()} address",
+                               f"OpenVPN listens on {port}/{proto}; save the public address again", "Settings", "#/settings/addresses",
+                               warning=f"OpenVPN listens on {port}/{proto} but client profiles have no {proto.upper()} "
+                               "address - save the public address again under Settings"))
+        elif dial[proto] != port:
+            items.append(_item("error", f"profile-{proto}", f"Client profiles dial {dial[proto]}/{proto}, OpenVPN listens on {port}/{proto}",
+                               "Correct it, unless a router forwards one port to the other", "Settings", "#/settings/addresses",
+                               warning=f"Client profiles dial {dial[proto]}/{proto} but OpenVPN listens on {port}/{proto}"
+                               " - correct it under Settings, unless a router forwards one port to the other"))
+    key = "tc2-server.key" if pki.control_channel() == "tls-crypt-v2" else "ta.key"
+    if not (settings.pki_dir / key).exists():
+        items.append(_item("error", "tls-key", "The tls-crypt key is missing", f"pki/{key} is not there: clients cannot connect",
+                           "Server", "#/server"))
+    crl = status["crl"]
+    if not crl["exists"]:
+        items.append(_item("error", "crl-missing", "The certificate revocation list is missing",
+                           "OpenVPN refuses every client without it", "Regenerate CRL", call="/api/server/crl"))
+    bad_ips = [(n, ip) for n, ip in sorted(pki.static_ips().items())
+               if n in certs and certs[n]["cert"]["state"] == "valid" and pki.static_ip_problem(n, ip)]
+    if bad_ips:
+        listed = ", ".join(f"{n} ({ip})" for n, ip in bad_ips)
+        items.append(_item("error", "static-ips", "OpenVPN cannot hand out these static IPs", listed, "Open client",
+                           "#/clients/" + quote(bad_ips[0][0]),
+                           warning="OpenVPN cannot hand out these static IPs - set new ones on the client pages: " + listed))
+    if pki.tfa_enforced():
+        enrolled = pki.tfa_secrets()
+        missing = sorted(n for n, c in certs.items() if c["cert"]["state"] == "valid" and n not in enrolled)
+        if missing:
+            names = ", ".join(missing[:5]) + ("..." if len(missing) > 5 else "")
+            items.append(_item("error", "tfa-missing", f"2FA is enforced but {len(missing)} client(s) have no TOTP secret",
+                               names + " cannot connect", "Open client", "#/clients/" + quote(missing[0]),
+                               warning=f"2FA is enforced but {len(missing)} client(s) have no TOTP secret: " + names))
+    if not collector.alive():
+        items.append(_item("error", "collector", "The collector is not running",
+                           "No traffic or sessions are recorded; the container restarts itself soon", "Server", "#/server"))
+    for svc in services if services is not None else services_status(live):
+        # OpenVPN down is the management item above.
+        if svc["up"] is False and svc["key"] != "openvpn":
+            items.append(_item("error", "service-" + svc["key"], f"{svc['name']} is down", svc["detail"], "Server", "#/server"))
+    if expiring:
+        expiring.sort()
+        names = [n for _, n in expiring]
+        items.append(_item("warning", "clients-expiring", f"{len(expiring)} client certificate(s) expire within {EXPIRING_DAYS} days",
+                           " · ".join(f"{n} ({d} d)" for d, n in expiring[:5]) + (" …" if len(expiring) > 5 else ""),
+                           "Renew", _clients_href(names, "expiring"),
+                           warning=f"{counts['expiring']} client certificate(s) expire within {EXPIRING_DAYS} days"))
+    if crl["exists"] and crl["next_update"] and crl["next_update"] - now < EXPIRING_DAYS * 86400:
+        items.append(_item("warning", "crl-expiring", f"The revocation list expires in {max(0, (crl['next_update'] - now) // 86400)} days",
+                           "Regenerate it before then", "Regenerate CRL", call="/api/server/crl",
+                           warning="The certificate revocation list expires soon - regenerate it on the Server page"))
+    if status["server"] and status["server"]["not_after"] and status["server"]["not_after"] - now < EXPIRING_DAYS * 86400:
+        items.append(_item("warning", "server-cert", f"The server certificate expires within {EXPIRING_DAYS} days",
+                           "Renew it with easy-rsa, then restart OpenVPN", "Server", "#/server",
+                           warning="The server certificate expires within 30 days"))
+    if status["ca"] and status["ca"]["not_after"] and status["ca"]["not_after"] - now < 90 * 86400:
+        items.append(_item("warning", "ca-cert", "The certificate authority expires within 90 days",
+                           "Every client needs a new profile from a new CA", "Server", "#/server",
+                           warning="The certificate authority expires within 90 days"))
+    bak = backup.status()
+    # The first archive is written a minute after the start, so a missing one only counts later.
+    if bak["enabled"] and now - (bak["last"] or STARTED) > BACKUP_WARN_DAYS * 86400:
+        items.append(_item("warning", "backup", f"No backup for more than {BACKUP_WARN_DAYS} days",
+                           f"Last one {datetime.datetime.fromtimestamp(bak['last']).strftime('%Y-%m-%d %H:%M') if bak['last'] else 'never'}"
+                           " · see the UI log", "Back up now", call="/api/server/backup",
+                           warning=f"No backup for more than {BACKUP_WARN_DAYS} days - see the Server page and the UI log"))
+    rejected = db.rejections(now - 86400)
+    attempts = sum(r["count"] for r in rejected)
+    if attempts >= REJECTION_WARN:
+        sources = len({r["address"] for r in rejected})
+        items.append(_item("warning", "rejections", f"{attempts} rejected OpenVPN attempts in 24 h",
+                           f"From {sources} address{'es' if sources != 1 else ''}; the list is under Statistics",
+                           "Review", "#/statistics"))
+    items.sort(key=lambda i: i["level"] != "error")      # stable: errors first, each in the order above
+    return {"attention": [{k: v for k, v in i.items() if k != "warning"} for i in items],
+            "warnings": [i["warning"] for i in items if i["warning"]], "counts": counts}
+
+
 @router.get("/api/overview")
 def overview(period: Period = Depends(), user: dict[str, Any] = Authed):
     start, end = period.start, period.end
@@ -38,54 +200,8 @@ def overview(period: Period = Depends(), user: dict[str, Any] = Authed):
     visits = db.one("SELECT COUNT(DISTINCT grp) AS n, COUNT(*) AS c FROM vpn_sessions "
                     "WHERE last_seen >= ? AND connected_at < ?", (start, end))
     hour_start = now - 3600
-    certs = pki.list_clients(hidden_serials())
-    counts = {"valid": 0, "expiring": 0, "expired": 0, "revoked": 0}
-    for c in certs.values():
-        st = c["cert"]["state"]
-        counts[st] = counts.get(st, 0) + 1
-        if st == "valid" and c["cert"]["not_after"] and c["cert"]["not_after"] - now < EXPIRING_DAYS * 86400:
-            counts["expiring"] += 1
-    status = pki.pki_status()
-    warnings: list[str] = []
-    if not live["connected"]:
-        warnings.append(f"OpenVPN management interface unreachable: {live.get('error') or 'not connected'}")
-    remote, listen = pki.get_remote(), pki.server_listen()
-    if remote["host"] in ("", "127.0.0.1", "localhost", "::1"):
-        warnings.append("Client profiles point at " + (remote["host"] or "no address")
-                        + " - set this server's public address under Settings, then hand out the profiles again")
-    dial = {r["proto"]: r["port"] for r in remote["remotes"]}
-    for sock in listen:
-        port, proto = sock["port"], sock["proto"]
-        if proto not in dial:
-            warnings.append(f"OpenVPN listens on {port}/{proto} but client profiles have no {proto.upper()} "
-                            "address - save the public address again under Settings")
-        elif dial[proto] != port:
-            warnings.append(f"Client profiles dial {dial[proto]}/{proto} but OpenVPN listens on {port}/{proto}"
-                            " - correct it under Settings, unless a router forwards one port to the other")
-    crl = status["crl"]
-    if crl["exists"] and crl["next_update"] and crl["next_update"] - now < EXPIRING_DAYS * 86400:
-        warnings.append("The certificate revocation list expires soon - regenerate it on the Server page")
-    if status["server"] and status["server"]["not_after"] and status["server"]["not_after"] - now < EXPIRING_DAYS * 86400:
-        warnings.append("The server certificate expires within 30 days")
-    if status["ca"] and status["ca"]["not_after"] and status["ca"]["not_after"] - now < 90 * 86400:
-        warnings.append("The certificate authority expires within 90 days")
-    if counts["expiring"]:
-        warnings.append(f"{counts['expiring']} client certificate(s) expire within {EXPIRING_DAYS} days")
-    bak = backup.status()
-    # The first archive is written a minute after the start, so a missing one only counts later.
-    if bak["enabled"] and now - (bak["last"] or STARTED) > BACKUP_WARN_DAYS * 86400:
-        warnings.append(f"No backup for more than {BACKUP_WARN_DAYS} days - see the Server page and the UI log")
-    bad_ips = [f"{n} ({ip})" for n, ip in sorted(pki.static_ips().items())
-               if n in certs and certs[n]["cert"]["state"] == "valid" and pki.static_ip_problem(n, ip)]
-    if bad_ips:
-        warnings.append("OpenVPN cannot hand out these static IPs - set new ones on the client pages: "
-                        + ", ".join(bad_ips))
-    if pki.tfa_enforced():
-        enrolled = pki.tfa_secrets()
-        missing = [n for n, c in certs.items() if c["cert"]["state"] == "valid" and n not in enrolled]
-        if missing:
-            warnings.append(f"2FA is enforced but {len(missing)} client(s) have no TOTP secret: "
-                            + ", ".join(sorted(missing)[:5]) + ("..." if len(missing) > 5 else ""))
+    report = attention_report(live, now)
+    counts = report["counts"]
     return {
         **period.info(),
         "live": live,
@@ -100,10 +216,39 @@ def overview(period: Period = Depends(), user: dict[str, Any] = Authed):
         "hour": fill_series(db.series(hour_start, now + 60, 60), hour_start, now + 60, 60),
         "series": period.series(),
         "counts": counts,
-        "warnings": warnings,
+        "warnings": report["warnings"],
+        "attention": report["attention"],
         "tfa_enforced": pki.tfa_enforced(),
         "rejections": db.rejections(now - 86400),
     }
+
+
+@router.get("/api/attention")
+def attention(user: dict[str, Any] = Authed):
+    """The Overview and the sidebar: what needs action, the parts of the server, the client counts.
+    No traffic queries, so every page can ask for it."""
+    live = collector.snapshot()
+    services = services_status(live)
+    report = attention_report(live, int(time.time()), services)
+    return {"attention": report["attention"], "counts": report["counts"], "services": services}
+
+
+STATS_DAYS = 14         # active clients per day
+HEAT_DAYS = 7           # busiest hours
+
+
+@router.get("/api/statistics")
+def statistics(tz: int = 0, user: dict[str, Any] = Authed):
+    """The busiest hours of the last 7 days (weekday x hour of the browser's clock, Monday first)
+    and the clients with traffic on each of the last 14 local days."""
+    tz = max(-14 * 3600, min(14 * 3600, tz))
+    now = int(time.time())
+    by_cell = db.traffic_by_weekday_hour(now - HEAT_DAYS * 86400, now + 60, tz)
+    first_day = ((now + tz) // 86400 - (STATS_DAYS - 1)) * 86400 - tz
+    by_day = db.active_clients_by_day(first_day, now + 60, tz)
+    return {"heat_start": now - HEAT_DAYS * 86400, "end": now,
+            "heat": [[by_cell.get((d, hr), 0) for hr in range(24)] for d in range(7)],
+            "daily": [{"ts": first_day + i * 86400, "clients": by_day.get(first_day + i * 86400, 0)} for i in range(STATS_DAYS)]}
 
 
 @router.get("/api/stream")
@@ -168,6 +313,12 @@ def traffic(name: str | None = None, period: Period = Depends(), user: dict[str,
 
 
 @router.get("/api/events")
-def events(limit: int = 100, user: dict[str, Any] = Authed):
-    rows = db.query("SELECT * FROM events ORDER BY id DESC LIMIT ?", (max(1, min(limit, 1000)),))
+def events(limit: int = 100, name: str | None = None, user: dict[str, Any] = Authed):
+    """The audit log, newest first; name: one client's events only."""
+    limit = max(1, min(limit, 1000))
+    if name:
+        pki.validate_name(name)
+        rows = db.query("SELECT * FROM events WHERE client_name = ? ORDER BY id DESC LIMIT ?", (name, limit))
+    else:
+        rows = db.query("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,))
     return {"events": [dict(r) for r in rows]}

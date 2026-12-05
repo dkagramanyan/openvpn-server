@@ -544,6 +544,23 @@ class Database:
                 p[f"bytes_{key}"] += value
         return list(points.values())
 
+    def traffic_by_weekday_hour(self, start: int, end: int, tz_offset: int = 0) -> dict[tuple[int, int], int]:
+        """Bytes (both directions) per (weekday, hour) of the browser's wall clock, Monday = 0.
+        Minute and hourly buckets only (daily ones have no hour); 1970-01-01 was a Thursday."""
+        rows = self.query(
+            """SELECT ((ts + ?) / 86400 + 3) % 7 AS dow, ((ts + ?) % 86400) / 3600 AS hr, SUM(bytes_in + bytes_out) AS b
+               FROM (SELECT ts, bytes_in, bytes_out FROM traffic_minute WHERE ts >= ? AND ts < ?
+                     UNION ALL SELECT ts, bytes_in, bytes_out FROM traffic_hour WHERE ts >= ? AND ts < ?) AS t
+               GROUP BY 1, 2""", (tz_offset, tz_offset, start, end, start, end))
+        return {(int(r["dow"]), int(r["hr"])): int(r["b"] or 0) for r in rows}
+
+    def active_clients_by_day(self, start: int, end: int, tz_offset: int = 0) -> dict[int, int]:
+        """Clients with traffic per local day: {local midnight (epoch): count}."""
+        rows = self.query(
+            f"""SELECT ((ts + ?) / 86400) * 86400 - ? AS d, COUNT(DISTINCT client_name) AS n
+                FROM ({_TRAFFIC_UNION}) AS t GROUP BY 1""", [tz_offset, tz_offset] + list((start, end) * 3))
+        return {int(r["d"]): int(r["n"]) for r in rows}
+
     def first_traffic_ts(self) -> int | None:
         row = self.one(
             "SELECT MIN(ts) AS t FROM (SELECT MIN(ts) AS ts FROM traffic_minute UNION ALL "

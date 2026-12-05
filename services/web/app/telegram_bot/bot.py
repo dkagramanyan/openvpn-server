@@ -73,6 +73,7 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
         self._broadcasting = False                  # one broadcast at a time
         self.spawn: Callable = lambda job: threading.Thread(target=job, name="telegram-broadcast", daemon=True).start()
         self._housekept = 0.0
+        self.last_ok_poll: float | None = None      # time.time() of the last answered getUpdates (Overview → Services)
 
     @property
     def configured(self) -> bool:
@@ -107,6 +108,7 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
                 if offset is not None:
                     params["offset"] = offset
                 updates = api.call("getUpdates", http_timeout=60, **params)
+                self.last_ok_poll = time.time()
                 wait = 5
                 if self.api is not api:     # replaced during the poll: these belong to the old bot
                     continue

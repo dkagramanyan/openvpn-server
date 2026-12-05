@@ -193,6 +193,8 @@ const state = {
   range: 'today',
   custom: { from: '', to: '' },     // dates of the "custom" period, YYYY-MM-DD
   live: null,
+  attention: null,     // /api/attention: what needs action, the services, the client counts
+  attentionTimer: null,
   stream: null,
   view: null,
   timers: [],
@@ -221,9 +223,12 @@ function applyTheme() {
   if (t === 'system') document.documentElement.removeAttribute('data-theme');
   else document.documentElement.dataset.theme = t;
 }
+// "#/clients/alice/traffic?x=1" -> { name: 'clients', param: 'alice', sub: 'traffic', query: { x: '1' } }
 function parseRoute() {
-  const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
-  return { name: parts[0] || 'dashboard', param: parts[1] ? decodeURIComponent(parts[1]) : null };
+  const [path, search] = location.hash.replace(/^#\/?/, '').split('?');
+  const parts = path.split('/').filter(Boolean);
+  return { name: parts[0] || 'dashboard', param: parts[1] ? decodeURIComponent(parts[1]) : null, sub: parts[2] || null,
+    query: Object.fromEntries(new URLSearchParams(search || '')) };
 }
 function go(hash) { location.hash = hash; }
 function clearTimers() { state.timers.forEach(clearInterval); state.timers = []; }
@@ -243,7 +248,21 @@ function connectStream() {
   state.stream = es;
 }
 function closeStream() { if (state.stream) { state.stream.close(); state.stream = null; } }
-function signOut() { state.user = null; closeStream(); render(); }
+function signOut() { state.user = null; closeStream(); clearInterval(state.attentionTimer); state.attentionTimer = null; render(); }
+// Every page shows the number of errors and warnings on the Overview link: asked for every minute.
+async function loadAttention() {
+  try { state.attention = await api('/api/attention'); } catch (_) { return; }
+  drawAttentionPill();
+  if (state.view && state.view.onAttention) state.view.onAttention(state.attention);
+}
+function drawAttentionPill() {
+  const pill = $('#attention-pill'), a = state.attention;
+  if (!pill || !a) return;
+  const errors = a.attention.filter(i => i.level === 'error').length, n = a.attention.length;
+  pill.hidden = !n;
+  setChildren(pill, n ? [h('span', { class: 'dot ' + (errors ? 'err' : 'amber') }), String(n)] : '');
+  pill.title = `${errors} error${errors === 1 ? '' : 's'}, ${n - errors} warning${n - errors === 1 ? '' : 's'}`;
+}
 function onLive() {
   const live = state.live;
   const pill = $('#online-pill');
@@ -265,6 +284,8 @@ function render() {
   if (!state.user) { app.append(loginView()); return; }
   connectStream();
   app.append(sidebar(), h('main', { class: 'main', id: 'view' }));
+  drawAttentionPill();
+  if (!state.attentionTimer) { loadAttention(); state.attentionTimer = setInterval(loadAttention, 60000); }
   renderView();
 }
 function sidebar() {
@@ -273,7 +294,7 @@ function sidebar() {
   return h('aside', { class: 'sidebar' },
     h('div', { class: 'brand' }, h('div', { class: 'logo' }, svg('svg', { viewBox: '0 0 24 24' }, svg('path', { d: 'M12 2a7 7 0 0 0-3.5 13.06V20h7v-4.94A7 7 0 0 0 12 2z' }))), 'Access server'),
     h('nav', { class: 'nav' },
-      link('dashboard', 'Overview', 'dash'),
+      link('dashboard', 'Overview', 'dash', h('span', { class: 'pill', id: 'attention-pill', hidden: true })),
       link('statistics', 'Statistics', 'chart'),
       link('clients', 'Clients', 'users', h('span', { class: 'pill', id: 'online-pill' }, live && (live.connected || live.relay_ready) ? [String(onlineClients(live).size), h('span', { class: 'pill-word' }, ' online')] : '…')),
       link('sessions', 'Sessions', 'sessions'),
@@ -292,7 +313,7 @@ function renderView() {
   if (!el) return;
   clearTimers();
   el.replaceChildren();
-  document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#/' + state.route.name));
+  document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#/' + state.route.name || (state.route.name === 'dashboard' && a.getAttribute('href') === '#/dashboard')));
   const views = { dashboard: dashboardView, statistics: statisticsView, clients: clientsView, sessions: sessionsView, relay: relayView, server: serverView, settings: settingsView };
   const fn = state.route.name === 'clients' && state.route.param ? clientDetailView : (views[state.route.name] || dashboardView);
   state.view = fn(el) || null;
