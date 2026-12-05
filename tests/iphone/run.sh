@@ -28,7 +28,7 @@ case "$TLS_DIR" in /*) ;; *) TLS_DIR="$PWD/${TLS_DIR#./}" ;; esac
 case "${1:-}" in
 up)
     host
-    docker build -q -f relay/Dockerfile -t openvpn-apple-relay:device-test .
+    docker build -q -f services/relay/Dockerfile -t openvpn-apple-relay:device-test .
     docker build -q -t openvpn-relay-device-test:local tests/iphone
     docker rm -f "$RELAY" "$ACME" >/dev/null 2>&1 || true
     docker run -d --name "$RELAY" --network host --read-only --tmpfs /tmp --cap-drop ALL \

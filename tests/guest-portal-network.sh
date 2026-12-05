@@ -46,7 +46,7 @@ iptables -t nat -A POSTROUTING -j OVPN-NAT
 iptables -N OVPN-FORWARD
 iptables -A FORWARD -j OVPN-FORWARD
 warn() { echo "WARNING: $*" >&2; }
-source "$root/bin/guest-portal.sh"
+source "$root/services/openvpn/bin/guest-portal.sh"
 GUEST_SUB=10.8.0.128/25
 printf '%s\n' 'push "dhcp-option DNS 192.0.2.13"' 'push "route 203.0.113.0 255.255.255.0"' > "$scratch/server.conf"
 guest_rules "$scratch/server.conf"     # as the entrypoint

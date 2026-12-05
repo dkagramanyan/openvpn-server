@@ -2,8 +2,8 @@
 # Runs inside the Docker-in-Docker container started by run.sh.
 set -euo pipefail
 cd /srv/openvpn
-cp server.conf.example server.conf
-cp config/client.conf.example config/client.conf
+cp services/openvpn/defaults/server.conf server.conf
+cp services/openvpn/defaults/client.conf config/client.conf
 
 say()  { printf '\n== %s\n' "$*"; }
 fail() { printf '\nFAILED: %s\n' "$*" >&2; docker compose logs --tail 40 2>&1 | sed 's/^/    /' >&2; exit 1; }
@@ -27,7 +27,7 @@ sed -i 's/1.1.1.1/192.0.2.1/g' server.conf
 printf 'push "route 192.0.2.0 255.255.255.0"\npush "route 203.0.113.0 255.255.255.0"\npush "route 198.51.100.4 255.255.255.255"\n' >> server.conf
 printf 'OPENVPN_ADMIN_PASSWORD=e2e-password\nOVPN_PUBLIC_HOST=%s\n' "$NET.1" > .env
 
-docker run --rm -v /srv/openvpn:/etc/openvpn --entrypoint python openvpn-ui:local /etc/openvpn/bin/setup-env.py
+docker run --rm -v /srv/openvpn:/etc/openvpn --entrypoint python openvpn-ui:local /etc/openvpn/scripts/setup-env.py
 
 # grep -q leaves at the first match; the command before it in the pipeline can then fail on its
 # closed output, and with pipefail the whole check fails although the line is there
@@ -280,7 +280,7 @@ say "Backups: the UI's archive and the script's directory copy"
 api backup
 ARCHIVE=$(ls backups/openvpn-backup-*.tar.gz | tail -1)     # the first one was written by the daily task
 [ "$(ls backups | wc -l)" -ge 2 ] || fail "the daily backup task wrote no archive"
-docker exec openvpn-ui bash /etc/openvpn/backup.sh -y -b /etc/openvpn /etc/openvpn/.test-directory-backup | sed 's/^/    /'
+docker exec openvpn-ui bash /etc/openvpn/scripts/backup.sh -y -b /etc/openvpn /etc/openvpn/.test-directory-backup | sed 's/^/    /'
 docker cp openvpn-ui:/etc/openvpn/.test-directory-backup /srv/copy
 rm -rf .test-directory-backup
 [ -s /srv/copy/db/openvpn-ui.pgdump ] || fail "the directory backup has no clean database copy"
@@ -293,7 +293,7 @@ docker logs --tail 5 openvpn 2>&1 | has 'OpenVPN stopped (exit code 0)' && [ "$(
     || fail "a stop signal did not shut OpenVPN down cleanly"
 docker compose down -v 2>&1 | sed 's/^/    /'
 rm -rf pki/* clients/* staticclients/* guests db/openvpn-ui.db* config/management.pw .env
-restore() { docker run --rm -v /srv:/srv --entrypoint bash openvpn-server:local /srv/openvpn/backup.sh -y -r /srv/openvpn "$1" | sed 's/^/    /'; }
+restore() { docker run --rm -v /srv:/srv --entrypoint bash openvpn-server:local /srv/openvpn/scripts/backup.sh -y -r /srv/openvpn "$1" | sed 's/^/    /'; }
 restore /srv/openvpn/no-such-backup && fail "a restore from nothing must not succeed"
 restore "/srv/openvpn/$ARCHIVE"
 [ -f .env ] && [ -f pki/private/ca.key ] || fail "the restore left files missing"
@@ -315,7 +315,7 @@ up
 api backup
 SEALED=$(ls backups/openvpn-backup-*.tar.gz.age | tail -1)
 gzip -t "$SEALED" 2>/dev/null && fail "the archive is not encrypted"
-restore_to() { docker run --rm -v /srv:/srv --entrypoint bash openvpn-ui:local /srv/openvpn/backup.sh -y "$@" 2>&1 | sed 's/^/    /'; }
+restore_to() { docker run --rm -v /srv:/srv --entrypoint bash openvpn-ui:local /srv/openvpn/scripts/backup.sh -y "$@" 2>&1 | sed 's/^/    /'; }
 restore_to -r /srv/unsealed "/srv/openvpn/$SEALED" && fail "an encrypted archive must not open without the key"
 mkdir -p /srv/unsealed
 restore_to -i /srv/e2e/backup-key.txt -r /srv/unsealed "/srv/openvpn/$SEALED"

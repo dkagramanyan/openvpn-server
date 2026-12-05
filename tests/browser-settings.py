@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
-STATIC = Path(__file__).resolve().parents[1] / 'ui/app/static'
+STATIC = Path(__file__).resolve().parents[1] / 'services/web/app/static'
 SHOTS = os.environ.get('SCREENSHOT_DIR', '/tmp')
 BASE_NETWORK = dict(vpn_subnet='10.8.0.0/24', pool_first='10.8.0.2', pool_last='10.8.0.99', guest_subnet='10.8.0.128/25',
     dns_servers=['1.1.1.1'], routes=[], proxy_cidrs=['127.0.0.1/32'],

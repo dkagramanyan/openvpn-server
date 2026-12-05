@@ -9,7 +9,7 @@
 # removes): the relay, a stub policy (allows everything), a destination and the
 # client (tests/relay-client) on a network of that container; netem shapes only
 # the client's link there. The host's networks are never touched. Variants are
-# repository roots whose relay/Dockerfile is built; runs are interleaved.
+# repository roots whose services/relay/Dockerfile is built; runs are interleaved.
 # Environment: REPEAT (3), SECONDS_PER_RUN (5), LOSSES ("0 0.1 1"), DELAY_MS (25),
 # CPUSET (cores for the container, e.g. 0-3; default all), MEMORY (8g). Prints a markdown table; raw JSON lines go to
 # $OUT (default ${TMPDIR:-/tmp}/relay-speed-<time>.jsonl).
@@ -56,7 +56,7 @@ names=""
 for v in $RELAY_VARIANTS; do
     name=${v%%:*} dir=${v#*:}
     names="$names $name"
-    docker build -q -f "$dir/relay/Dockerfile" -t "relay-speed-$name" "$dir" >/dev/null
+    docker build -q -f "$dir/services/relay/Dockerfile" -t "relay-speed-$name" "$dir" >/dev/null
 done
 tls=$(mktemp -d) san=""
 chmod 0755 "$tls"

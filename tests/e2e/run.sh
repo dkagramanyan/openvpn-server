@@ -12,9 +12,9 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 NAME=${E2E_NAME:-ovpn-e2e}
 
-docker build -q -t openvpn-server:e2e "$ROOT" >/dev/null
-docker build -q -t openvpn-ui:e2e -f "$ROOT/ui/Dockerfile" "$ROOT" >/dev/null
-docker build -q -t openvpn-apple-relay:e2e -f "$ROOT/relay/Dockerfile" "$ROOT" >/dev/null
+docker build -q -t openvpn-server:e2e -f "$ROOT/services/openvpn/Dockerfile" "$ROOT" >/dev/null
+docker build -q -t openvpn-ui:e2e -f "$ROOT/services/web/Dockerfile" "$ROOT" >/dev/null
+docker build -q -t openvpn-apple-relay:e2e -f "$ROOT/services/relay/Dockerfile" "$ROOT" >/dev/null
 
 docker pull postgres:18.7-alpine >/dev/null
 docker pull goacme/lego:v5.6.0 >/dev/null     # relay-cert: idle here (no RELAY_CERT_DOMAIN)

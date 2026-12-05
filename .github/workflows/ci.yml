@@ -11,13 +11,13 @@ jobs:
       GODEBUG: http2xconnect=1
     defaults:
       run:
-        working-directory: relay
+        working-directory: services/relay
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
         with:
-          go-version-file: relay/go.mod
-          cache-dependency-path: relay/go.sum
+          go-version-file: services/relay/go.mod
+          cache-dependency-path: services/relay/go.sum
       - name: Install Traefik for TLS termination tests
         run: |
           mkdir -p "$RUNNER_TEMP/relay-traefik"
@@ -27,7 +27,7 @@ jobs:
           echo "TRAEFIK_BIN=$RUNNER_TEMP/relay-traefik/traefik" >> "$GITHUB_ENV"
       - run: go test -race ./...
       - run: go vet ./...
-      - run: docker build -f Dockerfile -t openvpn-apple-relay:ci ..
+      - run: docker build -f Dockerfile -t openvpn-apple-relay:ci ../..
       - name: Test client (tests/relay-client) builds
         working-directory: tests/relay-client
         run: go vet ./... && go build -o /dev/null .
@@ -61,10 +61,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
-      - run: pip install --require-hashes -r ui/requirements.txt
+      - run: pip install --require-hashes -r services/web/requirements.txt
       - run: pip install pytest httpx
-      - run: docker build -f signer/Dockerfile -t openvpn-profile-signer:relay-test .
-      - run: docker build -f relay/Dockerfile -t openvpn-apple-relay:relay-test .
-      - run: docker build -f ui/Dockerfile -t openvpn-ui:relay-test .
+      - run: docker build -f services/signer/Dockerfile -t openvpn-profile-signer:relay-test .
+      - run: docker build -f services/relay/Dockerfile -t openvpn-apple-relay:relay-test .
+      - run: docker build -f services/web/Dockerfile -t openvpn-ui:relay-test .
       - run: docker build -t openvpn-relay-client:relay-test tests/relay-client
       - run: python tests/relay-stack.py

@@ -9,7 +9,7 @@ x-logging: &logging
 services:
   apple-relay:
     image: openvpn-apple-relay:local
-    build: { context: ., dockerfile: relay/Dockerfile }
+    build: { context: ., dockerfile: services/relay/Dockerfile }
     network_mode: host
     depends_on:
       relay-policy: {condition: service_healthy}
@@ -74,7 +74,7 @@ services:
       SELECTELV2_USERNAME: ${SELECTELV2_USERNAME:-}
       SELECTELV2_PASSWORD: ${SELECTELV2_PASSWORD:-}
     volumes:
-      - ./bin/relay-cert.sh:/app/relay-cert.sh:ro
+      - ./services/relay-cert/relay-cert.sh:/app/relay-cert.sh:ro
       - ./config/acme:/data
       - ${APPLE_RELAY_TLS_DIR:-./relay-tls}:/tls
     cap_drop: [ALL]
@@ -92,7 +92,7 @@ services:
   # Start it with: docker compose --profile profile-signing up -d
   profile-signer:
     image: openvpn-profile-signer:local
-    build: { context: ., dockerfile: signer/Dockerfile }
+    build: { context: ., dockerfile: services/signer/Dockerfile }
     profiles: [profile-signing]
     network_mode: host
     user: "65532:65532"           # the owner of relay-tls/ (mode 0600)
@@ -129,7 +129,7 @@ services:
       XUI_ENABLE_FAIL2BAN: "false"           # it would write iptables rules into the host
       XUI_SKIP_HSTS: "true"                  # HTTPS is the reverse proxy's; no HSTS for the shared hostname
     volumes:
-      - ./bin/xui-start.sh:/opt/xui-start.sh:ro
+      - ./services/xui/start.sh:/opt/xui-start.sh:ro
       - ./xui:/etc/x-ui
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]              # an inbound on port 443
@@ -140,7 +140,7 @@ services:
   openvpn:
     container_name: openvpn
     image: openvpn-server:local
-    build: .
+    build: { context: ., dockerfile: services/openvpn/Dockerfile }
     # Host networking: OpenVPN binds the "port" from server.conf directly on the
     # host, sees the real client addresses, and creates tun0 plus its iptables
     # rules in the host's network namespace.
@@ -169,8 +169,8 @@ services:
   openvpn-ui:
     container_name: openvpn-ui
     image: openvpn-ui:local
-    # The UI image copies bin/ and ui/ from the repository root.
-    build: { context: ., dockerfile: ui/Dockerfile }
+    # The UI image copies services/openvpn/bin/ and services/web/ from the repository root.
+    build: { context: ., dockerfile: services/web/Dockerfile }
     # Also on the host network: OpenVPN's management interface listens on
     # 127.0.0.1:2080 there.
     network_mode: host
@@ -182,7 +182,7 @@ services:
       PGPORT: ${OPENVPN_DB_PORT:-5433}
       PGDATABASE: openvpn
       PGUSER: openvpn
-      PGPASSWORD: ${OPENVPN_DB_PASSWORD:?Run python3 bin/setup-env.py}
+      PGPASSWORD: ${OPENVPN_DB_PASSWORD:?Run python3 scripts/setup-env.py}
       OPENVPN_ADMIN_USERNAME: ${OPENVPN_ADMIN_USERNAME:-admin}
       OPENVPN_ADMIN_PASSWORD: ${OPENVPN_ADMIN_PASSWORD:-}   # empty = random, printed once in the logs
       OVPN_PUBLIC_HOST: ${OVPN_PUBLIC_HOST:-}               # public address written into client profiles
@@ -214,7 +214,7 @@ services:
   # Independent evaluator: UI maintenance is not part of the relay data path.
   relay-policy:
     image: openvpn-ui:local
-    build: {context: ., dockerfile: ui/Dockerfile}
+    build: {context: ., dockerfile: services/web/Dockerfile}
     command: [python, -m, app.policy_server]
     network_mode: host
     depends_on:
@@ -225,7 +225,7 @@ services:
       PGPORT: ${OPENVPN_DB_PORT:-5433}
       PGDATABASE: openvpn
       PGUSER: relay_policy
-      PGPASSWORD: ${RELAY_POLICY_DB_PASSWORD:?Run python3 bin/setup-env.py}
+      PGPASSWORD: ${RELAY_POLICY_DB_PASSWORD:?Run python3 scripts/setup-env.py}
     volumes:
       - ./pki:/etc/openvpn/pki:ro
       - ./guests:/etc/openvpn/guests:ro
@@ -255,13 +255,13 @@ services:
     environment:
       POSTGRES_DB: openvpn
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run python3 bin/setup-env.py}
-      OPENVPN_DB_PASSWORD: ${OPENVPN_DB_PASSWORD:?Run python3 bin/setup-env.py}
-      RELAY_POLICY_DB_PASSWORD: ${RELAY_POLICY_DB_PASSWORD:?Run python3 bin/setup-env.py}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run python3 scripts/setup-env.py}
+      OPENVPN_DB_PASSWORD: ${OPENVPN_DB_PASSWORD:?Run python3 scripts/setup-env.py}
+      RELAY_POLICY_DB_PASSWORD: ${RELAY_POLICY_DB_PASSWORD:?Run python3 scripts/setup-env.py}
     ports: ["127.0.0.1:${OPENVPN_DB_PORT:-5433}:5432"]
     volumes:
       - postgres-data:/var/lib/postgresql
-      - ./postgres/00-roles.sh:/docker-entrypoint-initdb.d/00-roles.sh:ro
+      - ./services/postgres/00-roles.sh:/docker-entrypoint-initdb.d/00-roles.sh:ro
     healthcheck:
       test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U postgres -d openvpn"]
       interval: 5s

@@ -30,9 +30,9 @@ docker volume prune -af >/dev/null
 docker network prune -f >/dev/null
 [ -f /srv/resolv.conf ] || cp /etc/resolv.conf /srv/resolv.conf
 cat /srv/resolv.conf > /etc/resolv.conf
-retry docker build -q -t openvpn-server:local "$SRC" >/dev/null
-retry docker build -q -t openvpn-ui:local -f "$SRC/ui/Dockerfile" "$SRC" >/dev/null
-retry docker build -q -t openvpn-apple-relay:local -f "$SRC/relay/Dockerfile" "$SRC" >/dev/null
+retry docker build -q -t openvpn-server:local -f "$SRC/services/openvpn/Dockerfile" "$SRC" >/dev/null
+retry docker build -q -t openvpn-ui:local -f "$SRC/services/web/Dockerfile" "$SRC" >/dev/null
+retry docker build -q -t openvpn-apple-relay:local -f "$SRC/services/relay/Dockerfile" "$SRC" >/dev/null
 retry docker build -q -t openvpn-relay-client:parity "$SRC/tests/relay-client" >/dev/null
 docker image inspect postgres:18.7-alpine >/dev/null 2>&1 || retry docker pull -q postgres:18.7-alpine >/dev/null
 [ -z "${PARITY_MOBILE:-}" ] || retry docker build -q -t parity-carrier:local -f "$SRC/tests/parity/carrier.Dockerfile" "$SRC/tests/parity" >/dev/null
@@ -41,8 +41,8 @@ say "Networks and destinations"
 mkdir -p $WORK $OUT/out
 cp -a $SRC/. $WORK/
 cd $WORK
-cp server.conf.example server.conf
-cp config/client.conf.example config/client.conf
+cp services/openvpn/defaults/server.conf server.conf
+cp services/openvpn/defaults/client.conf config/client.conf
 cp tests/parity/report.py $OUT/
 # "@HOST@": an address of the server that is neither its LAN's nor its tunnel's.
 sed "s/@HOST@/$(ip -4 -o addr show eth0 | awk '{print $4}' | cut -d/ -f1)/" tests/parity/cases.json > $OUT/cases.json
@@ -89,7 +89,7 @@ printf 'OPENVPN_ADMIN_PASSWORD=e2e-password\nOVPN_PUBLIC_HOST=%s\n' "$NET.1" > .
 [ -z "${PARITY_MOBILE:-}" ] || echo APPLE_RELAY_DEBUG=1 >> .env
 # PARITY_RELAY_ENV="APPLE_RELAY_QUIC_MAX_PACKET=1280 ...": more settings for the relay.
 for setting in ${PARITY_RELAY_ENV:-}; do echo "$setting" >> .env; done
-docker run --rm -v $WORK:/etc/openvpn --entrypoint python openvpn-ui:local /etc/openvpn/bin/setup-env.py
+docker run --rm -v $WORK:/etc/openvpn --entrypoint python openvpn-ui:local /etc/openvpn/scripts/setup-env.py
 # The relay's own certificate: HTTP/2 and HTTP/3 straight from the devices on :8443.
 mkdir -p relay-tls
 docker run --rm -v $WORK/relay-tls:/tls --entrypoint openssl openvpn-server:local req -x509 -newkey ec \

@@ -1,9 +1,9 @@
 .DS_Store
 .env
 config/management.pw
-bin/oath-orig.sh
+services/openvpn/bin/oath-orig.sh
 __pycache__/
-ui/.pytest_cache/
+services/web/.pytest_cache/
 backups/
 relay-tls/
 *.mobileconfig

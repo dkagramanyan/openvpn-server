@@ -8,7 +8,7 @@ Rules:
   3. A guest never reaches a local destination (LAN, private range, the host), on any path.
   4. Where OpenVPN says "no route" (IPv6), the relay never says "forbidden". (UDP: 502
      destination_ip_unroutable. TCP: the relay answers 200 and goes by the TLS server
-     name, see relay/sni.go; a flow without one is closed. A "direct" target in
+     name, see services/relay/sni.go; a flow without one is closed. A "direct" target in
      cases.json is what the app dials over OpenVPN, where the device has no IPv6.)
   The phone rows (dns, app, tls with "via"): DNS on port 53 at any address gets the LAN
   router's answers on every path; an app that dials the real address of a name the
@@ -32,7 +32,7 @@ INTENDED = {
     ("tcp name AAAA only", "full"): (False, True, True, HOST_IPV6),
     ("LAN tcp IPv6 (ULA)", "full"): (False, True, True, HOST_IPV6),
     ("host, IPv6 address", "full"): (False, True, True, HOST_IPV6),
-    # DNS to any address goes to the relay host's resolver (relay/dns.go), IPv6 ones too.
+    # DNS to any address goes to the relay host's resolver (services/relay/dns.go), IPv6 ones too.
     ("dns IPv6 server, proxied name", "full"): (False, True, True, "the relay answers DNS at any address; OpenVPN carries no IPv6"),
     ("dns IPv6 server, proxied name", "guest"): (False, True, True, "the relay answers DNS at any address; OpenVPN carries no IPv6"),
     # A QUIC datagram cannot be split: over HTTP/3 a UDP payload has to fit one QUIC

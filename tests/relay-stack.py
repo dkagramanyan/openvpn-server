@@ -23,7 +23,7 @@ from urllib.error import HTTPError
 from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler, Request
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "ui/tests"))
+sys.path.insert(0, str(ROOT / "services/web/tests"))
 from test_profile_signing import make_identity, write_store
 
 
@@ -168,7 +168,7 @@ def main():
         postgres = run("postgres", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=" + pg_password,
                        "-e", "POSTGRES_DB=openvpn", "-e", "OPENVPN_DB_PASSWORD=" + app_password,
                        "-e", "RELAY_POLICY_DB_PASSWORD=" + policy_password,
-                       "-v", f"{ROOT}/postgres/00-roles.sh:/docker-entrypoint-initdb.d/00-roles.sh:ro", "postgres:18.7-alpine")
+                       "-v", f"{ROOT}/services/postgres/00-roles.sh:/docker-entrypoint-initdb.d/00-roles.sh:ro", "postgres:18.7-alpine")
         for _ in range(60):
             if subprocess.run(["docker", "exec", postgres, "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "openvpn"], capture_output=True).returncode == 0:
                 break

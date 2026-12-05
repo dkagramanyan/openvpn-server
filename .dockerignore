@@ -12,7 +12,7 @@ config/management.pw
 config/*.bak
 
 .git/
-ui/tests/
+services/web/tests/
 **/__pycache__/
 **/*.pyc
 .pytest_cache/
