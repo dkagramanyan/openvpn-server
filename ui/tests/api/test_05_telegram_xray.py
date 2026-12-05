@@ -1,0 +1,394 @@
+"""The Telegram bot's first steps and Xray keys."""
+import json
+import plistlib
+import re
+
+import pytest
+from app import relay
+from app.core import db
+
+from .env import TMP, H, data_of, labels, press, tg
+
+
+def test_telegram_bot_binds_a_username_once_then_trusts_the_id(client, configured, telegram):
+    bot, api = telegram
+    bot.handle(tg("/start"))
+    assert "нет доступа" in api.text and "@Alice_TG" in api.text
+    assert client.put("/api/clients/alice/telegram", json={"username": "not valid"}, headers=H).status_code == 400
+    r = client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
+    assert r.status_code == 200 and r.json()["telegram"] == "alice_tg" and not r.json()["telegram_linked"]
+    assert r.json()["bot_username"] == "access_bot"
+    db.execute("DELETE FROM telegram_screens WHERE chat_id = 1001")
+    bot.handle({**tg("/start"), "message_id": 55})               # usernames match without regard to case
+    # The first menu takes the old reply keyboard away, then the person's own message goes.
+    assert api.sent[-2]["reply_markup"] == {"remove_keyboard": True} and (1001, len(api.sent) - 1) in api.deleted
+    assert (1001, 55) in api.deleted
+    # Someone new starts with setting up a device: the first question is what it is.
+    screen = api.screen
+    assert screen["text"].startswith("Привет, Alice!") and labels(screen)[:2] == ["iPhone / iPad", "Android"]
+    assert screen["protect_content"] is True
+    bot.handle_button(press("home"))
+    screen = api.screen
+    assert screen["text"].startswith("alice") and "полный" in screen["text"] and "Действует до: 01.01.2036" in screen["text"]
+    assert labels(screen) == ["Мои устройства", "+ Устройство", "Помощь"]
+    info = client.get("/api/clients/alice/telegram").json()
+    assert info["telegram_linked"] and info["telegram_name"] == "Alice"
+    assert any(e["kind"] == "telegram_linked" for e in client.get("/api/events").json()["events"])
+    # Someone who takes the username later is not the bound account.
+    bot.handle(tg("/start", sender=2002))
+    assert "нет доступа" in api.text
+    # The bound account keeps working after it changes its username; the labels of the old keyboard still work.
+    bot.handle(tg("OpenVPN", username="renamed"))
+    url = re.search(r"https://vpn\.example\.test(/p/\S+)", api.screen["text"])
+    assert url and "OpenVPN Connect" in api.screen["text"] and "одноразовая" in api.screen["text"]
+    assert "<cert>" in client.get(url.group(1) + "/download").text
+    bot.handle(tg("🍏 Apple Relay"))                             # a button of 2.9.2 still works
+    assert "Safari" in api.screen["text"]
+    url = re.search(r"https://vpn\.example\.test(/p/\S+)", api.screen["text"])
+    assert plistlib.loads(client.get(url.group(1) + "/download").content)["PayloadContent"][0]["Relays"]
+    bot.handle(tg("Portal password"))                   # the website password of earlier releases: the menu
+    assert api.screen["text"].startswith("alice") and "Пароль" not in api.screen["text"]
+    bot.handle(tg("ℹ️ Мой доступ"))
+    assert api.screen["text"].startswith("alice") and "Действует до: 01.01.2036" in api.screen["text"]
+    calls = len(api.calls)
+    bot.handle(tg("Status", kind="group"))                       # groups are ignored
+    assert len(api.calls) == calls
+    # A new username from the admin unbinds the old account.
+    assert not client.put("/api/clients/alice/telegram", json={"username": "someone_else"}, headers=H).json()["telegram_linked"]
+    bot.handle(tg("Status"))
+    assert "нет доступа" in api.text
+
+
+def test_telegram_bot_refuses_ended_access_and_limits_requests(client, telegram, monkeypatch):
+    from app import telegram_bot
+    bot, api = telegram
+    assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
+    r = client.put("/api/clients/old/telegram", json={"username": "ALICE_TG"}, headers=H)
+    assert r.status_code == 400 and "already set for alice" in r.json()["detail"]
+    monkeypatch.setattr(telegram_bot.bot, "ACTIONS_PER_HOUR", 2)
+    for _ in range(2):
+        bot.handle(tg("OpenVPN"))
+        assert "/p/" in api.text
+    bot.handle(tg("OpenVPN"))
+    assert "Слишком много запросов" in api.text
+    monkeypatch.setattr(relay, "eligible", lambda name: None)
+    bot.handle(tg("Status"))
+    assert "закончился или отозван" in api.text
+
+
+def test_telegram_api_errors_never_carry_the_token():
+    from app import telegram_bot
+    api = telegram_bot.Api("123:SECRET-TOKEN", base="http://127.0.0.1:9")
+    with pytest.raises(telegram_bot.ApiError) as error:
+        api.call("getMe", http_timeout=2)
+    assert "SECRET" not in str(error.value)
+
+
+def test_a_reused_client_name_does_not_inherit_a_telegram_binding(client, monkeypatch):
+    from app import pki
+    db.execute("INSERT INTO clients (name, created_at, telegram, telegram_id, telegram_name) VALUES ('dave', 1, 'dave_tg', 777, 'Dave')")
+    for stub in ("create_client", "set_guest", "set_static_ip"):
+        monkeypatch.setattr(pki, stub, lambda *args, **kwargs: None)
+    monkeypatch.setattr(pki, "list_clients", lambda *args, **kwargs: {})
+    try:
+        # the stubbed PKI issues no certificate, so the answer's final lookup of the client is a 404
+        assert client.post("/api/clients", json={"name": "dave"}, headers=H).status_code in (201, 404)
+        assert db.one("SELECT telegram, telegram_id, telegram_name FROM clients WHERE name = 'dave'") == \
+            {"telegram": None, "telegram_id": None, "telegram_name": None}
+    finally:
+        db.execute("DELETE FROM clients WHERE name = 'dave'")
+
+
+def test_telegram_bot_makes_no_link_without_a_public_address(client, telegram, monkeypatch):
+    from app import network
+    from app.settings import settings
+    bot, api = telegram
+    monkeypatch.setattr(settings, "profile_base_url", "")
+    monkeypatch.setattr(network, "get_settings", lambda db=None: {"gateway": {"openvpn_host": ""}})
+    assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
+    before = db.one("SELECT count(*) AS n FROM share_tokens")["n"]
+    bot.handle(tg("OpenVPN"))
+    assert "адрес сайта" in api.text and db.one("SELECT count(*) AS n FROM share_tokens")["n"] == before
+
+
+def test_xray_share_link_shows_the_key_once(client, xray_on):
+    from app.core import limiter
+    r = client.post("/api/clients/alice/share", json={"kind": "xray"}, headers=H)
+    assert r.status_code == 200 and r.json()["import_url"] == ""
+    path = "/p/" + r.json()["url"].rsplit("/p/", 1)[1]
+    try:
+        page = client.get(path)
+        assert page.status_code == 200 and "Показать мой ключ" in page.text and "vless://" not in page.text
+        key = client.get(path + "/download")
+        assert key.status_code == 200 and key.headers["content-type"].startswith("text/html")
+        assert "vless://uuid@vpn.example.test:8445?pbk=QRkey&amp;sid=1#alice&lt;x&gt;" in key.text   # escaped, and "QR" in a key is kept
+        assert "<svg" in key.text and "<?xml" not in key.text and "script-src" not in key.headers["content-security-policy"]
+        assert client.get(path + "/download").text == key.text        # the same key for a few minutes
+        db.execute("UPDATE share_tokens SET served_until = 1")
+        used = client.get(path + "/download")
+        assert used.status_code == 404 and "Ссылка недействительна" in used.text     # a page, not an API error
+    finally:
+        limiter._state.clear()
+    assert client.get("/api/clients/alice").json()["xray_available"] is True
+
+
+def test_xray_links_need_xray_on_and_its_panel(client):
+    db.execute("DELETE FROM settings WHERE key = 'xray'")
+    r = client.post("/api/clients/alice/share", json={"kind": "xray"}, headers=H)
+    assert r.status_code == 400 and "Xray is off" in r.json()["detail"]
+    info = client.get("/api/xray/settings").json()     # no 3x-ui here: its state file is missing
+    assert info["enabled"] is False and info["inbounds"] == [] and "xui" in info["error"]
+    assert client.put("/api/xray/settings", json={"enabled": True, "inbound_id": None}, headers=H).status_code == 400
+
+
+def test_telegram_bot_offers_xray_when_on(client, telegram, xray_on, monkeypatch):
+    """A device in three steps: what it is, the app, the link (with its QR code), then the check."""
+    from app import auth, xray
+    bot, api = telegram
+    assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
+    bot.handle(tg("/start"))
+    menu = len(api.sent)
+    bot.handle_button(press("pf:android"))                      # Android: OpenVPN first, then its app
+    screen = api.screen
+    assert screen["message_id"] == menu and screen["text"].startswith("Android · OpenVPN · шаг 1 из 3")
+    assert screen["reply_markup"]["inline_keyboard"][0][0]["url"].endswith("id=net.openvpn.openvpn")
+    bot.handle_button(press("alt:android"))
+    assert labels(api.screen) == ["OpenVPN", "Xray", "Назад"]
+    bot.handle_button(press("st:android:xray:1"))
+    assert "v2RayTun" in api.screen["text"] and api.screen["reply_markup"]["inline_keyboard"][0][0]["url"].endswith("com.v2raytun.android")
+    bot.handle_button(press("st:android:xray:2"))
+    screen = api.screen
+    url = re.search(r"https://vpn\.example\.test/p/\S+", screen["text"]).group(0)
+    assert "шаг 2 из 3" in screen["text"] and "Показать мой ключ" in screen["text"] and len(screen["text"]) < 700
+    keyboard = screen["reply_markup"]["inline_keyboard"]
+    assert keyboard[0][0] == {"text": "Открыть ссылку", "url": url} and keyboard[1][0]["copy_text"] == {"text": url}
+    assert labels(screen)[2:] == ["QR-код", "Дальше", "Другие способы", "Главное меню"]
+    assert db.one("SELECT label FROM share_tokens WHERE token_hash = ?", (auth.token_hash(url.rsplit("/", 1)[1]),))["label"] == "Android"
+    bot.handle_button(press("qr"))                              # the QR code: a photo of its own, gone in 10 minutes
+    photo = api.photos[-1]
+    assert photo["protect_content"] is True and photo["files"]["photo"][1].startswith(b"\x89PNG") and api.notes[-1] == "QR-код отправлен"
+    assert 1000 + len(api.photos) in [entry[2] for entry in json.loads(db.get_setting("telegram_delete", "[]"))]
+    monkeypatch.setattr(xray, "online", lambda: {"alice": 1})
+    bot.handle_button(press("st:android:xray:3"))
+    assert "Готово! Xray в сети" in api.screen["text"] and api.notes[-1] == "Подключение есть"
+    monkeypatch.setattr(xray, "online", lambda: {})
+    bot.handle_button(press("st:android:xray:3"))
+    assert "Пока не видим подключения" in api.screen["text"] and api.notes[-1] == "Пока не видно"
+    bot.handle(tg("🚀 Xray"))                                   # the old keyboard's label opens a link at once
+    assert "/p/" in api.screen["text"]
+    bot.handle_button(press("get:relay"))                       # a button of 2.14 for a way that is off
+    assert "Этот способ сейчас не работает" in api.screen["text"]
+
+
+def test_xray_rule_sits_after_the_api_rule_and_is_written_once(monkeypatch):
+    from app import xray
+    template = {"routing": {"rules": [{"type": "field", "inboundTag": ["api"], "outboundTag": "api"},
+                                      {"type": "field", "ip": ["geoip:cn"], "outboundTag": "blocked"}]},
+                "outbounds": [{"protocol": "freedom", "tag": "direct"}]}
+    calls = []
+    def call(method, path, body=None, form=None, host=None):
+        calls.append(path)
+        if path == "panel/api/xray/":
+            return json.dumps({"xraySetting": template})        # 3x-ui sends it JSON-encoded
+        if path == "panel/api/xray/update":
+            template.clear(); template.update(json.loads(form["xraySetting"]))
+    monkeypatch.setattr(xray, "call", call)
+    monkeypatch.setattr(xray, "host_networks", lambda: ["192.0.2.0/24"])
+    monkeypatch.setattr(xray.network, "pushed_routes", lambda: ["198.51.100.0/24"])
+    assert xray.ensure_rule("in-8445-tcp") is True
+    rules = template["routing"]["rules"]
+    assert rules[0]["inboundTag"] == ["api"] and rules[1]["ruleTag"] == xray.RULE_TAG and rules[2]["ip"] == ["geoip:cn"]
+    assert rules[1]["ip"] == ["geoip:private", "192.0.2.0/24", "198.51.100.0/24"] and rules[1]["inboundTag"] == ["in-8445-tcp"]
+    assert {"protocol": "blackhole", "tag": "blocked"} in template["outbounds"]
+    assert "panel/api/server/restartXrayService" in calls
+    calls.clear()
+    assert xray.ensure_rule("in-8445-tcp") is False and calls == ["panel/api/xray/"]    # unchanged: no restart
+
+
+def test_telegram_token_and_admin_chat_are_set_in_the_ui(client, monkeypatch):
+    from app import bot_service, core, telegram_bot
+    from app.api import telegram as telegram_api
+    from app.settings import settings
+    sent, known = [], {"123:GOOD": "access_bot", "456:OTHER": "other_bot"}
+    def call(self, method, http_timeout=15, **params):
+        token = self._url.rsplit("/bot", 1)[1].rstrip("/")
+        if token not in known:
+            raise telegram_bot.ApiError(f"{method}: Unauthorized")
+        if method == "getMe":
+            return {"username": known[token]}
+        sent.append((token, params))
+        return {}
+    monkeypatch.setattr(telegram_bot.Api, "call", call)
+    bot = telegram_bot.Bot(None, db, link=bot_service.bot_link, info=bot_service.bot_info)
+    monkeypatch.setattr(core, "bot", bot)
+    monkeypatch.setattr(settings, "telegram_token", "")
+    old = db.get_setting("telegram")
+    try:
+        assert client.get("/api/telegram/settings").json() == {"configured": False, "bot_username": None, "token_from_env": False, "admin_chat_id": None}
+        assert client.post("/api/telegram/test", headers=H).status_code == 400
+        r = client.put("/api/telegram/settings", json={"token": "999:BAD", "admin_chat_id": None}, headers=H)
+        assert r.status_code == 400 and "refused" in r.json()["detail"] and not bot.configured
+        r = client.put("/api/telegram/settings", json={"token": "123:GOOD", "admin_chat_id": 4242}, headers=H)
+        assert r.status_code == 200 and r.json() == {"configured": True, "bot_username": "access_bot", "token_from_env": False, "admin_chat_id": 4242}
+        assert "123:GOOD" not in r.text and "123:GOOD" not in client.get("/api/telegram/settings").text
+        assert bot.configured and bot.admin_chat == 4242
+        assert client.post("/api/telegram/test", headers=H).status_code == 200 and sent[-1][1]["chat_id"] == 4242
+        # a blank token keeps the saved one; the chat can change alone
+        assert client.put("/api/telegram/settings", json={"token": None, "admin_chat_id": 77}, headers=H).json()["bot_username"] == "access_bot"
+        assert json.loads(db.get_setting("telegram")) == {"token": "123:GOOD", "admin_chat_id": 77}
+        # the .env token is the fallback once the saved one is removed
+        monkeypatch.setattr(settings, "telegram_token", "456:OTHER")
+        r = client.put("/api/telegram/settings", json={"token": "", "admin_chat_id": 77}, headers=H).json()
+        assert r["token_from_env"] is True and r["bot_username"] == "other_bot"
+        assert telegram_api.telegram_config()["token"] == "456:OTHER"
+    finally:
+        if old is None:
+            db.execute("DELETE FROM settings WHERE key = 'telegram'")
+        else:
+            db.set_setting("telegram", old)
+
+
+def test_unknown_telegram_accounts_learn_their_id_and_the_admin_hears_once(client, telegram):
+    bot, api = telegram
+    bot.admin_chat = 4242
+    bot.handle(tg("/start", sender=5555, username="stranger"))
+    reply, notice = api.sent[-2], api.sent[-1]
+    assert reply["chat_id"] == 5555 and "Ваш Telegram ID: 5555" in reply["text"]
+    assert notice["chat_id"] == 4242 and "@stranger" in notice["text"] and "5555" in notice["text"]
+    assert data_of(notice, "Добавить") == "add:stranger"          # the owner adds them from the notice
+    bot.handle_button(press("add:stranger", sender=4242, username="the_admin", message_id=len(api.sent)))
+    assert api.screen["chat_id"] == 4242 and "Telegram: @stranger" in api.screen["text"] and api.screen["protect_content"] is True
+    assert (4242, len(api.sent) - 1) in api.deleted
+    sent = len(api.sent)
+    bot.handle(tg("hello", sender=5555, username="stranger"))
+    assert len(api.sent) == sent                      # one answer an hour: a flood gets no flood back
+    bot.handle(tg("/start", sender=4242, username="the_admin"))     # the owner: the admin's menu
+    assert api.screen["chat_id"] == 4242 and "Вы владелец сервера" in api.screen["text"] and "Все пользователи" in labels(api.screen)
+    assert client.put("/api/clients/alice/telegram", json={"username": "stranger"}, headers=H).status_code == 200
+    bot.handle(tg("/start", sender=5555, username="stranger"))
+    assert any(m["chat_id"] == 4242 and "привязан к клиенту alice" in m["text"] for m in api.sent[-3:])
+
+
+def test_the_3x_ui_panel_goes_into_the_gateway_file_and_the_sidebar(client, monkeypatch):
+    from app import network, xray
+    gateway = {"openvpn_host": "openvpn.example.test", "openvpn_backend": "http://192.0.2.20:8080"}
+    state = TMP / "xui" / "openvpn-ui.json"
+    assert xray.panel(gateway) is None                # 3x-ui has not started: no route, no link
+    monkeypatch.setattr(network, "export_gateway", lambda db=None: {"version": 2})
+    monkeypatch.setattr(network, "get_settings", lambda db=None: {"gateway": gateway})
+    assert "xui_panel" not in client.get("/api/network/traefik.json").json()
+    state.parent.mkdir(exist_ok=True)
+    state.write_text(json.dumps({"base_path": "/AbC123xyz/", "token": "t"}))
+    try:
+        assert client.get("/api/network/traefik.json").json()["xui_panel"] == {"path": "/AbC123xyz/", "backend": "http://192.0.2.20:2053"}
+        assert client.get("/api/me").json()["xui_url"] == "https://openvpn.example.test/AbC123xyz/"
+        assert client.get("/api/xray/settings").json()["panel_url"] == "https://openvpn.example.test/AbC123xyz/"
+    finally:
+        state.unlink()
+
+
+def test_telegram_api_uploads_a_photo_as_a_form():
+    """sendPhoto with a file: a multipart form whose other fields Telegram reads as text or JSON."""
+    import email.parser
+    import email.policy
+    import http.server
+    import threading
+
+    from app import telegram_bot
+    got = {}
+
+    class Telegram(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            form = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + body)
+            got.update({part.get_param("name", header="content-disposition"): part.get_payload(decode=True) for part in form.iter_parts()})
+            data = json.dumps({"ok": True, "result": {"message_id": 3}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Telegram)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        api = telegram_bot.Api("123:ABC", base=f"http://127.0.0.1:{server.server_port}")
+        assert api.call("sendPhoto", chat_id=5, caption="QR", protect_content=True, files={"photo": ("qr.png", b"\x89PNG-data")}) == {"message_id": 3}
+    finally:
+        server.shutdown()
+    assert got == {"chat_id": b"5", "caption": b"QR", "protect_content": b"true", "photo": b"\x89PNG-data"}
+
+
+def test_telegram_bot_polls_and_answers_over_real_http():
+    """The real Api and polling loop against a local stand-in for api.telegram.org: getUpdates
+    carries its own "timeout" (the long poll), which must not collide with the HTTP timeout."""
+    import http.server
+    import threading
+    import time
+
+    from app import telegram_bot
+    seen, first = [], [True]
+
+    class Telegram(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+            method = self.path.rsplit("/", 1)[1]
+            seen.append((method, body))
+            if method == "getMe":
+                result = {"username": "access_bot"}
+            elif method == "getUpdates":
+                result = [{"update_id": 7, "message": {"chat": {"id": 5, "type": "private"}, "text": "/start", "date": int(time.time()),
+                                                       "from": {"id": 5, "username": "stranger"}}}] if first[0] else []
+                first[0] = False
+            else:
+                result = {}
+            data = json.dumps({"ok": True, "result": result}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Telegram)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    import contextlib
+    import types
+
+    class NoClients:           # no client has this Telegram account or username, no setting is saved
+        def one(self, *args):
+            return None
+
+        def query(self, *args):
+            return []
+
+        def get_setting(self, key, default=None):
+            return default
+
+        def set_setting(self, key, value):
+            pass
+
+        @contextlib.contextmanager
+        def tx(self):
+            yield types.SimpleNamespace(execute=lambda *args: types.SimpleNamespace(fetchone=lambda: None))
+    bot = telegram_bot.Bot(telegram_bot.Api("123:ABC", base=f"http://127.0.0.1:{server.server_port}"), NoClients(),
+                           link=None, info=None)
+    bot.start()
+    try:
+        for _ in range(50):
+            if any(method == "sendMessage" for method, _ in seen) and \
+                    any(method == "getUpdates" and body["timeout"] == 50 for method, body in seen):
+                break
+            time.sleep(0.1)
+    finally:
+        bot.stop()
+        server.shutdown()
+    polls = [body for method, body in seen if method == "getUpdates"]
+    assert polls and polls[0]["timeout"] == 0 and polls[-1]["timeout"] == 50     # the backlog first, then the long poll
+    replies = [body for method, body in seen if method == "sendMessage"]
+    assert replies and replies[0]["chat_id"] == 5 and "Ваш Telegram ID: 5" in replies[0]["text"]
+    assert any(method == "setMyCommands" for method, _ in seen)              # the "/" menu with Russian descriptions

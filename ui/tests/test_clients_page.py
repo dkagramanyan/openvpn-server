@@ -1,5 +1,5 @@
 """The clients list: each client's traffic steps (sparkline) and top podkop section for the period."""
-import test_api  # noqa: F401  (puts the environment in place before app.main is imported)
+import api.env  # noqa: F401  (puts the environment in place before app.main is imported)
 from pg_fixture import Database
 from app import clients_view
 
