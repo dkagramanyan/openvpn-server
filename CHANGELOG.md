@@ -1,6 +1,49 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 4.1.0 - 2026-12-06
+
+The admin UI is redesigned: what needs attention first, charts on their own
+page, and a client page built around tabs and a side rail. Same endpoints, same
+confirmations; still no JavaScript dependencies, light and dark theme. The
+palette is near-monochrome with one blue accent, green for "up" and one red.
+
+* **Overview** (was Dashboard): **Needs attention** lists errors first, then
+  warnings, each with one action (unreachable management interface, profile
+  host, TLS key, CRL, static IPs, 2FA secrets, the traffic collector, a service
+  down; expiring client, CRL, server and CA certificates, no recent backup, many
+  rejected attempts); a **Services**
+  panel (OpenVPN, Apple relay, relay policy, PostgreSQL, Xray, Telegram bot with
+  the time of its last poll); **Connected now** with a disconnect button. The
+  sidebar shows the count of errors and warnings on every page (asked every
+  minute). New `GET /api/attention`; `/api/overview` adds `attention` and keeps
+  `warnings`.
+* **Statistics** (new page): the period's traffic by source with a CSV export,
+  busiest hours (weekday × hour, last 7 days), top clients, throughput in the
+  last hour, active clients per day (14 days), traffic by channel, podkop
+  sections and rejected attempts. New `GET /api/statistics?tz=`. Xray traffic
+  is not recorded, so it is not in these numbers.
+* **Clients**: channel chips, a certificate bar, access and traffic columns;
+  filters (online, needs renewal, never connected, guests, suspended, and more
+  under **+ Filter**) as `?filter=` links; **saved views** in the sidebar
+  (stored in the browser); bulk **Renew** (with a confirmation), make guest,
+  full access, suspend and revoke; **Send profile** menu per row.
+* **Client page**: tabs Overview, Traffic, Sessions, Relay flows and History as
+  links (`#/clients/<name>/<tab>`); the Overview lists the OpenVPN profile,
+  relay devices and Xray keys in one place with the recent activity and the
+  note; a rail with **Send a profile**, **Access** (full or guest, static IP,
+  2FA, config limit), **Certificate** and a folded **Danger zone**.
+  `/api/events` takes `name=` for one client's history.
+* **New client**: name, note, access, the profiles to send and **Advanced**
+  (validity, passphrase, 2FA, static IP, config limit) on the left; on the
+  right how to deliver them (Telegram bot, one-time link, email, download) and
+  a one-line summary; **Create and send**. The form is checked before the client
+  is created; a delivery that fails afterwards is reported and opens the
+  client's page.
+* **Tests**: the upgrade test also makes Apple relay profiles on the old
+  server (full, guest, suspended) and checks that the relay policy gives each
+  the same answer after the upgrade.
+
 ## 4.0.0 - 2026-12-06
 
 The repository is restructured as one access service. Behaviour, the API, the

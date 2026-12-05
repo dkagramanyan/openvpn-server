@@ -10,8 +10,8 @@ have no website: the bot, or one-time links an administrator sends by email.
 * **Apple Network Relay** (`services/relay/`): the relay built into iOS/iPadOS 17+ and
   macOS 14+, as a per-client `.mobileconfig` profile next to the `.ovpn` one.
   Same clients, same roles, same revocation.
-* **Web UI** (`services/web/`): dashboard with live throughput, per-client traffic
-  history, sessions with device, protocol and ending, certificate lifecycle,
+* **Web UI** (`services/web/`): an overview of what needs attention and the
+  services, traffic statistics, per-client traffic history, sessions with device, protocol and ending, certificate lifecycle,
   static IPs, TOTP two-factor authentication, relay activity, config editors,
   log viewer, audit log, daily (optionally encrypted) backups. No JavaScript
   dependencies, light and dark theme.
@@ -459,7 +459,7 @@ asking for certificates (bound profiles then cannot log in).
 If the LAN router runs [podkop](https://github.com/itdoginfo/podkop) with
 `podkop-agent` 0.27 or newer, the UI counts each client's traffic per podkop
 section (youtube, meta, main, ...), for OpenVPN and the Apple relay alike:
-**Traffic by section** on the dashboard and on a client's page, for the
+**Traffic by section** on the Statistics page and on a client's Traffic tab, for the
 chosen period.
 
 How it works. podkop sends a section's names to FakeIP addresses
@@ -1016,7 +1016,7 @@ in `server.conf` rewrites the profiles' `remote` lines to match.
 | `remote <host> <port> <proto>` | host: **Settings** or `OVPN_PUBLIC_HOST`; port per protocol: **Settings** | what clients dial |
 
 The public port defaults to the listening one; change it under Settings only
-when a router forwards a different public port (the dashboard flags the
+when a router forwards a different public port (the Overview flags the
 difference, because it is legal but usually a mistake). The protocols cannot
 differ that way, so they always follow `server.conf`. Changes to the `local`
 lines take effect on a plain restart: `docker compose restart`.
@@ -1052,24 +1052,40 @@ both, with the split shown next to each number.
 * **Periods** - today, yesterday, this week (from Monday), this month, last
   month, all, or two dates of your choice, in the browser's time zone. The
   exact start and end are printed under the buttons.
-* **Dashboard** - *online now*: clients (not connections) with an OpenVPN
-  connection or an open relay connection; *active users*: clients with
-  traffic in the period over either; download, upload, throughput for the
-  last hour, traffic over the period and top clients, for both or one of the
-  two; the connected clients of both; rejected connection attempts of the
-  last 24 h; warnings (unreachable server, expiring certificates/CRL, 2FA
-  enforced without secrets).
+* **Overview** - **Needs attention**: errors first (management interface
+  unreachable, profile host, TLS key, CRL, static IPs, 2FA secrets, the traffic
+  collector, a service down), then warnings (expiring client, CRL, server and CA
+  certificates, no recent backup, many rejected attempts), each with one
+  action; the sidebar shows their count on every page. **Services**: OpenVPN,
+  Apple relay, relay policy, PostgreSQL, Xray and the Telegram bot (with the
+  time of its last poll). **Connected now**: the clients connected over either
+  channel, with a disconnect button.
+* **Statistics** - *online now*: clients (not connections) with an OpenVPN
+  connection or an open relay connection; download, upload and throughput;
+  traffic over the period (CSV export) and top clients, for both channels or
+  one; busiest hours (weekday and hour, last 7 days); throughput in the last
+  hour; active clients per day (last 14 days); traffic by channel; traffic by
+  podkop section; rejected connection attempts of the last 24 h. Xray traffic
+  is not recorded.
 * **Clients** - state (online and over what, valid, expiring, expired,
   revoked), expiry, last seen, **devices** (connected now: OpenVPN
   connections, Apple relay devices with an open connection, Xray keys with
   recent traffic as 3x-ui reports it; under them the relay devices and Xray
-  keys the client holds, "N of K"), traffic in the period, session count. A client's
-  page has its traffic, one list of its OpenVPN visits and relay sessions, and
-  **Relay connections**: every finished relay connection of the last 7 days
-  with time, destination, result, duration and bytes, with a destination
-  filter. Create clients with
-  full access or guest, optional validity, static IP, key passphrase, note and
-  2FA. Download the `.ovpn` profile (always regenerated from the current
+  keys the client holds, "N of K"), traffic in the period, session count.
+  Filters (online, needs renewal, never connected, guests, suspended, and more)
+  are links (`#/clients?filter=never`); **Save view** keeps a filter, sort and
+  search in the sidebar (in this browser). Tick clients for bulk renew, guest
+  or full access, suspend and revoke. A client's page has tabs: **Overview**
+  (its OpenVPN profile, relay devices and Xray keys, recent activity, note),
+  **Traffic**, **Sessions** (one list of its OpenVPN visits and relay
+  sessions), **Relay flows** (every finished relay connection of the last 7
+  days with time, destination, result, duration and bytes, with a destination
+  filter) and **History**; the side rail sends a profile and holds access, 2FA,
+  static IP, config limit, the certificate and a folded danger zone.
+  **New client** takes the name, note, access (full or guest), the profiles to
+  send and, under Advanced, validity, static IP, key passphrase, 2FA and config
+  limit, then delivers them by the Telegram bot, one-time links, email or a
+  download in one step. Download the `.ovpn` profile (always regenerated from the current
   template) or share it with a one-time link and QR code, switch between full
   access and guest, show the 2FA QR code and rejected connection attempts,
   disconnect, suspend, renew, revoke, delete. **Suspend** shuts every way in
@@ -1308,7 +1324,7 @@ The UI writes an archive once a day to `data/backups/openvpn-backup-<time>.tar.g
 and keeps the newest 14: `server.conf`, `config/`, the PKI, the profiles and
 2FA secrets, static IPs, guests, `fw-rules.sh`, `docker-compose.yml`, `.env`
 and a consistent PostgreSQL custom-format dump (`db/openvpn-ui.pgdump`). The Server page shows the last one
-and has **Back up now**; the dashboard warns when there has been none for
+and has **Back up now**; the Overview warns when there has been none for
 three days.
 
 An archive contains the CA key, so it is readable by root only, and it sits
