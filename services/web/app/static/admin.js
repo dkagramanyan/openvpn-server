@@ -14,7 +14,7 @@ async function telegramDialog(name) {
       : info.telegram_linked ? `Linked to the Telegram account of ${info.telegram_name || '@' + info.telegram}. Only that account gets answers.`
       : `Not linked yet: ask them to open t.me/${info.bot_username || '…'} and press Start.`);
   showTelegram();
-  dialog({ title: 'Telegram · ' + name, body: h('div', { class: 'form' },
+  return dialog({ title: 'Telegram · ' + name, body: h('div', { class: 'form' },
     h('p', null, 'The client gets profile links and manages their devices in the Telegram bot. To cut them off, suspend or revoke the client.'),
     h('div', { class: 'row', style: 'align-items:flex-end' }, field('Telegram username', telegram),
       h('button', { class: 'btn', onClick: async () => {
@@ -455,103 +455,234 @@ function tfaDialog(name, uri) {
 }
 
 /* -------------------------------------------------------- client detail */
+const CLIENT_TABS = [['overview', 'Overview'], ['traffic', 'Traffic'], ['sessions', 'Sessions'], ['relay', 'Relay flows'], ['history', 'History']];
+// A dialog with one number: the configs (relay devices and Xray keys) this client may hold.
+async function configLimitDialog(name, info, after) {
+  const own = h('input', { class: 'input', type: 'number', min: 0, max: 100, placeholder: String(info.default_limit), value: info.own_limit === null ? '' : info.own_limit });
+  dialog({ title: 'Config limit · ' + name, body: h('div', { class: 'form' }, field('Configs for this client', own, `Apple relay devices and Xray keys together; ${info.used} in use. Empty: the default, ${info.default_limit}.`)),
+    buttons: [{ label: 'Cancel', value: null }, { label: 'Save', cls: 'primary', onClick: async () => {
+      try { await api(`/api/clients/${encodeURIComponent(name)}/config-limit`, { method: 'PUT', body: { limit: own.value === '' ? null : Number(own.value) } }); toast('Saved', 'ok'); after(); return true; }
+      catch (e) { toast(e.message, 'err'); return false; } } }] });
+}
+// One row of a definition-like list in the right rail: label, value, an optional button.
+function railRow(label, value, button) { return h('div', { class: 'rail-row' }, h('span', { class: 'muted' }, label), h('span', { class: 'rail-val' }, value), button || null); }
+
 function clientDetailView(el) {
-  const name = state.route.param;
-  let c = null;
-  const body = h('div', { class: 'stack' });
-  const title = h('h1', null, name);
-  const badges = h('div', { class: 'row', style: 'gap:6px' });
-  const actions = h('div', { class: 'row' });
-  el.append(h('div', { class: 'topbar' }, h('a', { class: 'btn ghost sm', href: '#/clients', title: 'Back' }, icon('back')), h('div', null, title, badges), h('div', { class: 'spacer' }), actions), body);
-  const enc = encodeURIComponent(name);
+  const name = state.route.param, enc = encodeURIComponent(name);
+  let c = null, devices = null, tg = null, tab = CLIENT_TABS.some(t => t[0] === state.route.sub) ? state.route.sub : 'overview';
+  const head = h('div', { class: 'client-head' });
+  const tabsEl = h('div', { class: 'tabs client-tabs', role: 'tablist', 'aria-label': 'Client sections' });
+  const panes = {}, built = {};
+  for (const [id] of CLIENT_TABS) panes[id] = h('div', { class: 'stack', role: 'tabpanel', id: 'pane-' + id, hidden: true });
+  const rail = h('aside', { class: 'client-rail stack', 'aria-label': 'Actions' });
+  const main = h('div', { class: 'client-main' }, tabsEl, Object.values(panes));
+  el.append(h('a', { class: 'back-link small', href: '#/clients' }, '← Clients'), head, h('div', { class: 'client-layout' }, main, rail));
   const act = (label, fn, cls) => h('button', { class: 'btn ' + (cls || ''), onClick: fn }, label);
-  let src = 'all', dailyChart = null, redrawDaily = () => {};
-  const sourceSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Traffic source' }, SOURCES.map(([v, label]) =>
-    h('button', { class: v === src ? 'active' : '', onClick: e => { src = v; sourceSeg.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === e.currentTarget)); redrawDaily(); } }, label)));
-  const flowsCard = relayFlowsCard(name);
-  const sectionsBox = sectionsCard(`/api/clients/${enc}/sections`, { period: true });
+  const call = async (path, opts, ok) => { await withToast(api(`/api/clients/${enc}${path}`, opts), ok); load(); };
+
+  // -- actions, each with the confirmation it always had ------------------------------
+  const disconnect = async () => { if (await confirmDialog('Disconnect', `Disconnect all sessions of ${name}?`, 'Disconnect', true)) await withToast(api(`/api/clients/${enc}/disconnect`, { method: 'POST', body: {} }), 'Disconnected'); };
+  const renew = async () => { if (await confirmDialog('Renew certificate', 'A new certificate is issued for the same key. The previous certificate stays valid until you revoke it, so the client keeps working while you deliver the new profile.', 'Renew')) { await call('/renew', { method: 'POST', body: {} }, 'Certificate renewed'); return true; } return false; };
+  const setGuest = async g => {
+    if (c.guest === g) return;
+    const text = g ? `${name} will reach the internet only: no LAN, not this server or other VPN clients.` : `${name} will reach the internet, your LAN and this server.`;
+    if (await confirmDialog(g ? 'Make guest' : 'Give full access', text + ' The same rule applies to OpenVPN and the relay: connected OpenVPN devices reconnect now, the relay follows within seconds.', g ? 'Make guest' : 'Give full access'))
+      await call('/access', { method: 'PUT', body: { guest: g } }, 'Access changed');
+  };
+  const enable2fa = async () => {
+    if (await confirmDialog('Enable two-factor authentication', 'A new TOTP secret will be generated and "auth-user-pass" added to the profile. Re-deliver the profile afterwards. Note: 2FA is only checked when it is enforced on the Server page.', 'Enable')) {
+      const r = await withToast(api(`/api/clients/${enc}/tfa`, { method: 'POST', body: { enabled: true } }), '2FA enabled'); tfaDialog(name, r.tfa_uri); load();
+    } };
+  const disable2fa = async () => { if (await confirmDialog('Disable 2FA', `Remove the TOTP secret of ${name}?`, 'Disable', true)) await call('/tfa', { method: 'POST', body: { enabled: false } }, '2FA disabled'); };
+  const suspend = async () => {
+    if (c.suspended || await confirmDialog('Suspend', `${name} is disconnected now and cannot connect over OpenVPN, the relay or Xray until resumed. Profiles and keys are kept: resuming needs nothing new on the devices.`, 'Suspend', true))
+      await call('/suspend', { method: 'PUT', body: { suspended: !c.suspended } }, c.suspended ? 'Resumed' : 'Suspended');
+  };
+  const revokeRelay = async () => { if (await confirmDialog('Revoke relay access', 'Installed Apple relay profiles will stop working. Download a new profile to enable access again.', 'Revoke', true)) await call('/relay', { method: 'DELETE' }, 'Relay access revoked'); };
+  const revokePrevious = async () => { if (await confirmDialog('Revoke previous certificate', 'The old certificate will be added to the CRL. Make sure the client already uses the new profile.', 'Revoke', true)) await call('/revoke-previous', { method: 'POST' }, 'Previous certificate revoked'); };
+  const revoke = async () => { if (await confirmDialog('Revoke certificate', `${name} will be disconnected and can no longer connect. This cannot be undone.`, 'Revoke', true)) await call('/revoke', { method: 'POST', body: {} }, 'Certificate revoked'); };
+  const remove = async () => { if (await confirmDialog('Delete client', `Remove the profile, static IP and 2FA data of ${name}? Traffic history is kept.`, 'Delete', true)) { await withToast(api(`/api/clients/${enc}`, { method: 'DELETE' }), 'Client deleted'); go('#/clients'); } };
+  const newXrayKey = async () => { try { const k = await api(`/api/clients/${enc}/xray-keys`, { method: 'POST', body: {} }); xrayKeyDialog(name, k); loadDevices(); } catch (e) { toast(e.message, 'err'); } };
+
+  // -- header -----------------------------------------------------------------------
+  function drawHead() {
+    const valid = c.state === 'valid', soon = valid && c.days_left !== null && c.days_left < 30;
+    const via = (c.online_via || []).map(k => ({ vpn: 'OpenVPN', relay: 'relay', xray: 'Xray' }[k])).join(' + ');
+    const pills = [
+      c.online ? h('span', { class: 'badge online' }, 'online · ' + via + (c.online_since ? ', ' + fmtDur(Date.now() / 1000 - c.online_since) : '')) : null,
+      valid ? h('span', { class: 'badge ' + (soon ? 'expiring' : 'valid') }, c.days_left !== null ? `certificate: ${fmtDays(c.days_left)} left` : 'valid') : h('span', { class: 'badge ' + c.state }, c.state),
+      c.tfa ? h('span', { class: 'badge plain' }, '2FA') : null,
+      c.suspended ? h('span', { class: 'badge expiring' }, 'suspended') : null,
+      c.guest ? h('span', { class: 'badge plain' }, 'guest') : null,
+      c.previous ? h('span', { class: 'badge plain', title: 'The previous certificate is still valid' }, 'renewed') : null];
+    const meta = [c.note || null, c.total.first_seen ? 'first seen ' + fmtDate(c.total.first_seen) : 'never connected',
+      tg && tg.telegram ? `Telegram @${tg.telegram}${tg.telegram_linked ? ' linked' : ' not linked yet'}` : null,
+      c.static_ip ? 'static ' + c.static_ip : null].filter(Boolean).join(' · ');
+    const primary = !valid ? null : soon && !c.previous
+      ? h('button', { class: 'btn primary', onClick: async () => { if (await renew()) shareDialog(name, c.relay_available, c.xray_available); } }, 'Renew and resend')
+      : sendMenu(c, 'primary');
+    head.replaceChildren(h('div', { class: 'avatar', 'aria-hidden': 'true' }, name.slice(0, 1).toUpperCase()),
+      h('div', { class: 'client-title' }, h('div', { class: 'row client-title-row' }, h('h1', null, name), ...pills.filter(Boolean)), h('span', { class: 'small muted' }, meta)),
+      h('div', { class: 'spacer' }), ...[c.online ? act('Disconnect', disconnect) : null, primary].filter(Boolean));
+  }
+  // -- tabs ---------------------------------------------------------------------------
+  function drawTabs() {
+    tabsEl.replaceChildren(...CLIENT_TABS.map(([id, label]) => h('a', { role: 'tab', href: `#/clients/${enc}/${id}`, class: id === tab ? 'active' : '', 'aria-selected': String(id === tab), 'aria-controls': 'pane-' + id },
+      label, id === 'sessions' && c ? h('span', { class: 'n' }, ' ' + fmtNum(c.total.sessions)) : null)));
+    for (const [id] of CLIENT_TABS) panes[id].hidden = id !== tab;
+    if (!built[tab] && c) build(tab);
+  }
+  function build(id) {
+    built[id] = true;
+    const t = c.total;
+    if (id === 'overview') {
+      panes.overview.replaceChildren(
+        h('div', { class: 'grid kpi three' },
+          tile('Download · total', fmtBytes(t.bytes_out), splitText(t, 'out')), tile('Upload · total', fmtBytes(t.bytes_in), splitText(t, 'in')),
+          tile('Sessions', fmtNum(t.sessions), `${fmtNum(t.vpn_visits)} OpenVPN visits · ${fmtNum(t.relay_sessions)} relay sessions · ${fmtNum(c.rejections.reduce((n, r) => n + r.count, 0))} rejected`)),
+        devicesBox, activityBox, noteCard());
+      loadActivity();
+    } else if (id === 'traffic') {
+      let src = 'all';
+      const dailyEl = h('div');
+      const opts = () => ({ ts: c.daily.map(p => p.ts), series: [{ label: 'Download', cls: 's1', values: c.daily.map(p => trafficOf(p, 'out', src)) }, { label: 'Upload', cls: 's2', values: c.daily.map(p => trafficOf(p, 'in', src)) }], fmtY: v => fmtBytes(v, 0), fmtX: fmtDate, fmtXFull: fmtDate, height: 240, aria: 'Daily traffic' });
+      let chart = null;
+      const seg = h('div', { class: 'chips', role: 'group', 'aria-label': 'Traffic source' }, SOURCES.map(([v, label]) => h('button', { class: 'chip-btn' + (v === src ? ' active' : ''), 'aria-pressed': String(v === src),
+        onClick: e => { src = v; seg.querySelectorAll('button').forEach(b => { b.classList.toggle('active', b === e.currentTarget); b.setAttribute('aria-pressed', String(b === e.currentTarget)); }); chart.update(opts()); } }, label)));
+      const sections = sectionsCard(`/api/clients/${enc}/sections`, { period: true });
+      panes.traffic.replaceChildren(h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Traffic · last 30 days'), seg), h('div', { class: 'card-b' }, dailyEl)), sections.card);
+      chart = lineChart(dailyEl, opts());
+      sections.load();
+    } else if (id === 'sessions') {
+      panes.sessions.replaceChildren(card('Sessions · last 100', sessionsTable(c.sessions, false), h('a', { class: 'btn sm', href: '#/sessions/' + enc }, 'Every session')),
+        c.rejections.length ? card('Rejected OpenVPN connection attempts · last 30 days', rejectionsTable(c.rejections, false)) : '');
+    } else if (id === 'relay') {
+      panes.relay.replaceChildren(relayFlowsCard(name));
+    } else if (id === 'history') {
+      const cert = c.cert, kv = pairs => h('dl', { class: 'kv' }, pairs.filter(Boolean).map(([k, v]) => [h('dt', null, k), h('dd', null, v)]));
+      const events = h('div', null, h('div', { class: 'empty' }, 'Loading…'));
+      panes.history.replaceChildren(card('Audit log', events), card('Certificate', kv([
+        ['Status', h('span', null, h('span', { class: 'badge ' + cert.state }, cert.state), cert.reason ? ' · ' + cert.reason : '')],
+        ['Serial', h('span', { class: 'mono small' }, cert.serial)],
+        ['Valid from', fmtDateTime(cert.not_before)], ['Expires', fmtDateTime(cert.not_after)],
+        cert.revoked_at ? ['Revoked', fmtDateTime(cert.revoked_at)] : null,
+        ['Fingerprint', h('span', { class: 'mono small' }, cert.fingerprint)],
+        c.previous ? ['Previous cert', `serial ${c.previous.serial.slice(0, 16)}… valid until ${fmtDate(c.previous.not_after)}`] : null,
+        c.history.length ? ['Earlier', plural(c.history.length, 'revoked certificate')] : null])));
+      api(`/api/events?limit=200&name=${enc}`).then(r => events.replaceChildren(eventsTable(r.events, false)), e => events.replaceChildren(h('div', { class: 'empty' }, e.message)));
+    }
+  }
+  // -- overview tab parts ---------------------------------------------------------------
+  const devicesBox = h('section', { class: 'card' });
+  const activityBox = h('section', { class: 'card' });
+  const STATE = { active: 'installed', waiting: 'not installed yet', revoked: 'revoked' };
+  async function loadDevices() {
+    try { devices = await api(`/api/clients/${enc}/relay-devices`); } catch (e) { devicesBox.replaceChildren(h('div', { class: 'card-b small muted' }, e.message)); return; }
+    drawRail();
+    const r = devices, liveVpn = (c.devices || {}).vpn || 0;
+    const row = (kind, title, info, stateText, on, buttons) => h('li', { class: 'device' }, h('span', { class: 'chip' + (on ? ' live' : '') }, kind),
+      h('div', { class: 'device-text' }, h('b', null, title), info ? h('span', { class: 'small muted' }, info) : null),
+      h('span', { class: 'small ' + (on ? 'ink2' : 'muted') }, on ? [h('span', { class: 'dot ok' }), ' ', stateText] : stateText), h('span', { class: 'device-actions' }, buttons));
+    const rows = [];
+    if (c.state === 'valid') rows.push(row('OpenVPN', 'Profile (any device)', c.total.last_seen ? 'last used ' + fmtAgo(c.total.last_seen) : 'never used',
+      liveVpn ? `${liveVpn} connected` : 'idle', !!liveVpn, h('button', { class: 'btn sm', onClick: () => shareDialog(name, c.relay_available, c.xray_available, 'openvpn') }, 'Resend')));
+    for (const d of r.devices.filter(d => d.state !== 'expired')) rows.push(row('Relay', d.id, `since ${fmtDate(d.enrolled_at || d.created_at)} · seen ${d.last_seen ? fmtAgo(d.last_seen) : 'never'}`,
+      STATE[d.state] || d.state, d.state === 'active' && (c.devices || {}).relay > 0,
+      d.state === 'active' || d.state === 'waiting' ? h('button', { class: 'btn sm danger', onClick: async () => {
+        if (await confirmDialog('Remove device', `The relay stops working on this device of ${name} (${d.id}).`, 'Remove', true)) {
+          await withToast(api(`/api/clients/${enc}/relay-devices/${encodeURIComponent(d.id)}`, { method: 'DELETE' }), 'Device removed'); loadDevices();
+        } } }, 'Remove') : null));
+    for (const k of r.xray_keys) rows.push(row('Xray', k.id, 'issued ' + fmtDate(k.created_at), 'issued', false, [
+      h('button', { class: 'btn sm', onClick: async () => { try { xrayKeyDialog(name, await api(`/api/clients/${enc}/xray-keys/${encodeURIComponent(k.id)}`)); } catch (e) { toast(e.message, 'err'); } } }, 'Show'),
+      h('button', { class: 'btn sm danger', onClick: async () => {
+        if (await confirmDialog('Remove Xray key', `The key ${k.id} stops working.`, 'Remove', true)) {
+          await withToast(api(`/api/clients/${enc}/xray-keys/${encodeURIComponent(k.id)}`, { method: 'DELETE' }), 'Key removed'); loadDevices();
+        } } }, 'Remove')]));
+    if (r.shared) rows.push(row('Relay', 'Profiles without device binding', 'one shared credential, works on any device', 'active', false,
+      h('button', { class: 'btn sm danger', onClick: async () => {
+        if (await confirmDialog('Revoke unbound profiles', `Every relay profile of ${name} without device binding stops working. Device-bound profiles keep working.`, 'Revoke', true)) {
+          await withToast(api(`/api/clients/${enc}/relay-shared`, { method: 'DELETE' }), 'Unbound profiles revoked'); loadDevices();
+        } } }, 'Revoke')));
+    devicesBox.replaceChildren(h('div', { class: 'card-h' }, h('h2', null, 'Devices and keys'), h('span', { class: 'small muted' }, `${r.used} of ${r.limit} configs used`)),
+      h('div', { class: 'card-b' }, rows.length ? h('ul', { class: 'devices-list' }, rows) : h('div', { class: 'empty' }, 'No profiles or keys'),
+        r.bound || !c.relay_available ? null : h('p', { class: 'small muted card-note' }, 'New Apple relay profiles are not bound to a device and are not counted (Settings → Apple relay).')));
+  }
+  async function loadActivity() {
+    activityBox.replaceChildren(h('div', { class: 'card-h' }, h('h2', null, 'Recent activity'), h('a', { class: 'btn sm ghost', href: `#/clients/${enc}/history` }, 'History →')),
+      h('div', { class: 'card-b' }, h('div', { class: 'small muted' }, 'Loading…')));
+    try {
+      const r = await api(`/api/events?limit=6&name=${enc}`);
+      activityBox.lastChild.replaceChildren(r.events.length ? h('ul', { class: 'activity-list' }, r.events.map(e => h('li', null,
+        h('span', { class: 'mono small muted' }, fmtDateTime(e.ts)), h('span', null, e.kind.replace(/_/g, ' '), e.actor ? h('span', { class: 'muted' }, ' · ' + e.actor) : null, e.detail ? h('span', { class: 'muted' }, ' · ' + e.detail) : null))))
+        : h('div', { class: 'empty' }, 'Nothing recorded yet'));
+    } catch (e) { activityBox.lastChild.replaceChildren(h('div', { class: 'small muted' }, e.message)); }
+  }
+  function noteCard() {
+    const noteIn = h('textarea', { class: 'input note-input', placeholder: 'Notes about this client…', 'aria-label': 'Note' }, c.note || '');
+    return card('Note', h('div', { class: 'stack note-box' }, noteIn, h('div', null, h('button', { class: 'btn sm', onClick: () => withToast(api(`/api/clients/${enc}/note`, { method: 'PUT', body: { note: noteIn.value } }), 'Note saved') }, 'Save note'))));
+  }
+  // -- right rail -----------------------------------------------------------------------
+  let sendKind = 'openvpn';
+  function drawRail() {
+    const valid = c.state === 'valid';
+    const kinds = [['openvpn', 'OpenVPN', '.ovpn', true], ['relay', 'Apple relay', '.mobileconfig', c.relay_available], ['xray', 'Xray', 'new key', c.xray_available]].filter(k => k[3]);
+    if (!kinds.some(k => k[0] === sendKind)) sendKind = 'openvpn';
+    const kindSeg = h('div', { class: 'choice', role: 'radiogroup', 'aria-label': 'Profile' }, kinds.map(([v, label, sub]) =>
+      h('button', { role: 'radio', 'aria-checked': String(v === sendKind), class: v === sendKind ? 'active' : '', disabled: !valid, onClick: () => { sendKind = v; drawRail(); } }, h('b', null, label), h('span', { class: 'small muted' }, sub))));
+    const download = () => {
+      if (sendKind === 'xray') return newXrayKey();
+      if (sendKind === 'relay') return relayButton(c).click();
+      const a = h('a', { href: `/api/clients/${enc}/ovpn`, download: name + '.ovpn', hidden: true }); document.body.append(a); a.click(); a.remove();
+    };
+    const tfaRow = c.tfa
+      ? railRow('Two-factor', 'On', h('span', { class: 'row rail-btns' }, act('QR', () => tfaDialog(name, c.tfa_uri), 'sm'), act('Turn off', disable2fa, 'sm')))
+      : railRow('Two-factor', 'Off', valid ? act('Turn on', enable2fa, 'sm') : null);
+    const soon = valid && c.days_left !== null && c.days_left < 30;
+    const span = c.cert && c.cert.not_before && c.expires ? c.expires - c.cert.not_before : 365 * 86400;
+    const fill = h('i'); fill.style.setProperty('--w', Math.max(3, Math.min(100, (c.days_left || 0) * 86400 / span * 100)).toFixed(1) + '%');
+    rail.replaceChildren(...[
+      valid ? card('Send a profile', h('div', { class: 'stack rail-stack' }, kindSeg,
+        h('span', { class: 'small muted' }, sendKind === 'xray' ? 'Download makes a new key (one per device). The link and the email carry one too.' : 'Then deliver it:'),
+        h('div', { class: 'deliver' },
+          act('Download', download, 'sm'), act('One-time link', () => shareDialog(name, c.relay_available, c.xray_available, sendKind), 'sm'),
+          c.suspended ? null : act('Email', () => emailDialog(name, c.relay_available, c.xray_available, sendKind), 'sm'),
+          act('Telegram', () => telegramDialog(name).then(() => api(`/api/clients/${enc}/telegram`).then(r => { tg = r; drawHead(); }, () => {})), 'sm')))) : null,
+      card('Access', h('div', { class: 'stack rail-stack' },
+        h('div', { class: 'seg seg-full', role: 'group', 'aria-label': 'Access level' }, [['Full access', false], ['Guest', true]].map(([label, g]) =>
+          h('button', { class: c.guest === g ? 'active' : '', 'aria-pressed': String(c.guest === g), disabled: !valid, onClick: () => setGuest(g) }, label))),
+        h('span', { class: 'small muted' }, c.guest ? 'The internet only: no LAN, not this server or other VPN clients.' : 'Internet, your LAN and this server. The same for OpenVPN, the relay and Xray.'),
+        h('div', { class: 'rail-rows' },
+          railRow('Static IP', c.guest ? 'a guest address per device' : c.static_ip || 'dynamic', valid && !c.guest ? act('Set', () => staticIpDialog(c, load), 'sm') : null),
+          tfaRow,
+          railRow('Config limit', devices ? `${devices.used} of ${devices.limit}` : '…', valid && devices ? act('Change', () => configLimitDialog(name, devices, loadDevices), 'sm') : null)))),
+      card('Certificate', h('div', { class: 'stack rail-stack' },
+        railRow('Expires', c.expires ? `${fmtDate(c.expires)}${valid && c.days_left !== null ? ' · ' + fmtDays(c.days_left) : ''}` : '—'),
+        valid ? h('span', { class: 'cert' + (soon ? ' soon' : '') }, h('span', { class: 'cert-bar' }, fill)) : null,
+        c.previous ? h('span', { class: 'small muted' }, `Renewed: the previous certificate stays valid until ${fmtDate(c.previous.not_after)}. Revoke it once the new profile is in use.`)
+          : valid ? h('span', { class: 'small muted' }, 'Renew issues a new certificate for the same key; the old one keeps working until you revoke it.') : null,
+        h('div', { class: 'row' }, c.state !== 'revoked' && !c.previous ? act('Renew', renew, 'sm') : null, c.previous ? act('Revoke previous certificate', revokePrevious, 'sm danger') : null))),
+      h('details', { class: 'card danger-zone' }, h('summary', null, 'Danger zone'), h('div', { class: 'stack rail-stack' },
+        valid ? act(c.suspended ? 'Resume' : 'Suspend: block every channel, keep the profiles', suspend, 'sm') : null,
+        c.relay_available ? act('Revoke relay access', revokeRelay, 'sm danger') : null,
+        c.state !== 'revoked' ? act('Revoke certificate…', revoke, 'sm danger') : null,
+        c.state === 'revoked' ? act('Delete client', remove, 'sm danger') : null))].filter(Boolean));
+  }
 
   async function load() {
-    body.classList.add('loading');
-    try { c = await api(`/api/clients/${enc}?tz=${TZ}`); } catch (e) { toast(e.message, 'err'); body.replaceChildren(h('div', { class: 'empty' }, e.message)); return; }
-    setChildren(badges, stateBadge(c), c.suspended ? h('span', { class: 'badge plain expiring' }, 'suspended') : null, c.tfa ? h('span', { class: 'badge plain' }, '2FA') : null, c.guest ? h('span', { class: 'subnet' }, 'guest') : c.static_ip ? h('span', { class: 'subnet' }, 'static ' + c.static_ip) : null, c.previous ? h('span', { class: 'badge plain expiring' }, 'renewed · previous cert still valid') : null);
-    setChildren(actions, 
-      c.state === 'valid' ? h('a', { class: 'btn primary', href: `/api/clients/${enc}/ovpn`, download: name + '.ovpn' }, icon('download'), 'OpenVPN config') : null,
-      c.state === 'valid' ? relayButton(c) : null,
-      c.state === 'valid' ? act('Telegram', () => telegramDialog(name)) : null,
-      c.relay_available ? act('Revoke relay access', async () => { if (await confirmDialog('Revoke relay access', 'Installed Apple relay profiles will stop working. Download a new profile to enable access again.', 'Revoke', true)) { await withToast(api(`/api/clients/${enc}/relay`, { method: 'DELETE' }), 'Relay access revoked'); load(); } }, 'danger') : null,
-      c.online ? act('Disconnect', async () => { if (await confirmDialog('Disconnect', `Disconnect all sessions of ${name}?`, 'Disconnect', true)) { await withToast(api(`/api/clients/${enc}/disconnect`, { method: 'POST', body: {} }), 'Disconnected'); } }) : null,
-      c.state === 'valid' ? act(c.tfa ? 'Show 2FA code' : 'Enable 2FA', async () => {
-        if (c.tfa) { tfaDialog(name, c.tfa_uri); return; }
-        if (await confirmDialog('Enable two-factor authentication', 'A new TOTP secret will be generated and "auth-user-pass" added to the profile. Re-deliver the profile afterwards. Note: 2FA is only checked when it is enforced on the Server page.', 'Enable')) {
-          const r = await withToast(api(`/api/clients/${enc}/tfa`, { method: 'POST', body: { enabled: true } }), '2FA enabled'); tfaDialog(name, r.tfa_uri); load();
-        } }) : null,
-      c.state === 'valid' && c.tfa ? act('Disable 2FA', async () => { if (await confirmDialog('Disable 2FA', `Remove the TOTP secret of ${name}?`, 'Disable', true)) { await withToast(api(`/api/clients/${enc}/tfa`, { method: 'POST', body: { enabled: false } }), '2FA disabled'); load(); } }) : null,
-      c.state === 'valid' ? act('Share link', () => shareDialog(name, c.relay_available, c.xray_available)) : null,
-      c.state === 'valid' && !c.suspended ? act('Send by email', () => emailDialog(name, c.relay_available, c.xray_available)) : null,
-      c.state === 'valid' && !c.guest ? act('Static IP', () => staticIpDialog(c, load)) : null,
-      c.state === 'valid' ? act(c.suspended ? 'Resume' : 'Suspend', async () => {
-        if (c.suspended || await confirmDialog('Suspend', `${name} is disconnected now and cannot connect over OpenVPN, the relay or Xray until resumed. Profiles and keys are kept: resuming needs nothing new on the devices.`, 'Suspend', true)) {
-          await withToast(api(`/api/clients/${enc}/suspend`, { method: 'PUT', body: { suspended: !c.suspended } }), c.suspended ? 'Resumed' : 'Suspended'); load();
-        } }) : null,
-      c.state !== 'revoked' && !c.previous ? act('Renew', async () => { if (await confirmDialog('Renew certificate', 'A new certificate is issued for the same key. The previous certificate stays valid until you revoke it, so the client keeps working while you deliver the new profile.', 'Renew')) { await withToast(api(`/api/clients/${enc}/renew`, { method: 'POST', body: {} }), 'Certificate renewed'); load(); } }) : null,
-      c.previous ? act('Revoke previous cert', async () => { if (await confirmDialog('Revoke previous certificate', 'The old certificate will be added to the CRL. Make sure the client already uses the new profile.', 'Revoke', true)) { await withToast(api(`/api/clients/${enc}/revoke-previous`, { method: 'POST' }), 'Previous certificate revoked'); load(); } }, 'danger') : null,
-      c.state !== 'revoked' ? act('Revoke', async () => { if (await confirmDialog('Revoke certificate', `${name} will be disconnected and can no longer connect. This cannot be undone.`, 'Revoke', true)) { await withToast(api(`/api/clients/${enc}/revoke`, { method: 'POST', body: {} }), 'Certificate revoked'); load(); } }, 'danger') : null,
-      c.state === 'revoked' ? act('Delete', async () => { if (await confirmDialog('Delete client', `Remove the profile, static IP and 2FA data of ${name}? Traffic history is kept.`, 'Delete', true)) { await withToast(api(`/api/clients/${enc}`, { method: 'DELETE' }), 'Client deleted'); go('#/clients'); } }, 'danger') : null);
-
-    const cert = c.cert, t = c.total;
-    const accessSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Access' }, [['Full access', false], ['Guest', true]].map(([label, g]) =>
-      h('button', { class: c.guest === g ? 'active' : '', disabled: c.state !== 'valid', onClick: async () => {
-        if (c.guest === g) return;
-        const text = g ? `${name} will reach the internet only: no LAN, not this server or other VPN clients.` : `${name} will reach the internet, your LAN and this server.`;
-        if (await confirmDialog(g ? 'Make guest' : 'Give full access', text + ' The same rule applies to OpenVPN and the relay: connected OpenVPN devices reconnect now, the relay follows within seconds.', g ? 'Make guest' : 'Give full access')) {
-          await withToast(api(`/api/clients/${enc}/access`, { method: 'PUT', body: { guest: g } }), 'Access changed'); load();
-        } } }, label)));
-    const kv = (pairs) => h('dl', { class: 'kv' }, pairs.map(([k, v]) => [h('dt', null, k), h('dd', null, v)]));
-    const onlineDevices = [['vpn', 'OpenVPN'], ['relay', 'relay'], ['xray', 'Xray']].filter(([k]) => (c.devices || {})[k]);
-    const dailyEl = h('div');
-    sourceSeg.querySelectorAll('button').forEach((b, i) => b.classList.toggle('active', SOURCES[i][0] === src));
-    const noteIn = h('textarea', { class: 'input', style: 'min-height:60px', placeholder: 'Notes about this client…' }, c.note || '');
-    body.replaceChildren(
-      h('div', { class: 'grid kpi' },
-        tile('Download · total', fmtBytes(t.bytes_out), splitText(t, 'out')), tile('Upload · total', fmtBytes(t.bytes_in), splitText(t, 'in')),
-        tile('Sessions', fmtNum(t.sessions), `${fmtNum(t.vpn_visits)} OpenVPN visits (${fmtNum(t.vpn_connections)} connections) · ${fmtNum(t.relay_sessions)} relay sessions`),
-        tile(c.online ? 'Online now' : 'Last seen', c.online ? `${onlineDevices.reduce((n, [k]) => n + c.devices[k], 0) || 1} device${onlineDevices.reduce((n, [k]) => n + c.devices[k], 0) === 1 ? '' : 's'}` : fmtAgo(t.last_seen),
-          (c.online ? onlineDevices.map(([k, l]) => `${l} ${c.devices[k]}`).join(' · ') + ' · ' : '') +
-          (t.first_seen ? 'first seen ' + fmtDate(t.first_seen) : 'never connected') + (t.online_seconds ? ` · ${fmtDur(t.online_seconds)} on OpenVPN` : ''))),
-      h('div', { class: 'grid two' },
-        h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Traffic · last 30 days'), sourceSeg), h('div', { class: 'card-b' }, dailyEl)),
-        h('div', { class: 'stack' },
-          card('Certificate', kv([
-            ['Status', h('span', null, h('span', { class: 'badge ' + cert.state }, cert.state), cert.reason ? ' · ' + cert.reason : '')],
-            ['Serial', h('span', { class: 'mono small' }, cert.serial)],
-            ['Valid from', fmtDateTime(cert.not_before)],
-            ['Expires', h('span', null, fmtDateTime(cert.not_after), c.days_left !== null ? h('span', { class: 'muted' }, ` (${fmtDays(c.days_left)})`) : null)],
-            cert.revoked_at ? ['Revoked', fmtDateTime(cert.revoked_at)] : null,
-            ['Fingerprint', h('span', { class: 'mono small' }, cert.fingerprint)],
-            c.previous ? ['Previous cert', h('span', null, `serial ${c.previous.serial.slice(0, 16)}… valid until ${fmtDate(c.previous.not_after)} - revoke it once the new profile is deployed`)] : null,
-            c.history.length ? ['History', `${c.history.length} revoked certificate${c.history.length > 1 ? 's' : ''}`] : null,
-            ['Access', accessSeg],
-            ['Address', c.guest ? 'a free guest address per device' : c.static_ip ? `static ${c.static_ip} (first device; others get a dynamic one)` : 'dynamic'],
-            ['2FA', c.tfa ? 'enabled' : 'off'],
-          ].filter(Boolean))),
-          card('Note', h('div', { class: 'stack', style: 'gap:8px' }, noteIn, h('div', null, h('button', { class: 'btn sm', onClick: () => withToast(api(`/api/clients/${enc}/note`, { method: 'PUT', body: { note: noteIn.value } }), 'Note saved') }, 'Save note')))))),
-      c.rejections.length ? card('Rejected OpenVPN connection attempts · last 30 days', rejectionsTable(c.rejections, false)) : '',
-      sectionsBox.card,
-      card('Sessions · last 100', sessionsTable(c.sessions, false), h('a', { class: 'btn sm', href: '#/sessions/' + enc }, 'Every session')),
-      c.relay_available || c.xray_available ? relayDevicesCard(name) : '',
-      flowsCard);
-    sectionsBox.load();
-    const dailyOpts = () => ({ ts: c.daily.map(p => p.ts), series: [{ label: 'Download', cls: 's1', values: c.daily.map(p => trafficOf(p, 'out', src)) }, { label: 'Upload', cls: 's2', values: c.daily.map(p => trafficOf(p, 'in', src)) }], fmtY: v => fmtBytes(v, 0), fmtX: fmtDate, fmtXFull: fmtDate, height: 220, aria: 'Daily traffic' });
-    dailyChart = lineChart(dailyEl, dailyOpts());
-    redrawDaily = () => dailyChart.update(dailyOpts());
-    body.classList.remove('loading');
+    main.classList.add('loading');
+    try { c = await api(`/api/clients/${enc}?tz=${TZ}`); } catch (e) { toast(e.message, 'err'); main.replaceChildren(h('div', { class: 'empty' }, e.message)); return; }
+    for (const id of Object.keys(built)) if (id !== 'relay') delete built[id];     // the relay log keeps its own refresh
+    drawHead(); drawRail(); drawTabs();
+    loadDevices();      // the Overview's list and the rail's config limit
+    main.classList.remove('loading');
   }
+  api(`/api/clients/${enc}/telegram`).then(r => { tg = r; if (c) drawHead(); }, () => {});
   load();
-  return { onLive: live => { if (!c) return; const v = onlineClients(live).get(name), via = v ? ['vpn', 'relay'].filter(k => v[k]) : []; if (via.join() !== (c.online_via || []).filter(k => k !== 'xray').join()) load(); } };
+  return {
+    onRoute: route => { tab = CLIENT_TABS.some(t => t[0] === route.sub) ? route.sub : 'overview'; if (c) drawTabs(); },
+    onLive: live => { if (!c) return; const v = onlineClients(live).get(name), via = v ? ['vpn', 'relay'].filter(k => v[k]) : []; if (via.join() !== (c.online_via || []).filter(k => k !== 'xray').join()) load(); },
+  };
 }
-// The client's configs: device-bound Apple relay profiles and Xray keys, which share one
-// number per client, and the older unbound relay profiles (one shared credential, not counted).
 function xrayKeyDialog(name, r) {
   const box = h('div', { class: 'code' }, h('img', { src: 'data:image/svg+xml;base64,' + btoa(r.qr_svg), alt: 'QR code of the key' }));
   dialog({ title: `Xray key · ${name}`, body: h('div', { class: 'stack', style: 'gap:10px' },
@@ -559,53 +690,6 @@ function xrayKeyDialog(name, r) {
     h('div', { class: 'qr' }, box),
     h('p', { class: 'small muted', style: 'margin:0' }, 'One key per device. Xray gives internet access only, not the LAN.')),
     buttons: [{ label: 'Copy', onClick: async () => { await navigator.clipboard.writeText(r.link); toast('Key copied', 'ok'); return false; } }, { label: 'Done', cls: 'primary', value: true }] });
-}
-function relayDevicesCard(name) {
-  const enc = encodeURIComponent(name);
-  const body = h('div', null, h('div', { class: 'small muted' }, 'Loading…'));
-  const STATE = { active: 'installed', waiting: 'downloaded, not installed yet', expired: 'never installed (expired)', revoked: 'revoked' };
-  const table = (heads, rows) => h('div', { class: 'table-wrap' }, h('table', { class: 'tbl' },
-    h('thead', null, h('tr', null, heads.map(t => h('th', null, t)))), h('tbody', null, rows)));
-  async function load() {
-    let r;
-    try { r = await api(`/api/clients/${enc}/relay-devices`); } catch (e) { body.replaceChildren(h('div', { class: 'small muted' }, e.message)); return; }
-    const devices = r.devices.filter(d => d.state !== 'expired').map(d => h('tr', null,
-      h('td', null, 'Apple relay'), h('td', { class: 'mono small' }, d.id),
-      h('td', null, h('span', { class: 'badge ' + (d.state === 'active' ? 'valid' : d.state === 'revoked' ? 'revoked' : 'plain') }, STATE[d.state])),
-      h('td', null, fmtDateTime(d.enrolled_at || d.created_at)),
-      h('td', null, d.last_seen ? fmtAgo(d.last_seen) : '—'),
-      h('td', null, d.state === 'active' || d.state === 'waiting' ? h('button', { class: 'btn sm danger', onClick: async () => {
-        if (await confirmDialog('Remove device', `The relay stops working on this device of ${name} (${d.id}).`, 'Remove', true)) {
-          await withToast(api(`/api/clients/${enc}/relay-devices/${encodeURIComponent(d.id)}`, { method: 'DELETE' }), 'Device removed'); load();
-        } } }, 'Remove') : '')));
-    const keys = r.xray_keys.map(k => h('tr', null,
-      h('td', null, 'Xray'), h('td', { class: 'mono small' }, k.id), h('td', null, h('span', { class: 'badge valid' }, 'issued')),
-      h('td', null, fmtDateTime(k.created_at)), h('td', null, '—'),
-      h('td', null, h('div', { class: 'row', style: 'gap:6px' },
-        h('button', { class: 'btn sm', onClick: async () => { try { xrayKeyDialog(name, await api(`/api/clients/${enc}/xray-keys/${encodeURIComponent(k.id)}`)); } catch (e) { toast(e.message, 'err'); } } }, 'Show'),
-        h('button', { class: 'btn sm danger', onClick: async () => {
-          if (await confirmDialog('Remove Xray key', `The key ${k.id} stops working.`, 'Remove', true)) {
-            await withToast(api(`/api/clients/${enc}/xray-keys/${encodeURIComponent(k.id)}`, { method: 'DELETE' }), 'Key removed'); load();
-          } } }, 'Remove')))));
-    const own = h('input', { class: 'input', type: 'number', min: 0, max: 100, style: 'width:6rem', placeholder: String(r.default_limit), value: r.own_limit === null ? '' : r.own_limit, 'aria-label': 'Configs for this client' });
-    body.replaceChildren(
-      h('div', { class: 'row', style: 'gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap' },
-        h('span', null, `${r.used} of ${r.limit} configs in use`),
-        h('span', { class: 'small muted' }, 'Apple relay devices and Xray keys together. For this client:'),
-        own,
-        h('button', { class: 'btn sm', onClick: async () => { await withToast(api(`/api/clients/${enc}/config-limit`, { method: 'PUT', body: { limit: own.value === '' ? null : Number(own.value) } }), 'Saved'); load(); } }, 'Save'),
-        r.xray ? h('button', { class: 'btn sm primary', onClick: async () => { try { const k = await api(`/api/clients/${enc}/xray-keys`, { method: 'POST', body: {} }); load(); xrayKeyDialog(name, k); } catch (e) { toast(e.message, 'err'); } } }, 'New Xray key') : ''),
-      r.bound ? '' : h('p', { class: 'small muted', style: 'margin:0 0 10px' }, 'New Apple relay profiles are not bound to a device and are not counted (Settings → Apple relay).'),
-      devices.length || keys.length ? table(['Type', 'Config', 'State', 'Since', 'Last seen', ''], [...devices, ...keys]) : '',
-      r.shared ? h('div', { class: 'row', style: 'margin-top:10px;gap:10px;align-items:center' },
-        h('span', { class: 'small' }, 'Apple relay profiles without device binding (one shared credential, works on any device): active.'),
-        h('button', { class: 'btn sm danger', onClick: async () => {
-          if (await confirmDialog('Revoke unbound profiles', `Every relay profile of ${name} without device binding stops working. Device-bound profiles keep working.`, 'Revoke', true)) {
-            await withToast(api(`/api/clients/${enc}/relay-shared`, { method: 'DELETE' }), 'Unbound profiles revoked'); load();
-          } } }, 'Revoke')) : '');
-  }
-  load();
-  return card('Configs · Apple relay devices and Xray keys', body);
 }
 // The client's Apple relay connections: the open ones, then the saved log with its destinations.
 function relayFlowsCard(name) {
@@ -642,6 +726,14 @@ function relayFlowsCard(name) {
   load(); every(15000, () => { if (offset === 0) load(); });
   return card('Relay connections · last 7 days', h('div', null, live, table, pager, note), search, h('button', { class: 'btn sm', title: 'Refresh', onClick: load }, icon('refresh')));
 }
+// The audit log: time, event, (client,) by whom, detail.
+function eventsTable(events, withClient) {
+  if (!events.length) return h('div', { class: 'empty' }, 'No events');
+  return h('div', { class: 'table-wrap' }, h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Time'), h('th', null, 'Event'), withClient ? h('th', null, 'Client') : null, h('th', null, 'By'), h('th', null, 'Detail'))),
+    h('tbody', null, events.map(e => h('tr', null, h('td', { class: 'num nowrap' }, fmtDateTime(e.ts)), h('td', null, e.kind.replace(/_/g, ' ')),
+      withClient ? h('td', null, e.client_name ? h('a', { href: '#/clients/' + encodeURIComponent(e.client_name) }, e.client_name) : '') : null,
+      h('td', null, e.actor || ''), h('td', { class: 'small muted' }, e.detail || ''))))));
+}
 // History of an earlier certificate with the same name is stored as "name#time".
 function clientLabel(key) { return key.includes('#') ? key.split('#')[0] + ' (earlier)' : key; }
 function rejectionsTable(list, withName) {
@@ -651,9 +743,10 @@ function rejectionsTable(list, withName) {
       withName ? h('td', null, r.client || h('span', { class: 'muted' }, 'unknown')) : null,
       h('td', null, r.reason), h('td', { class: 'mono small' }, r.address), h('td', { class: 'r num' }, fmtNum(r.count)), h('td', { class: 'num' }, fmtAgo(r.last_ts)))))));
 }
-function shareDialog(name, relayAvailable, xrayAvailable) {
+function shareDialog(name, relayAvailable, xrayAvailable, preset) {
   const hours = h('select', { class: 'input' }, [['1', '1 hour'], ['24', '24 hours'], ['168', '7 days']].map(([v, l]) => h('option', { value: v, selected: v === '24' }, l)));
   const kind = h('select', { class: 'input' }, [['openvpn', 'OpenVPN', true], ['relay', 'Apple relay', relayAvailable], ['xray', 'Xray', xrayAvailable]].filter(o => o[2]).map(([v, l]) => h('option', { value: v }, l)));
+  if (preset) kind.value = preset;
   const out = h('div', { class: 'stack', style: 'gap:10px' });
   const copy = (text, what) => navigator.clipboard.writeText(text).then(() => toast(what + ' copied', 'ok'), () => toast('Copying needs HTTPS - select the link instead', 'err'));
   const make = async () => {
@@ -672,11 +765,11 @@ function shareDialog(name, relayAvailable, xrayAvailable) {
 }
 // One-time links to the chosen profiles, sent to the client's email address (Settings → Email),
 // with an invitation to the bot while no Telegram account is linked.
-function emailDialog(name, relayAvailable, xrayAvailable) {
+function emailDialog(name, relayAvailable, xrayAvailable, only) {
   const to = h('input', { class: 'input', type: 'email', placeholder: 'name@example.com', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Email address' });
   const hours = h('select', { class: 'input' }, [['24', '24 hours'], ['72', '3 days'], ['168', '7 days']].map(([v, l]) => h('option', { value: v, selected: v === '72' }, l)));
   const kinds = [['openvpn', 'OpenVPN', true], ['relay', 'Apple relay', relayAvailable], ['xray', 'Xray', xrayAvailable]].filter(o => o[2])
-    .map(([v, l]) => [v, h('input', { type: 'checkbox', checked: true, 'aria-label': l }), l]);
+    .map(([v, l]) => [v, h('input', { type: 'checkbox', checked: !only || only === v, 'aria-label': l }), l]);
   dialog({ title: `Send by email · ${name}`, body: h('div', { class: 'form' },
     h('p', { class: 'small muted', style: 'margin:0' }, 'The email carries a one-time link for each profile ticked below, and an invitation to the Telegram bot if the client has not linked an account yet. Each link opens once.'),
     field('Email address', to),
@@ -863,8 +956,7 @@ function serverView(el) {
     async function load() {
       try {
         const r = await api('/api/events?limit=100');
-        wrap.replaceChildren(r.events.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'tbl' }, h('thead', null, h('tr', null, h('th', null, 'Time'), h('th', null, 'Event'), h('th', null, 'Client'), h('th', null, 'By'), h('th', null, 'Detail'))),
-          h('tbody', null, r.events.map(e => h('tr', null, h('td', { class: 'num nowrap' }, fmtDateTime(e.ts)), h('td', null, e.kind.replace(/_/g, ' ')), h('td', null, e.client_name ? h('a', { href: '#/clients/' + encodeURIComponent(e.client_name) }, e.client_name) : ''), h('td', null, e.actor || ''), h('td', { class: 'small muted' }, e.detail || '')))))) : h('div', { class: 'empty' }, 'No events'));
+        wrap.replaceChildren(eventsTable(r.events, true));
       } catch (e) { toast(e.message, 'err'); }
     }
     load(); every(30000, load);
