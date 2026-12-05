@@ -380,6 +380,8 @@ class Database:
             # 2.15: a name for each device (relay profile, Xray key), given by its link or by the person.
             for table in ("relay_devices", "xray_keys", "share_tokens"):
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS label TEXT")
+            # 2.17: how many clients a bot admin may add (NULL: no limit).
+            conn.execute("ALTER TABLE telegram_admins ADD COLUMN IF NOT EXISTS max_clients INTEGER")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS clients_telegram ON clients(telegram) WHERE telegram IS NOT NULL")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS clients_telegram_id ON clients(telegram_id) WHERE telegram_id IS NOT NULL")
             if not conn.execute("SELECT 1 FROM information_schema.columns WHERE table_schema = ? AND "

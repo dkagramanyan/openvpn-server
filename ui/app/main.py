@@ -140,6 +140,9 @@ def bot_add_client(name: str, username: str | None, guest: bool = False, days: i
     taken = username and db.one("SELECT name FROM clients WHERE telegram = ? AND name != ?", (username, name.strip()))
     if taken:
         raise telegram_bot.AddRefused("username_taken", taken["name"])
+    quota = db.one("SELECT max_clients FROM telegram_admins WHERE telegram_id = ?", (added_by,)) if added_by is not None else None
+    if quota and quota["max_clients"] is not None and admin_client_counts().get(added_by, 0) >= quota["max_clients"]:
+        raise telegram_bot.AddRefused("quota", str(quota["max_clients"]))
     try:
         body = NewClientBody(name=name, guest=guest, days=days)
         name = pki.validate_name(body.name.strip())
@@ -183,8 +186,10 @@ class BotAdmin:
         rows = [r for r in clients_payload() if own is None or r["name"] in own]
         rows.sort(key=lambda r: ({"valid": 0, "expired": 1}.get(r["state"], 2), r["name"].lower()))
         held = lambda r: sum(r["devices"]["configs"].get(k) or 0 for k in ("relay", "waiting", "xray"))
+        telegram = {r["name"]: r["telegram"] for r in db.query("SELECT name, telegram FROM clients WHERE telegram IS NOT NULL")}
         return [{"name": r["name"], "state": r["state"], "guest": r["guest"], "expires_at": r["expires"], "online": r["online"],
-                 "suspended": r["suspended"], "used": held(r), "limit": r["devices"]["configs"]["limit"]} for r in rows]
+                 "suspended": r["suspended"], "used": held(r), "limit": r["devices"]["configs"]["limit"],
+                 "telegram": telegram.get(r["name"])} for r in rows]
 
     @staticmethod
     def card(name: str) -> dict:
@@ -223,6 +228,75 @@ class BotAdmin:
 
     def suspend(self, name: str, value: bool, actor: dict) -> None:
         self._run(lambda: set_suspended(name, SuspendBody(suspended=value), actor))
+
+    # -- the owner's (the admin chat of Settings) -----------------------------------------
+    @staticmethod
+    def health() -> dict:
+        """Each part: True works, False does not, None unknown or not in use (the relay off in Settings,
+        Xray not set up). Before its first poll the collector knows nothing: unknown, not down."""
+        live = collector.snapshot()
+        return {"openvpn": None if live["updated_at"] is None else live["connected"],
+                "relay": live["relay_ready"] if relay.get_settings(db)["enabled"] else None,
+                "xray": xray.running() if xray.enabled(db) else None}
+
+    @staticmethod
+    def server() -> dict:
+        """The owner's server screen: health, what is connected now, traffic today, the version."""
+        live = collector.snapshot()
+        xray_on = xray.online() if xray.enabled(db) else None
+        tz = int(datetime.datetime.now().astimezone().utcoffset().total_seconds())
+        start, end = range_bounds("today", tz)
+        today = split({source: db.totals(start, end, None, source) for source in ("vpn", "relay")})
+        return {**BotAdmin.health(), "used": {"relay": relay.get_settings(db)["enabled"], "xray": xray.enabled(db)},
+                "now": {"openvpn": len(live["clients"]), "relay": sum(c.get("devices", 0) for c in live["relay"]),
+                        "xray": None if xray_on is None else sum(xray_on.values())},
+                "traffic": today["bytes_in"] + today["bytes_out"], "version": __version__}
+
+    def restart(self, what: str, actor: dict) -> None:
+        if what == "openvpn":
+            try:
+                restart(actor)
+            except ManagementError as exc:
+                raise telegram_bot.Refused(f"OpenVPN не ответил: {exc}") from None
+            return
+        self._run(xray.restart)
+        event("xray_restarted", actor)
+
+    @staticmethod
+    def admins() -> list[dict]:
+        counts = admin_client_counts()
+        return [{**a, "active": counts.get(a["telegram_id"], 0)} for a in telegram_admins()]
+
+    def add_admin(self, account: str, actor: dict) -> None:
+        try:
+            add_telegram_admin(TelegramAdminBody(account=account), actor)
+        except HTTPException as exc:
+            raise telegram_bot.Refused("этот аккаунт уже админ" if exc.status_code == 409 else
+                                       "нужно @имя или числовой Telegram ID") from None
+        except ValueError:          # pydantic: empty or too long
+            raise telegram_bot.Refused("нужно @имя или числовой Telegram ID") from None
+
+    def remove_admin(self, admin_id: int, actor: dict) -> None:
+        self._run(lambda: remove_telegram_admin(admin_id, actor))
+
+    def admin_quota(self, admin_id: int, value: int | None, actor: dict) -> None:
+        self._run(lambda: set_telegram_admin_quota(admin_id, AdminQuotaBody(max_clients=value), actor))
+
+    @staticmethod
+    def recipients(target: str) -> list[int]:
+        """Telegram chats for a broadcast: bound clients whose access works now. target: "all", "xray"
+        (with an Xray key), "relay" (with a relay device) or "a<Telegram ID>" (added by that admin)."""
+        working = {r["name"] for r in clients_payload() if r["state"] == "valid" and not r["suspended"]}
+        rows = db.query("SELECT name, telegram_id, added_by FROM clients WHERE telegram_id IS NOT NULL ORDER BY name")
+        if target == "xray":
+            have = {r["client_name"] for r in db.query("SELECT DISTINCT client_name FROM xray_keys")}
+        elif target == "relay":
+            have = {r["client_name"] for r in db.query("SELECT DISTINCT client_name FROM relay_devices WHERE revoked_at IS NULL")}
+        elif target.startswith("a") and target[1:].isdigit():
+            have = {r["name"] for r in rows if r["added_by"] == int(target[1:])}
+        else:
+            have = None
+        return [r["telegram_id"] for r in rows if r["name"] in working and (have is None or r["name"] in have)]
 
 
 _tg = telegram_config()
@@ -1376,7 +1450,7 @@ class TelegramAdminBody(BaseModel):
 
 
 def telegram_admins() -> list[dict]:
-    return db.query("SELECT a.id, a.username, a.telegram_id, a.name, a.added_at, "
+    return db.query("SELECT a.id, a.username, a.telegram_id, a.name, a.added_at, a.max_clients, "
                     "(SELECT COUNT(*) FROM clients c WHERE c.added_by = a.telegram_id) AS clients "
                     "FROM telegram_admins a ORDER BY a.added_at, a.id")
 
@@ -1403,6 +1477,32 @@ def add_telegram_admin(body: TelegramAdminBody, user: dict[str, Any] = Authed):
     except psycopg.errors.UniqueViolation:
         raise HTTPException(409, "This account is a bot admin already") from None
     event("telegram_admin_added", user, None, "@" + username if username else str(telegram_id))
+    return {"admins": telegram_admins()}
+
+
+def admin_client_counts() -> dict[int, int]:
+    """Clients each bot admin added that are not revoked: what an admin's limit counts."""
+    kept = {r["name"] for r in clients_payload() if r["state"] != "revoked"}
+    counts: dict[int, int] = {}
+    for row in db.query("SELECT name, added_by FROM clients WHERE added_by IS NOT NULL"):
+        if row["name"] in kept:
+            counts[row["added_by"]] = counts.get(row["added_by"], 0) + 1
+    return counts
+
+
+class AdminQuotaBody(BaseModel):
+    max_clients: int | None = Field(default=None, ge=0, le=10000)     # None: no limit
+
+
+@app.put("/api/telegram/admins/{admin_id}", dependencies=[Csrf])
+def set_telegram_admin_quota(admin_id: int, body: AdminQuotaBody, user: dict[str, Any] = Authed):
+    """How many clients (not revoked) this bot admin may add; the ones they have stay."""
+    row = db.execute("UPDATE telegram_admins SET max_clients = ? WHERE id = ? RETURNING username, telegram_id",
+                     (body.max_clients, admin_id)).fetchone()
+    if not row:
+        raise HTTPException(404, "No such bot admin")
+    event("telegram_admin_limit", user, None, ("@" + row["username"] if row["username"] else str(row["telegram_id"]))
+          + f" {'no limit' if body.max_clients is None else body.max_clients}")
     return {"admins": telegram_admins()}
 
 

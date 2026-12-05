@@ -1,13 +1,32 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 2.17.0 - 2026-12-05
+
+* **Telegram bot: the owner's chat.** The main menu shows the server (OpenVPN,
+  Apple Relay, Xray working or not), what is connected now, users and bot
+  admins. *Сервер* adds traffic today and the version, and restarts OpenVPN
+  or Xray after a confirmation that works once, for two minutes.
+* **Alerts** to the owner's chat when a part has not worked for a minute, and
+  when it works again; *Тихо 1 ч* silences them. Unknown (no answer yet) is
+  not down.
+* **Bot admins from the bot**: add (`@username` or ID), remove, and a limit
+  of users each may add (new column `telegram_admins.max_clients`, also
+  `PUT /api/telegram/admins/{id}`); the limit applies to the bot's wizard and
+  to `/add`. The owner sees each admin's users.
+* **Search** in the users list (client name or Telegram username), for the
+  owner and bot admins.
+* **Broadcast** from the owner's chat to all users, users with Xray keys,
+  users with Apple relay devices, or one admin's users, after a preview; one
+  at a time, throttled, with a delivery report.
+
 ## 2.16.0 - 2026-12-05
 
 * **Suspend a client** (client page, and bot admins in the bot): every way in
-  stops at once - OpenVPN sessions are killed and refused (`suspended` among
-  the rejected attempts), relay devices are refused, the client's Xray keys
-  are switched off in 3x-ui, open one-time links are dropped and new ones
-  refused. Nothing is removed; *Resume* turns it all back on. The marker is a
+  shuts - OpenVPN sessions are killed and refused (`suspended` among the
+  rejected attempts), relay devices are refused (open connections within the
+  relay's 5 s recheck), the client's Xray keys are switched off in 3x-ui, open
+  one-time links are dropped and new ones refused. Nothing is removed; *Resume* turns it all back on. The marker is a
   file in the new `suspended/` folder, which backups now include.
 * **Telegram bot: bot admins.** The main menu counts the admin's users and
   those online, *+ Пользователь* takes a client name alone for an

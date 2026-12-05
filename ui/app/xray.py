@@ -329,6 +329,21 @@ def ensure_rule(inbound_tag: str) -> bool:
     return True
 
 
+def running() -> bool | None:
+    """Xray in 3x-ui: True running, False stopped or failed, None no answer (3x-ui 3.11: GET server/status)."""
+    try:
+        status = call("GET", "panel/api/server/status")
+    except PkiError:
+        return None
+    state = status.get("xray") if isinstance(status, dict) else None
+    state = state.get("state") if isinstance(state, dict) else None
+    return None if state is None else state == "running"
+
+
+def restart() -> None:
+    call("POST", "panel/api/server/restartXrayService")
+
+
 # -- who is online ----------------------------------------------------------------------
 # 3x-ui counts a key as online while Xray saw its traffic lately (POST clients/onlines: emails).
 ONLINE_EVERY = 20                   # seconds between two looks

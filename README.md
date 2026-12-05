@@ -713,7 +713,39 @@ counts their users and those online now and has *Мои пользователи
 Your own chat (*Your chat ID*) manages every client the same way, and an access
 request from an unknown account arrives there with an *Добавить* button. Bot
 admins act through the same code as the web UI; the event log names them as
-`telegram:@username`. Removing an admin keeps the clients they added.
+`telegram:@username`. Removing an admin keeps the clients they added. The users
+list has *Поиск* (part of a client name or Telegram username).
+
+### The owner's chat
+
+Your chat (*Your chat ID*) also gets what only the server's owner does:
+
+* **Main menu**: OpenVPN, Apple Relay and Xray working or not (the relay and
+  Xray only when set up), what is connected now over each, users, users online
+  and bot admins - above your own devices when your account is a client too
+  (a bot admin who is a client sees their users' count the same way). Typed
+  answers (search, a new admin, a broadcast) are read in a private chat only.
+* **Сервер**: the same per part, traffic today, the version, and *Перезапустить
+  OpenVPN* / *Перезапустить Xray* (through the web UI's restart and 3x-ui's
+  `restartXrayService`). A restart asks first; the confirmation works once and
+  for two minutes.
+* **Alerts**: when a part has not worked for a minute, the chat gets one
+  message, with *Сервер* and *Тихо 1 ч* (no alerts for an hour), and another
+  when it works again. A part with no answer yet (just after a start, or 3x-ui
+  not answering) counts as unknown, not down. The state is kept in the
+  database, so a restart of the UI does not repeat an alert.
+* **Админы**: the bot admins (● has written to the bot, ○ not yet) with their
+  users and limit; *+ Админ* takes `@username` or a numeric ID, as Settings
+  does. An admin's card sets the **limit of users** they may add (5, 10, 20, 50
+  or none; any number through `PUT /api/telegram/admins/{id}`), lists *their
+  users* and removes the admin. A revoked user frees a place; an admin at the
+  limit is told to ask you.
+* **Рассылка**: one message to all users, users with Xray keys, users with
+  Apple relay devices, or one admin's users - those with a linked Telegram and
+  working access (not expired, revoked or suspended). The bot shows the text
+  and the number of recipients before *Отправить*; it sends about 20 a second,
+  one broadcast at a time, and reports how many were delivered (a person who
+  blocked the bot counts as not delivered).
 `/add <name> @username` (full access, the usual validity) still works from your
 chat and from bot admins.
 
@@ -967,9 +999,11 @@ both, with the split shown next to each number.
   2FA. Download the `.ovpn` profile (always regenerated from the current
   template) or share it with a one-time link and QR code, switch between full
   access and guest, show the 2FA QR code and rejected connection attempts,
-  disconnect, suspend, renew, revoke, delete. **Suspend** stops every way in
-  at once (OpenVPN, Apple relay, Xray, one-time links) and removes nothing;
-  **Resume** brings it all back without new profiles or keys.
+  disconnect, suspend, renew, revoke, delete. **Suspend** shuts every way in
+  and removes nothing: OpenVPN sessions end at once, open relay connections
+  within seconds (the relay checks them every 5 s), Xray keys as soon as 3x-ui
+  switches them off, and one-time links go. **Resume** brings it all back
+  without new profiles or keys.
 * **Sessions** - OpenVPN and relay sessions in one list (filter by either);
   for OpenVPN every connection with duration, source address, protocol
   (UDP or the TCP fallback), device (platform and client version), VPN IP,
