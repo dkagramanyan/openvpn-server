@@ -646,16 +646,31 @@ upgrade also takes away the old keyboard. Menus are protected (no forwarding or
 saving): a link or a password shown in one leaves the chat when the person goes
 back, and a password is taken off the screen after 10 minutes.
 
-* The main menu shows the access (full or guest), its end date, the devices
-  connected now and "Apple Relay и Xray: N из K".
-* **Подключить устройство**: OpenVPN, Apple Relay or Xray, then the one-time
-  link with three steps.
-* **Мои устройства**: the OpenVPN devices connected now (one profile for all),
-  then the Apple relay devices and Xray keys with when each was installed or
-  issued and last seen. Each has an *Удалить N* button; after a confirmation
-  the config stops working on its device and its place is free for a new one,
-  without asking you. A removal counts toward the 20 actions an hour and is in
-  the event log (`config_removed_by_client`).
+* A person linked a moment ago starts with **setting up a device**; everyone
+  else gets the main menu: "N из K" devices, a line per Apple relay device and
+  Xray key (● online now, ○ not, with its name and when it was last seen),
+  OpenVPN devices connected now, the access (full or guest) and its end date.
+* **+ Устройство**: first *what the device is* (iPhone / iPad, Android, Mac,
+  Windows, Linux / router). That picks the way to connect: Apple Relay on
+  iPhone, iPad and Mac (no app), OpenVPN elsewhere; *Другие способы* lists the
+  rest, Xray among them. Then up to three steps: the app (a button to the App
+  Store, Google Play or the download page: OpenVPN Connect, v2RayTun, Hiddify),
+  the one-time link (*Открыть ссылку*, *Скопировать ссылку*, *QR-код* - a photo
+  for scanning with another device, deleted after 10 minutes) and a check: the
+  bot looks at the devices online now and says whether the new one is there.
+  Keys are never shown in the chat: the one-time page shows them. The relay
+  profile or Xray key is named after the device picked (e.g. "Android").
+* When all places are taken, the bot names the device unused the longest with
+  a button to delete it.
+* **Мои устройства**: a button per relay device and Xray key, and OpenVPN. A
+  device's card: type, when it was installed or issued, last seen, and
+  *Переименовать* (the name is typed as an answer), *Перевыпустить* (the old
+  profile or key stops at once and a link to a new one for the same device
+  follows, for a lost or broken phone) and *Удалить*. Removing frees its place
+  without asking you; it counts toward the 20 actions an hour and is in the
+  event log (`config_removed_by_client`).
+* **Помощь**: short fixes for "не подключается", "не открывается сайт",
+  "медленно", and how it all works.
 
 ### Bot admins
 

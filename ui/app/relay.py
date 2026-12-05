@@ -147,7 +147,7 @@ def dns_settings(config, credential: str) -> dict:
             "ServerURL": config["url"] + "/dns-query/" + quote(credential, safe="")}
 
 
-def profile(db, name: str) -> bytes:
+def profile(db, name: str, label: str | None = None) -> bytes:
     config = get_settings(db)
     cert = eligible(name)
     if not config["enabled"]:
@@ -155,7 +155,7 @@ def profile(db, name: str) -> bytes:
     if not cert:
         raise PkiError("Relay profiles require a valid client certificate")
     if config["devices"]:
-        device, code = relay_devices.create(db, name)
+        device, code = relay_devices.create(db, name, label)
         try:
             return sign_profile(bound_profile(db, name, config, device=device, code=code), urlsplit(config["url"]).hostname, db=db)
         except BaseException:

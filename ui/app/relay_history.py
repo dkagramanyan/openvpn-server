@@ -221,6 +221,7 @@ class RelayCollector(threading.Thread):
                          'tcp': int(c.get('tcp') or 0), 'udp': int(c.get('udp') or 0),
                          'destinations': int(c.get('destinations') or 0), 'bytes_up': up, 'bytes_down': down,
                          'devices': max(len(devices.get(c['client'], ())), 1),
+                         'credentials': sorted(devices.get(c['client'], ())),
                          'rate_up': max(up - last_up, 0) / dt if clock > at else 0.0,
                          'rate_down': max(down - last_down, 0) / dt if clock > at else 0.0})
             self._rates[c['client']] = (clock, up, down)

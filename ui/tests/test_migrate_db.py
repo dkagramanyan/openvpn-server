@@ -53,7 +53,7 @@ def test_import_preserves_every_table_accounts_credentials_history_and_source(tm
             if table.startswith('traffic_'):        # legacy traffic is OpenVPN traffic
                 rows = [{**row, 'source': 'vpn'} for row in rows]
             if table == 'share_tokens':             # legacy links are OpenVPN profile links
-                rows = [{**row, 'kind': 'openvpn', 'content': None, 'served_until': None, 'claimed_at': None} for row in rows]
+                rows = [{**row, 'kind': 'openvpn', 'content': None, 'served_until': None, 'claimed_at': None, 'label': None} for row in rows]
             if table == 'clients':                  # no Telegram usernames before 2.7, no own config number before 2.11, no bot admin before 2.14
                 rows = [{**row, 'telegram': None, 'telegram_id': None, 'telegram_name': None, 'config_limit': None, 'added_by': None} for row in rows]
             assert result['imported'][table] == len(rows)

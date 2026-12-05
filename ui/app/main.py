@@ -80,22 +80,26 @@ def bot_info(name: str) -> dict:
             "online": online_now(name), "used": configs.used(db, name), "limit": configs.limit(db, name)}
 
 
-def bot_link(name: str, kind: str) -> dict:
+def bot_link(name: str, kind: str, label: str | None = None) -> dict:
     if not share_base()[1]:         # no public address: a link would be useless, so none is made
         return {"public": False}
-    link = create_share_link(name, kind, 1, "telegram")
+    link = create_share_link(name, kind, 1, "telegram", label=label)
     db.add_event("profile_link_created", name, "telegram", f"{kind}, valid 1 h")
     return link
 
 
 def bot_configs(name: str) -> dict:
     """The client's relay devices and Xray keys for "Мои устройства", oldest first. key: what the
-    bot's buttons carry (64 bytes at most): the device id, or the part of the Xray key after "~"."""
-    items = [{"kind": "relay", "id": d["id"], "key": d["id"], "state": d["state"],
-              "since": d["enrolled_at"] or d["created_at"], "last_seen": d["last_seen"]}
+    bot's buttons carry (64 bytes at most): the device id, or the part of the Xray key after "~".
+    online: connected now (None: unknown); label: the device's name, if it has one."""
+    relay_on = set(next((c.get("credentials") or [] for c in collector.snapshot().get("relay", []) if c["client"] == name), []))
+    xray_on = xray.online_keys() if xray.enabled(db) else None
+    items = [{"kind": "relay", "id": d["id"], "key": d["id"], "state": d["state"], "label": d["label"],
+              "since": d["enrolled_at"] or d["created_at"], "last_seen": d["last_seen"], "online": "device:" + d["id"] in relay_on}
              for d in relay_devices.listing(db, name) if d["state"] in ("active", "waiting")]
-    items += [{"kind": "xray", "id": k["id"], "key": k["id"].partition("~")[2] or "-", "state": "active",
-               "since": k["created_at"], "last_seen": None} for k in xray.keys(db, name)]
+    items += [{"kind": "xray", "id": k["id"], "key": k["id"].partition("~")[2] or "-", "state": "active", "label": k["label"],
+               "since": k["created_at"], "last_seen": None, "online": None if xray_on is None else k["id"] in xray_on}
+              for k in xray.keys(db, name)]
     items.sort(key=lambda item: item["since"])
     return {"used": configs.used(db, name), "limit": configs.limit(db, name), "items": items}
 
@@ -110,6 +114,17 @@ def bot_remove_config(name: str, kind: str, key: str) -> bool:
             return False
         xray.remove_key(db, name, email)
         return True
+    return False
+
+
+def bot_rename_config(name: str, kind: str, key: str, label: str) -> bool:
+    """A new name for the client's relay device or Xray key (False: it is not there)."""
+    if kind == "relay":
+        return db.execute("UPDATE relay_devices SET label = ? WHERE client_name = ? AND id = ? AND revoked_at IS NULL",
+                          (label, name, key)).rowcount > 0
+    if kind == "xray":
+        email = name if key == "-" else f"{name}~{key}"
+        return db.execute("UPDATE xray_keys SET label = ? WHERE client_name = ? AND email = ?", (label, name, email)).rowcount > 0
     return False
 
 
@@ -204,7 +219,8 @@ class BotAdmin:
 _tg = telegram_config()
 bot = telegram_bot.Bot(telegram_bot.Api(_tg["token"]) if _tg["token"] else None, db, link=bot_link,
                        password=lambda name: portal_password(name), info=bot_info, admin_chat=_tg["admin_chat_id"],
-                       configs=bot_configs, remove=bot_remove_config, add_client=bot_add_client, admin=BotAdmin())
+                       configs=bot_configs, remove=bot_remove_config, add_client=bot_add_client, admin=BotAdmin(),
+                       rename=bot_rename_config)
 relay_collector = relay_history.RelayCollector(db, collector.set_relay)
 section_collector = sections.SectionCollector(db)
 xray_watch = xray.OnlineWatcher(db)
@@ -1790,8 +1806,10 @@ def share_profile(name: str, body: ShareBody, request: Request, user: dict[str, 
     return {**link, "qr_svg": pki.qr_svg(link["import_url"] or link["url"])}
 
 
-def create_share_link(name: str, kind: str, hours: int, created_by: str, request: Request | None = None) -> dict:
-    """{"url", "import_url", "expires_at", "public"}: a one-time link to one profile of a valid client."""
+def create_share_link(name: str, kind: str, hours: int, created_by: str, request: Request | None = None,
+                      label: str | None = None) -> dict:
+    """{"url", "import_url", "expires_at", "public"}: a one-time link to one profile of a valid client.
+    label: the name of the device the relay profile or Xray key will be for."""
     if kind == "relay" and not relay.get_settings(db)["enabled"]:
         raise HTTPException(400, "Apple relay profiles are not offered (Settings → Apple relay)")
     if kind == "xray" and not xray.enabled(db):
@@ -1800,8 +1818,8 @@ def create_share_link(name: str, kind: str, hours: int, created_by: str, request
         configs.check(db, name)     # no link to a config the client has no room for
     token = secrets.token_urlsafe(24)
     now = int(time.time())
-    db.execute("INSERT INTO share_tokens (token_hash, client_name, created_at, expires_at, created_by, kind) "
-               "VALUES (?, ?, ?, ?, ?, ?)", (auth.token_hash(token), name, now, now + hours * 3600, created_by, kind))
+    db.execute("INSERT INTO share_tokens (token_hash, client_name, created_at, expires_at, created_by, kind, label) "
+               "VALUES (?, ?, ?, ?, ?, ?, ?)", (auth.token_hash(token), name, now, now + hours * 3600, created_by, kind, label))
     base, public = share_base(request)
     url = f"{base}/p/{token}"
     return {"url": url, "import_url": f"openvpn://import-profile/{url}/download" if kind == "openvpn" else "",
@@ -1874,11 +1892,12 @@ def share_content(token: str, name: str, kind: str, request: Request) -> bytes:
             raise HTTPException(503, "The file is not ready yet, try again in a minute")
         time.sleep(0.5)
     try:
+        label = db.one("SELECT label FROM share_tokens WHERE token_hash = ?", (token_hash,))["label"]
         if kind == "xray":
-            content = xray.link(db, name).encode()      # a new key: one slot of the client's configs
+            content = xray.link(db, name, label).encode()      # a new key: one slot of the client's configs
         elif kind == "relay":
             try:
-                content = relay.profile(db, name)
+                content = relay.profile(db, name, label)
             except relay_devices.DeviceLimit:
                 raise
             except PkiError:

@@ -1472,7 +1472,7 @@ def test_share_links_use_the_public_website_hostname(client, monkeypatch):
 class FakeTelegram:
     def __init__(self):
         self.sent, self.edits, self.deleted, self.calls = [], [], [], []
-        self.answered, self.notes, self.log = [], [], []
+        self.answered, self.notes, self.log, self.photos = [], [], [], []
 
     def call(self, method, http_timeout=15, **params):
         self.calls.append(method)
@@ -1493,6 +1493,9 @@ class FakeTelegram:
             return {"id": 1, "is_bot": True, "username": "access_bot"}
         if method == "setMyCommands":
             return True
+        if method == "sendPhoto":
+            self.photos.append(params)
+            return {"message_id": 1000 + len(self.photos)}
         assert method == "sendMessage"
         self.sent.append(params)
         return {"message_id": len(self.sent)}
@@ -1533,7 +1536,7 @@ def telegram(client, monkeypatch):
     api = FakeTelegram()
     bot = telegram_bot.Bot(api, db, link=main.bot_link, password=main.portal_password, info=main.bot_info,
                            configs=main.bot_configs, remove=main.bot_remove_config, add_client=main.bot_add_client,
-                           admin=main.BotAdmin())
+                           admin=main.BotAdmin(), rename=main.bot_rename_config)
     bot.username = "access_bot"
     monkeypatch.setattr(main, "bot", bot)
     yield bot, api
@@ -1556,10 +1559,14 @@ def test_telegram_bot_binds_a_username_once_then_trusts_the_id(client, configure
     # The first menu takes the old reply keyboard away, then the person's own message goes.
     assert api.sent[-2]["reply_markup"] == {"remove_keyboard": True} and (1001, len(api.sent) - 1) in api.deleted
     assert (1001, 55) in api.deleted
+    # Someone new starts with setting up a device: the first question is what it is.
     screen = api.screen
-    assert screen["text"].startswith("alice\n") and "полный" in screen["text"] and "Действует до: 01.01.2036" in screen["text"]
-    assert labels(screen) == ["Подключить устройство", "Мои устройства", "Пароль от сайта", "Помощь"]
+    assert screen["text"].startswith("Привет, Alice!") and labels(screen)[:2] == ["iPhone / iPad", "Android"]
     assert screen["protect_content"] is True
+    bot.handle_button(press("home"))
+    screen = api.screen
+    assert screen["text"].startswith("alice") and "полный" in screen["text"] and "Действует до: 01.01.2036" in screen["text"]
+    assert labels(screen) == ["Мои устройства", "+ Устройство", "Пароль от сайта", "Помощь"]
     info = client.get("/api/clients/alice/portal").json()
     assert info["telegram_linked"] and info["telegram_name"] == "Alice"
     assert any(e["kind"] == "telegram_linked" for e in client.get("/api/events").json()["events"])
@@ -1584,7 +1591,7 @@ def test_telegram_bot_binds_a_username_once_then_trusts_the_id(client, configure
     finally:
         browser.close()
     bot.handle(tg("ℹ️ Мой доступ"))
-    assert api.screen["text"].startswith("alice\n") and "Действует до: 01.01.2036" in api.screen["text"]
+    assert api.screen["text"].startswith("alice") and "Действует до: 01.01.2036" in api.screen["text"]
     calls = len(api.calls)
     bot.handle(tg("Status", kind="group"))                       # groups are ignored
     assert len(api.calls) == calls
@@ -1650,7 +1657,7 @@ def xray_on(monkeypatch):
     from app import xray
     old = db.get_setting("xray")
     db.set_setting("xray", json.dumps({"enabled": True, "inbound_id": 1}))
-    monkeypatch.setattr(xray, "link", lambda db, name: f"vless://uuid@vpn.example.test:8445?pbk=QRkey&sid=1#{name}<x>")
+    monkeypatch.setattr(xray, "link", lambda db, name, label=None: f"vless://uuid@vpn.example.test:8445?pbk=QRkey&sid=1#{name}<x>")
     yield
     if old is None:
         db.execute("DELETE FROM settings WHERE key = 'xray'")
@@ -1688,19 +1695,43 @@ def test_xray_links_need_xray_on_and_its_panel(client):
     assert client.put("/api/xray/settings", json={"enabled": True, "inbound_id": None}, headers=H).status_code == 400
 
 
-def test_telegram_bot_offers_xray_when_on(client, telegram, xray_on):
+def test_telegram_bot_offers_xray_when_on(client, telegram, xray_on, monkeypatch):
+    """A device in three steps: what it is, the app, the link (with its QR code), then the check."""
+    from app import auth, xray
     bot, api = telegram
     assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
     bot.handle(tg("/start"))
     menu = len(api.sent)
-    bot.handle_button(press("connect"))
-    assert "Xray" in labels(api.screen) and api.screen["message_id"] == menu
-    bot.handle_button(press("get:xray"))
-    text = api.screen["text"]
-    assert "/p/" in text and "Показать мой ключ" in text and "v2RayTun" in text and len(text) < 700
-    assert labels(api.screen) == ["Другой способ", "Главное меню"]
+    bot.handle_button(press("pf:android"))                      # Android: OpenVPN first, then its app
+    screen = api.screen
+    assert screen["message_id"] == menu and screen["text"].startswith("Android · OpenVPN · шаг 1 из 3")
+    assert screen["reply_markup"]["inline_keyboard"][0][0]["url"].endswith("id=net.openvpn.openvpn")
+    bot.handle_button(press("alt:android"))
+    assert labels(api.screen) == ["OpenVPN", "Xray", "Назад"]
+    bot.handle_button(press("st:android:xray:1"))
+    assert "v2RayTun" in api.screen["text"] and api.screen["reply_markup"]["inline_keyboard"][0][0]["url"].endswith("com.v2raytun.android")
+    bot.handle_button(press("st:android:xray:2"))
+    screen = api.screen
+    url = re.search(r"https://vpn\.example\.test/p/\S+", screen["text"]).group(0)
+    assert "шаг 2 из 3" in screen["text"] and "Показать мой ключ" in screen["text"] and len(screen["text"]) < 700
+    keyboard = screen["reply_markup"]["inline_keyboard"]
+    assert keyboard[0][0] == {"text": "Открыть ссылку", "url": url} and keyboard[1][0]["copy_text"] == {"text": url}
+    assert labels(screen)[2:] == ["QR-код", "Дальше", "Другие способы", "Главное меню"]
+    assert db.one("SELECT label FROM share_tokens WHERE token_hash = ?", (auth.token_hash(url.rsplit("/", 1)[1]),))["label"] == "Android"
+    bot.handle_button(press("qr"))                              # the QR code: a photo of its own, gone in 10 minutes
+    photo = api.photos[-1]
+    assert photo["protect_content"] is True and photo["files"]["photo"][1].startswith(b"\x89PNG") and api.notes[-1] == "QR-код отправлен"
+    assert 1000 + len(api.photos) in [entry[2] for entry in json.loads(db.get_setting("telegram_delete", "[]"))]
+    monkeypatch.setattr(xray, "online", lambda: {"alice": 1})
+    bot.handle_button(press("st:android:xray:3"))
+    assert "Готово! Xray в сети" in api.screen["text"] and api.notes[-1] == "Подключение есть"
+    monkeypatch.setattr(xray, "online", lambda: {})
+    bot.handle_button(press("st:android:xray:3"))
+    assert "Пока не видим подключения" in api.screen["text"] and api.notes[-1] == "Пока не видно"
     bot.handle(tg("🚀 Xray"))                                   # the old keyboard's label opens a link at once
     assert "/p/" in api.screen["text"]
+    bot.handle_button(press("get:relay"))                       # a button of 2.14 for a way that is off
+    assert "Этот способ сейчас не работает" in api.screen["text"]
 
 
 def test_xray_rule_sits_after_the_api_rule_and_is_written_once(monkeypatch):
@@ -1806,6 +1837,39 @@ def test_the_3x_ui_panel_goes_into_the_gateway_file_and_the_sidebar(client, monk
         assert client.get("/api/xray/settings").json()["panel_url"] == "https://openvpn.example.test/AbC123xyz/"
     finally:
         state.unlink()
+
+
+def test_telegram_api_uploads_a_photo_as_a_form():
+    """sendPhoto with a file: a multipart form whose other fields Telegram reads as text or JSON."""
+    import email.parser
+    import email.policy
+    import http.server
+    import threading
+    from app import telegram_bot
+    got = {}
+
+    class Telegram(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            form = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + body)
+            got.update({part.get_param("name", header="content-disposition"): part.get_payload(decode=True) for part in form.iter_parts()})
+            data = json.dumps({"ok": True, "result": {"message_id": 3}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Telegram)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        api = telegram_bot.Api("123:ABC", base=f"http://127.0.0.1:{server.server_port}")
+        assert api.call("sendPhoto", chat_id=5, caption="QR", protect_content=True, files={"photo": ("qr.png", b"\x89PNG-data")}) == {"message_id": 3}
+    finally:
+        server.shutdown()
+    assert got == {"chat_id": b"5", "caption": b"QR", "protect_content": b"true", "photo": b"\x89PNG-data"}
 
 
 def test_telegram_bot_polls_and_answers_over_real_http():
@@ -2237,8 +2301,9 @@ def test_bot_says_when_the_number_is_used_up(client, panel, telegram):
     client.post("/api/clients/alice/xray-keys", json={}, headers=H)
     bot.handle(tg("/xray"))
     text = api.screen["text"]
-    assert "заняты (2 из 2)" in text and "Мои устройства" in text and "администратор" not in text and "/p/" not in text
-    assert labels(api.screen)[0] == "Мои устройства"
+    assert "Все места заняты: 2 из 2" in text and "администратор" not in text and "/p/" not in text
+    # The way out is one tap: the device unused the longest.
+    assert labels(api.screen)[0].startswith("Удалить «Xray от") and api.screen["reply_markup"]["inline_keyboard"][0][0]["style"] == "danger"
 
 
 def press(data, sender=1001, username="Alice_TG", date=None, message_id=None):
@@ -2251,12 +2316,14 @@ def press(data, sender=1001, username="Alice_TG", date=None, message_id=None):
 
 
 def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram, tmp_path, monkeypatch):
+    from app import auth
     from app.settings import settings
     monkeypatch.setattr(settings, "profile_base_url", ACME_BASE)     # the telegram fixture sets its own
     bot, api = telegram
     client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
     bot.handle(tg("/start"))
-    assert "Подключения Apple Relay и Xray: 0 из 2" in api.screen["text"]
+    bot.handle_button(press("home"))
+    assert api.screen["text"].startswith("alice · устройств 0 из 2")
     _, code, device = bound_download(client)
     db.set_setting("telegram_enrolled", str(int(time.time()) - 100))
     assert Phone(client, tmp_path / "phone").enrol(code, "relay-device-" + device)[0].status_code == 200
@@ -2268,17 +2335,20 @@ def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram,
     bot.notice_enrolments()
     assert len(api.sent) == sent
     client.post("/api/clients/alice/xray-keys", json={}, headers=H)
+    key = db.one("SELECT email FROM xray_keys WHERE client_name = 'alice'")["email"].partition("~")[2]
     bot.handle(tg("Мои подключения"))                            # the old keyboard's label
     message = api.screen
-    assert "Занято 2 из 2" in message["text"] and "1. Apple Relay — установлен" in message["text"] and "2. Xray — выдан" in message["text"]
-    assert labels(message)[:2] == ["Удалить 1", "Удалить 2"] and labels(message)[-1] == "Назад"
+    assert message["text"].startswith("Мои устройства · 2 из 2") and "○ Apple Relay от" in message["text"] and "○ Xray от" in message["text"]
+    assert [label.split(" от ")[0] for label in labels(message)] == ["Apple Relay", "Xray", "OpenVPN", "+ Устройство", "Назад"]
     buttons = [b for row in message["reply_markup"]["inline_keyboard"] for b in row]
     assert all(len(b["callback_data"].encode()) <= 64 for b in buttons)
     sent = len(api.sent)
-    # The bot asks first, in the same message; "Нет" keeps everything and goes back to the list.
-    bot.handle_button(press(buttons[1]["callback_data"], date=int(time.time()) - 600))     # a list of 10 minutes ago
+    # A device's card; removing asks first, in the same message; "Нет" keeps everything.
+    bot.handle_button(press(f"dv:xray:{key}"))
+    assert "Тип: Xray" in api.edits[-1]["text"] and labels(api.edits[-1]) == ["Переименовать", "Перевыпустить", "Удалить", "Назад"]
+    bot.handle_button(press(f"ask:xray:{key}", date=int(time.time()) - 600))     # a list of 10 minutes ago
     edit = api.edits[-1]
-    assert edit["message_id"] == len(api.sent) and "Удалить Xray" in edit["text"] and labels(edit) == ["Да, удалить", "Нет"]
+    assert edit["message_id"] == len(api.sent) and "Удалить «Xray от" in edit["text"] and labels(edit) == ["Да, удалить", "Нет"]
     assert edit["reply_markup"]["inline_keyboard"][0][0]["style"] == "danger" and api.notes[-1] == "Подтвердите удаление"
     confirm = data_of(edit, "Да, удалить")
     bot.handle_button(press("keep"))
@@ -2287,27 +2357,70 @@ def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram,
     bot.handle_button(press(confirm, sender=2002, username="mallory_tg"))
     assert len(panel.clients) == 1 and api.notes[-1] == "У вас нет доступа"
     bot.handle_button(press(confirm))
-    assert panel.clients == {} and "Удалено" in api.edits[-1]["text"] and "Занято 1 из 2" in api.edits[-1]["text"]
+    assert panel.clients == {} and "Удалено" in api.edits[-1]["text"] and "· 1 из 2" in api.edits[-1]["text"]
     assert api.notes[-1] == "Удалено"
     assert client.post("/api/clients/alice/xray-keys", json={}, headers=H).status_code == 200      # room again
-    # The relay device too: removed, it stops working.
-    bot.handle_button(press(f"rm:relay:{device}"))
+    # A device gets a name of its own, typed as an answer.
+    bot.handle_button(press(f"rn:relay:{device}"))
+    assert "Пришлите название" in api.edits[-1]["text"]
+    bot.handle({**tg("  iPhone   Анны "), "message_id": 77})
+    assert (1001, 77) in api.deleted and api.edits[-1]["text"].startswith("Переименовано.\n\niPhone Анны")
+    assert db.one("SELECT label FROM relay_devices WHERE id = ?", (device,))["label"] == "iPhone Анны"
+    bot.handle(tg("/devices"))
+    assert "○ iPhone Анны · Apple Relay" in api.screen["text"]
+    sent = len(api.sent)
+    # Reissue: the old profile stops at once and a link to a new one, for the same device, takes its place.
+    bot.handle_button(press(f"re:relay:{device}"))
+    assert "Перевыпустить «iPhone Анны»" in api.edits[-1]["text"]
+    bot.handle_button(press(f"re:relay:{device}:y"))
     assert client.get("/api/clients/alice/relay-devices").json()["devices"][0]["state"] == "revoked"
+    assert api.edits[-1]["text"].startswith("iPhone Анны · новый профиль") and "/p/" in api.edits[-1]["text"]
+    url = re.search(r"/p/(\S+)", api.edits[-1]["text"]).group(1)
+    assert db.one("SELECT label FROM share_tokens WHERE token_hash = ?", (auth.token_hash(url),))["label"] == "iPhone Анны"
     # An old button pressed again changes nothing: the message shows what is left.
     edits = len(api.edits)
     bot.handle_button(press(f"rm:relay:{device}"))
-    assert api.notes[-1] == "Уже удалено" and len(api.edits) == edits + 1 and "Занято 1 из 2" in api.edits[-1]["text"]
-    assert len(api.sent) == sent and len(api.answered) == len(api.notes) == 6     # no new messages; every press answered
+    assert api.notes[-1] == "Уже удалено" and len(api.edits) == edits + 1 and "· 1 из 2" in api.edits[-1]["text"]
+    assert len(api.sent) == sent and len(api.answered) == len(api.notes)      # no new messages; every press answered
+
+
+def test_bot_home_shows_each_device_and_help_answers(client, panel, telegram, monkeypatch):
+    from app import main, xray
+    monkeypatch.setattr(main.settings, "profile_base_url", ACME_BASE)     # the telegram fixture sets its own
+    bot, api = telegram
+    client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
+    client.post("/api/clients/alice/xray-keys", json={}, headers=H)
+    email = db.one("SELECT email FROM xray_keys WHERE client_name = 'alice'")["email"]
+    db.execute("UPDATE xray_keys SET label = 'Pixel' WHERE email = ?", (email,))
+    bound_download(client)                                      # a relay profile, not installed yet
+    live = main.collector.snapshot()
+    live["clients"] = [{"cn": "alice", "proto": "udp"}]
+    monkeypatch.setattr(main.collector, "snapshot", lambda: live)
+    monkeypatch.setattr(xray, "online", lambda: {"alice": 1})
+    monkeypatch.setattr(xray, "online_keys", lambda: {email})
+    bot.handle(tg("/start"))
+    bot.handle(tg("/start"))
+    text = api.screen["text"]
+    assert text.startswith("alice · устройств 2 из 2") and "● Pixel · Xray · в сети" in text
+    assert "○ Apple Relay от" in text and "скачан, ещё не установлен" in text and "● OpenVPN · подключено устройств: 1" in text
+    bot.handle_button(press("help"))
+    assert labels(api.screen)[:2] == ["Не подключается", "Не открывается сайт или приложение"]
+    bot.handle_button(press("hp:conn"))
+    assert api.screen["text"].startswith("Не подключается\n\n1.") and labels(api.screen)[-1] == "Назад"
+    bot.handle_button(press("hp:about"))
+    assert "всего их у вас до 2" in api.screen["text"]
+    bot.handle_button(press("hp:nothing"))
+    assert api.notes[-1] == "Кнопка устарела"
 
 
 def test_bot_hides_configs_when_nothing_is_counted(client, configured, telegram):
     bot, api = telegram
     client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
     bot.handle(tg("/start"))
-    assert "Apple Relay и Xray" not in api.screen["text"]
+    bot.handle_button(press("home"))
+    assert "устройств" not in api.screen["text"].split("\n")[0] and "Apple Relay и Xray" not in api.screen["text"]
     bot.handle(tg("/configs"))
-    assert "OpenVPN — один профиль на все устройства" in api.screen["text"] and "Apple Relay и Xray" not in api.screen["text"]
-    assert "Удалить 1" not in labels(api.screen)
+    assert "OpenVPN · один профиль на все устройства" in api.screen["text"] and labels(api.screen) == ["OpenVPN", "+ Устройство", "Назад"]
 
 
 def test_a_spent_link_gives_the_same_config_without_a_second_slot(client, panel):
@@ -2331,7 +2444,7 @@ def test_a_failed_download_leaves_the_link_usable(client, panel, monkeypatch):
     from app import xray
     link = client.post("/api/clients/alice/share", json={"kind": "xray"}, headers=H).json()["url"]
     real = xray.link
-    monkeypatch.setattr(xray, "link", lambda db, name: (_ for _ in ()).throw(pki.PkiError("3x-ui is not reachable")))
+    monkeypatch.setattr(xray, "link", lambda db, name, label=None: (_ for _ in ()).throw(pki.PkiError("3x-ui is not reachable")))
     assert client.get(urlsplit_path(link) + "/download").status_code == 400
     monkeypatch.setattr(xray, "link", real)
     assert client.get(urlsplit_path(link) + "/download").status_code == 200 and len(panel.clients) == 1
@@ -2365,7 +2478,7 @@ def new_bot(api):
     from app import main, telegram_bot
     bot = telegram_bot.Bot(api, db, link=main.bot_link, password=main.portal_password, info=main.bot_info,
                            configs=main.bot_configs, remove=main.bot_remove_config, add_client=main.bot_add_client,
-                           admin=main.BotAdmin())
+                           admin=main.BotAdmin(), rename=main.bot_rename_config)
     api.bot = bot
     return bot
 
@@ -2901,7 +3014,7 @@ def test_a_waiting_second_fetch_gets_the_file_when_the_first_fails(client, panel
     token = share_token(client, "xray")
     real, go, calls = xray.link, threading.Event(), []
 
-    def link(db_, name):
+    def link(db_, name, label=None):
         calls.append(name)
         if len(calls) == 1:
             go.wait(5)
@@ -2926,7 +3039,7 @@ def test_a_link_whose_first_fetch_died_works_again_later(client, panel, monkeypa
     token = share_token(client, "xray")
     real, stuck, calls = xray.link, threading.Event(), []
 
-    def link(db_, name):
+    def link(db_, name, label=None):
         calls.append(name)
         if len(calls) == 1:
             stuck.wait(10)              # the request that spent the link never comes back (the UI stopped)

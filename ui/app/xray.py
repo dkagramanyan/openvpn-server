@@ -190,7 +190,7 @@ def sync(db, managed: dict[str, dict] | None = None) -> dict[str, dict]:
 
 
 def keys(db, name: str) -> list[dict]:
-    return db.query("SELECT email AS id, created_at FROM xray_keys WHERE client_name = ? ORDER BY created_at, email", (name,))
+    return db.query("SELECT email AS id, created_at, label FROM xray_keys WHERE client_name = ? ORDER BY created_at, email", (name,))
 
 
 def key_link(db, name: str, email: str) -> str:
@@ -216,8 +216,8 @@ def key_link(db, name: str, email: str) -> str:
     return mine[0]
 
 
-def link(db, name: str) -> str:
-    """A new key for the client (one slot of its configs) and its share link."""
+def link(db, name: str, label: str | None = None) -> str:
+    """A new key for the client (one slot of its configs) and its share link. label: the device's name."""
     config, target, expiry = _target(db, name)
     email = f"{name}~{secrets.token_hex(3)}"
     with _lock:
@@ -226,7 +226,8 @@ def link(db, name: str) -> str:
         # also against a relay download (which checks in a transaction of its own).
         with db.tx() as conn:
             configs.check(db, name, conn=conn)
-            conn.execute("INSERT INTO xray_keys (email, client_name, created_at) VALUES (?, ?, ?)", (email, name, int(time.time())))
+            conn.execute("INSERT INTO xray_keys (email, client_name, created_at, label) VALUES (?, ?, ?, ?)",
+                         (email, name, int(time.time()), label))
         try:
             client = {**_fields(email, expiry, target), "limitIp": 0, "totalGB": 0}
             call("POST", "panel/api/clients/add", body={"client": client, "inboundIds": [config["inbound_id"]]})
@@ -317,32 +318,38 @@ def ensure_rule(inbound_tag: str) -> bool:
 # -- who is online ----------------------------------------------------------------------
 # 3x-ui counts a key as online while Xray saw its traffic lately (POST clients/onlines: emails).
 ONLINE_EVERY = 20                   # seconds between two looks
-_online: dict = {"at": None, "clients": None}
+_online: dict = {"at": None, "clients": None, "keys": None}
 
 
 def poll_online(db) -> None:
     """Our keys that are online, counted per client. Unknown (None) while Xray is off or 3x-ui
     does not answer: the Clients page then shows no number rather than a wrong 0."""
-    counts = None
+    counts = keys_on = None
     if enabled(db):
         try:
             emails = call("POST", "panel/api/clients/onlines") or []
             known = {r["email"]: r["client_name"] for r in db.query("SELECT email, client_name FROM xray_keys")}
-            counts = {}
+            counts, keys_on = {}, set()
             for email in emails:
                 if isinstance(email, str) and email in known:
                     counts[known[email]] = counts.get(known[email], 0) + 1
+                    keys_on.add(email)
         except PkiError as exc:
             if _online["clients"] is not None or _online["at"] is None:     # once per outage, not every 20 s
                 log.info("xray: online keys unknown: %s", exc)
-            counts = None
-    _online.update(at=time.monotonic(), clients=counts)
+            counts = keys_on = None
+    _online.update(at=time.monotonic(), clients=counts, keys=keys_on)
 
 
 def online() -> dict | None:
     """{client: keys online} from the last look, or None when unknown (no look in the last 2 minutes)."""
     at = _online["at"]
     return _online["clients"] if at is not None and time.monotonic() - at < 120 else None
+
+
+def online_keys() -> set | None:
+    """The emails of our keys online at the last look, or None when unknown."""
+    return _online["keys"] if online() is not None else None
 
 
 class OnlineWatcher(threading.Thread):

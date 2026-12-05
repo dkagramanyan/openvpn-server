@@ -16,6 +16,7 @@ from __future__ import annotations
 import collections
 import hashlib
 import http.client
+import io
 import json
 import logging
 import re
@@ -26,6 +27,9 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
+
+import segno
+
 from .configs import ConfigLimit
 
 log = logging.getLogger("telegram")
@@ -60,24 +64,60 @@ PAGE = 8                    # clients per page in the admin's list
 WIZARD_TTL = 900            # seconds an unfinished "add a user" waits for the admin
 DAYS = ((30, "30 дн."), (90, "90 дн."), (365, "1 год"))
 
+# The steps after a link, when the bot does not know the device (a typed /openvpn, a button of 2.14).
 LINK_STEPS = {
-    "openvpn": ("OpenVPN\n\nСсылка:\n{url}\n\n"
-                "1. Поставьте приложение OpenVPN Connect.\n"
+    "openvpn": ("1. Поставьте приложение OpenVPN Connect.\n"
                 "2. Откройте ссылку на этом же устройстве и нажмите «Открыть в OpenVPN Connect».\n"
                 "3. Включите профиль в приложении.\n\n"
                 "Если приложение не открылось, скачайте на той же странице файл .ovpn и откройте его в OpenVPN Connect. "
                 "Один профиль работает на всех ваших устройствах."),
-    "relay": ("Apple Relay\n\nСсылка:\n{url}\n\n"
-              "1. Откройте ссылку в Safari (если она открылась в Telegram, нажмите значок компаса).\n"
+    "relay": ("1. Откройте ссылку в Safari (если она открылась в Telegram, нажмите значок компаса).\n"
               "2. Нажмите «Установить профиль».\n"
               "3. В Настройках нажмите вверху «Профиль загружен» и установите его.\n\n"
               "Профиль работает на одном устройстве."),
-    "xray": ("Xray\n\nСсылка:\n{url}\n\n"
-             "1. Поставьте v2RayTun (на компьютер — Hiddify).\n"
+    "xray": ("1. Поставьте v2RayTun (на компьютер — Hiddify).\n"
              "2. Откройте ссылку, нажмите «Показать мой ключ» и скопируйте ключ.\n"
              "3. В v2RayTun нажмите «+», выберите «Импорт из буфера обмена» и подключитесь.\n\n"
              "Ключ показывается по ссылке 10 минут после первого открытия, так что добавьте его сразу. "
              "Ключ работает на одном устройстве."),
+}
+# Setting up a device (2.15): what it is decides the way to connect; the others stay one tap away.
+PLATFORMS = {"ios": "iPhone / iPad", "android": "Android", "mac": "Mac", "win": "Windows", "linux": "Linux / роутер"}
+PLATFORM_LABELS = {"ios": "iPhone/iPad", "android": "Android", "mac": "Mac", "win": "Windows", "linux": "Linux"}
+APPS = {("openvpn", "ios"): ("OpenVPN Connect", "Открыть App Store", "https://apps.apple.com/app/id590379981"),
+        ("openvpn", "mac"): ("OpenVPN Connect", "Скачать OpenVPN Connect", "https://openvpn.net/client/"),
+        ("openvpn", "android"): ("OpenVPN Connect", "Открыть Google Play",
+                                 "https://play.google.com/store/apps/details?id=net.openvpn.openvpn"),
+        ("openvpn", "win"): ("OpenVPN Connect", "Скачать OpenVPN Connect", "https://openvpn.net/client/"),
+        ("xray", "ios"): ("v2RayTun", "Открыть App Store", "https://apps.apple.com/app/id6476628951"),
+        ("xray", "mac"): ("v2RayTun", "Открыть App Store", "https://apps.apple.com/app/id6476628951"),
+        ("xray", "android"): ("v2RayTun", "Открыть Google Play", "https://play.google.com/store/apps/details?id=com.v2raytun.android"),
+        ("xray", "win"): ("Hiddify", "Скачать Hiddify", "https://github.com/hiddify/hiddify-app/releases"),
+        ("xray", "linux"): ("Hiddify", "Скачать Hiddify", "https://github.com/hiddify/hiddify-app/releases")}
+ABOUT = {"relay": "без приложений, встроен в iPhone, iPad и Mac; профиль на одно устройство.",
+         "openvpn": "приложение OpenVPN Connect; один профиль на все ваши устройства.",
+         "xray": "приложение v2RayTun или Hiddify; работает, когда OpenVPN не подключается. Ключ на одно устройство."}
+KEY_STEPS = {
+    "openvpn": ("Откройте ссылку на этом устройстве и нажмите «Открыть в OpenVPN Connect», затем включите профиль. "
+                "Если приложение не открылось, скачайте там файл .ovpn и откройте его в приложении."),
+    "relay": ("1. Откройте ссылку в Safari (если она открылась в Telegram, нажмите значок компаса).\n"
+              "2. Нажмите «Установить профиль».\n"
+              "3. В Настройках нажмите вверху «Профиль загружен» и установите его."),
+    "xray": ("Откройте ссылку, нажмите «Показать мой ключ» и скопируйте ключ. В приложении нажмите «+» → "
+             "«Импорт из буфера обмена» и подключитесь. Ключ показывается 10 минут после первого открытия."),
+}
+WHAT = {"relay": "профиль", "xray": "ключ"}
+HELP = {
+    "conn": ("Не подключается\n\n1. Проверьте, что VPN включён в приложении, и откройте любой сайт.\n"
+             "2. Переключите сеть: Wi-Fi или мобильный интернет.\n"
+             "3. Попробуйте другой способ: на iPhone и Mac — Apple Relay, на других устройствах — Xray.\n"
+             "4. Не помогло — перевыпустите профиль или ключ в «Мои устройства»."),
+    "site": ("Не открывается сайт или приложение\n\n1. Выключите и снова включите VPN.\n"
+             "2. Попробуйте другой способ подключения.\n"
+             "3. Если не открывается только один сайт, напишите администратору его адрес."),
+    "slow": ("Медленно\n\n1. Переключите сеть: Wi-Fi или мобильный интернет.\n"
+             "2. Попробуйте другой способ подключения: в разных сетях быстрее разные.\n"
+             "3. Выключите VPN на устройствах, где он сейчас не нужен."),
 }
 ONCE = "\n\nСсылка одноразовая и работает час."
 ENDED = "Ваш доступ закончился или отозван. Чтобы его вернуть, напишите администратору."
@@ -98,6 +138,17 @@ def normalize(username: str) -> str:
 
 def day(ts: float) -> str:
     return time.strftime("%d.%m.%Y", time.localtime(ts))
+
+
+def ago(ts: float) -> str:
+    seconds = max(0, time.time() - ts)
+    if seconds < 120:
+        return "только что"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} мин назад"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)} ч назад"
+    return f"{int(seconds // 86400)} дн. назад"
 
 
 class ApiError(Exception):
@@ -124,10 +175,20 @@ class Api:
     def __init__(self, token: str, base: str = "https://api.telegram.org"):
         self._url = f"{base.rstrip('/')}/bot{token}/"
 
-    def call(self, method: str, http_timeout: float = 15, **params):
+    def call(self, method: str, http_timeout: float = 15, files: dict | None = None, **params):
+        """files: {field: (filename, bytes)}, sent as a form upload (a photo); the rest as JSON."""
         # http_timeout, not timeout: "timeout" is a parameter of getUpdates itself (the long poll).
-        request = urllib.request.Request(self._url + method, data=json.dumps(params).encode(),
-                                         headers={"Content-Type": "application/json"})
+        if files:
+            boundary = secrets.token_hex(16)
+            parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n'.encode()
+                     + (value if isinstance(value, str) else json.dumps(value)).encode() + b"\r\n" for key, value in params.items()]
+            parts += [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"; filename="{filename}"\r\n'
+                      "Content-Type: application/octet-stream\r\n\r\n".encode() + data + b"\r\n"
+                      for key, (filename, data) in files.items()]
+            body, kind = b"".join(parts) + f"--{boundary}--\r\n".encode(), f"multipart/form-data; boundary={boundary}"
+        else:
+            body, kind = json.dumps(params).encode(), "application/json"
+        request = urllib.request.Request(self._url + method, data=body, headers={"Content-Type": kind})
         try:
             with urllib.request.urlopen(request, timeout=http_timeout) as response:
                 body = json.load(response)
@@ -144,11 +205,12 @@ class Api:
 
 
 class Bot:
-    """link(name, kind) -> {"url", "expires_at", "public"};
+    """link(name, kind, label=None) -> {"url", "expires_at", "public"}: label names the device;
     password(name) -> (username, password, save): save() makes that password the valid one;
     info(name) -> {"valid", "guest", "expires_at", "relay", "xray", "configs", "portal_url"};
-    configs(name) -> {"used", "limit", "items": [{"kind", "id", "key", "state", "since", "last_seen"}]};
+    configs(name) -> {"used", "limit", "items": [{"kind", "id", "key", "state", "label", "since", "last_seen", "online"}]};
     remove(name, kind, key) -> bool: the client's relay device or Xray key ends (False: it was not there);
+    rename(name, kind, key, label) -> bool: a new name for one of them;
     add_client(name, username, guest=False, days=None, limit=None, added_by=None) -> name: a new client,
     or AddRefused;
     admin: the operations of bot admins (see main.BotAdmin): clients(scope), card(name), renew(name, days, actor),
@@ -156,10 +218,10 @@ class Bot:
 
     def __init__(self, api: Api | None, db, link: Callable, password: Callable, info: Callable, admin_chat: int | None = None,
                  configs: Callable | None = None, remove: Callable | None = None, add_client: Callable | None = None,
-                 admin=None):
+                 admin=None, rename: Callable | None = None):
         self.api, self.db, self.admin_chat = api, db, admin_chat
         self.link, self.password, self.info = link, password, info
-        self.configs, self.remove, self.add_client, self.admin = configs, remove, add_client, admin
+        self.configs, self.remove, self.add_client, self.admin, self.rename = configs, remove, add_client, admin, rename
         self.username: str | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -172,6 +234,8 @@ class Bot:
         self._asked: dict[int, float] = {}          # when an unknown account was last answered
         self._passwords: dict[str, float] = {}      # when a client was last sent a password
         self._wizards: dict[int, dict] = {}         # chat -> an admin's unfinished "add a user"
+        self._asks: dict[int, dict] = {}            # chat -> what the bot asked to type (a device's name)
+        self._links: dict[int, tuple] = {}          # chat -> (the last link shown, when): for its QR code
         self._housekept = 0.0
 
     @property
@@ -644,14 +708,23 @@ class Bot:
             return
         chat_id = chat["id"]
         spent = False
-        if command == "/start" and argument.strip() and self.bound_client(sender["id"]) is None:
+        known = self.bound_client(sender["id"])
+        if command == "/start" and argument.strip() and known is None:
             spent = self.bind_by_token(sender, argument.strip()) is None
         name = self.client_for(sender)
         scope = self.admin_scope(sender, chat)
         if name is None and scope is None:
             self.unknown(chat_id, sender, "Ссылка уже использована или устарела. " if spent else "")
             return
-        ctx = {"chat": chat_id, "sender": sender, "name": name, "scope": scope, "message": None}
+        ctx = {"chat": chat_id, "sender": sender, "name": name, "scope": scope, "message": None,
+               "new": known is None and name is not None and command == "/start"}
+        ask = self.asking(chat_id) if name is not None else None
+        if ask and text and not text.startswith("/"):
+            self.forget_message(chat_id, message)
+            screen = self.screen(chat_id)
+            ctx["message"] = screen["message_id"] if screen else None
+            self.render(ctx, *self.rename_input(ctx, ask, text))
+            return
         wizard = self.wizard(chat_id) if scope is not None else None
         if wizard and wizard.get("step") == "username" and not text.startswith("/"):
             self.forget_message(chat_id, message)
@@ -704,6 +777,8 @@ class Bot:
         ctx = {"chat": chat["id"], "sender": sender, "name": name, "scope": scope, "message": message.get("message_id")}
         data = str(query.get("data") or "")
         verb, _, rest = data.partition(":")
+        with self._lock:            # a press ends any typing the bot asked for
+            self._asks.pop(chat["id"], None)
         if verb in ("ask", "rm", "keep"):
             if name is None or self.configs is None:
                 return "Кнопка устарела"
@@ -718,8 +793,17 @@ class Bot:
             return self.press_admin(ctx, verb, rest)
         if name is None and verb not in ("home", "help"):
             return "У вас нет доступа"
-        if verb == "get":
-            return self.press_link(ctx, rest)
+        if verb in ("get", "pf", "alt", "st"):
+            return self.press_step(ctx, verb, rest)
+        if verb == "qr":
+            return self.press_qr(ctx)
+        if verb in ("dv", "rn", "re"):
+            return self.press_device(ctx, verb, rest)
+        if verb == "hp":
+            if rest not in HELP and rest != "about":
+                return "Кнопка устарела"
+            self.render(ctx, *self.help_topic(self.info(name), rest))
+            return None
         if verb not in ("home", "connect", "devices", "password", "help"):
             return "Кнопка устарела"
         self.render(ctx, *self.view(ctx, verb))
@@ -734,15 +818,12 @@ class Bot:
         if name is None:            # a bot admin who is no client
             return self.admin_home(ctx)
         info = self.info(name)
-        if action in ("openvpn", "relay", "xray"):
-            if (action == "relay" and not info["relay"]) or (action == "xray" and not info["xray"]):
-                action = "connect"
-            else:
-                return self.link_view(ctx, info, action)
+        if action in KINDS:
+            return self.step_view(ctx, info, "-", action, 2)
         if not info["valid"] and action not in ("home", "help"):
             action = "home"
-        if action == "connect":
-            return self.connect_view(info)
+        if action == "connect" or (action == "home" and ctx.get("new") and info["valid"]):
+            return self.connect_view(ctx, info)
         if action == "devices":
             return self.devices_view(ctx, info)
         if action == "password":
@@ -755,94 +836,309 @@ class Bot:
         return self.configs is not None and bool(info.get("configs"))
 
     @staticmethod
+    def offered(info: dict, kind: str) -> bool:
+        return kind == "openvpn" or (kind in ("relay", "xray") and bool(info[kind]))
+
+    def methods(self, info: dict, platform: str) -> list[str]:
+        """The ways to connect a device of this platform, the one to use first in front."""
+        order = ("relay", "openvpn", "xray") if platform in ("ios", "mac", "-") else ("openvpn", "xray")
+        return [kind for kind in order if self.offered(info, kind)]
+
+    @staticmethod
     def online_text(online: dict) -> str:
         parts = [f"{KINDS[k]} {online[k]}" for k in ("openvpn", "relay", "xray") if online.get(k)]
         total = sum(online.get(k) or 0 for k in ("openvpn", "relay", "xray"))
         return f"{total} ({', '.join(parts)})" if parts else "0"
+
+    @staticmethod
+    def device_name(item: dict) -> str:
+        return item.get("label") or f"{KINDS[item['kind']]} от {day(item['since'])}"
+
+    def device_line(self, item: dict) -> str:
+        """● in use now, ○ not: name, kind (when the name does not say it), state."""
+        if item["state"] == "waiting":
+            state = "скачан, ещё не установлен"
+        elif item.get("online"):
+            state = "в сети"
+        elif item.get("last_seen"):
+            state = "был " + ago(item["last_seen"])
+        else:
+            state = ""
+        parts = [self.device_name(item)] + ([KINDS[item["kind"]]] if item.get("label") else []) + ([state] if state else [])
+        return ("● " if item.get("online") else "○ ") + " · ".join(parts)
+
+    @staticmethod
+    def openvpn_line(info: dict) -> str:
+        n = (info.get("online") or {}).get("openvpn") or 0
+        return f"● OpenVPN · подключено устройств: {n}" if n else "○ OpenVPN · один профиль на все устройства"
 
     def home_view(self, ctx: dict, info: dict) -> tuple:
         name = ctx["name"]
         admin_row = [[("Пользователи", "users")]] if ctx["scope"] is not None else []
         if not info["valid"]:
             return f"{name}\n\n{ENDED}", [[("Обновить", "home")], [("Помощь", "help")]] + admin_row, "home"
-        lines = [name, "",
-                 "Доступ: " + ("гостевой, только интернет" if info["guest"] else "полный, интернет и домашняя сеть"),
-                 "Действует до: " + (day(info["expires_at"]) if info["expires_at"] else "неизвестно"),
-                 "Сейчас подключено устройств: " + self.online_text(info.get("online") or {})]
+        lines = [name + (f" · устройств {info['used']} из {info['limit']}" if self.has_configs(info) else ""), ""]
         if self.has_configs(info):
-            lines.append(f"Подключения Apple Relay и Xray: {info['used']} из {info['limit']}")
-        buttons = [[("Подключить устройство", "connect")], [("Мои устройства", "devices")],
+            lines += [self.device_line(item) for item in self.configs(name)["items"]]
+        lines += [self.openvpn_line(info), "",
+                  "Доступ: " + ("гостевой, только интернет" if info["guest"] else "полный, интернет и домашняя сеть"),
+                  "Действует до: " + (day(info["expires_at"]) if info["expires_at"] else "неизвестно")]
+        buttons = [[("Мои устройства", "devices"), ("+ Устройство", "connect")],
                    [("Пароль от сайта", "password"), ("Помощь", "help")]] + admin_row
         return "\n".join(lines), buttons, "home"
 
-    def connect_view(self, info: dict) -> tuple:
-        lines = ["Как подключить устройство?", "",
-                 "OpenVPN — любой телефон и компьютер, через приложение OpenVPN Connect."]
-        buttons = [[("OpenVPN", "get:openvpn")]]
-        if info["relay"]:
-            lines.append("Apple Relay — iPhone, iPad и Mac, без приложений.")
-            buttons[0].append(("Apple Relay", "get:relay"))
-        if info["xray"]:
-            lines.append("Xray — если OpenVPN не подключается.")
-            buttons[0].append(("Xray", "get:xray"))
-        lines.append("\nБот пришлёт одноразовую ссылку и короткую инструкцию.")
-        return "\n".join(lines), buttons + [[BACK]], "connect"
+    def connect_view(self, ctx: dict, info: dict, note: str = "") -> tuple:
+        """The first question for a new device: what it is. A person just bound to the bot starts here."""
+        lines = [note, ""] if note else []
+        if ctx.get("new"):
+            who = ctx["sender"].get("first_name")
+            lines += [f"Привет{', ' + who if who else ''}! Здесь вы сами подключаете VPN на свои устройства и управляете ими."]
+            if self.has_configs(info):
+                lines.append(f"Apple Relay и Xray — до {info['limit']} устройств, OpenVPN — один профиль на все.")
+            lines += ["", "Начнём: на чём будете пользоваться VPN?"]
+        else:
+            lines += ["Новое устройство", "", "На чём будете пользоваться VPN?"]
+        buttons = [[(PLATFORMS["ios"], "pf:ios"), (PLATFORMS["android"], "pf:android")],
+                   [(PLATFORMS["mac"], "pf:mac"), (PLATFORMS["win"], "pf:win")],
+                   [(PLATFORMS["linux"], "pf:linux"), ("Помощь", "help")],
+                   [HOME if ctx.get("new") else BACK]]
+        return "\n".join(lines), buttons, "connect"
 
-    def press_link(self, ctx: dict, kind: str) -> str | None:
-        if kind not in KINDS:
+    def alt_view(self, info: dict, platform: str) -> tuple:
+        lines = [f"{PLATFORMS.get(platform, 'Устройство')} · способы подключения", ""]
+        kinds = self.methods(info, platform)
+        lines += [f"{KINDS[kind]} — {ABOUT[kind]}" for kind in kinds]
+        buttons = [[(KINDS[kind], f"st:{platform}:{kind}:{2 if kind == 'relay' else 1}") for kind in kinds],
+                   [("Назад", f"pf:{platform}" if platform in PLATFORMS else "connect")]]
+        return "\n".join(lines), buttons, "connect"
+
+    def step_view(self, ctx: dict, info: dict, platform: str, kind: str, step: int, label: str | None = None) -> tuple:
+        """Setting up a device: 1 the app, 2 the link, 3 the check. A relay profile needs no app."""
+        if not info["valid"]:
+            return ENDED, [[HOME]], "home"
+        if not self.offered(info, kind):
+            return self.connect_view(ctx, info, "Этот способ сейчас не работает.")
+        where = PLATFORMS.get(platform)
+        if where:
+            total, number = (2, step - 1) if kind == "relay" else (3, step)
+            title = f"{where} · {KINDS[kind]} · шаг {number} из {total}"
+            other = ("Другие способы", f"alt:{platform}")
+        else:
+            title, other = KINDS[kind], ("Другой способ", "connect")
+        if step == 1 and kind != "relay":
+            app = APPS.get((kind, platform))
+            if app:
+                text = f"{title}\n\nУстановите приложение {app[0]}, оно бесплатное.\nУже установлено? Нажмите «Дальше»."
+                buttons = [[{"text": app[1], "url": app[2]}]]
+            else:
+                text = (f"{title}\n\nНужен клиент OpenVPN: на компьютере — пакет openvpn или NetworkManager, на роутере — "
+                        "его клиент OpenVPN. На следующем шаге будет файл .ovpn.")
+                buttons = []
+            return text, buttons + [[("Дальше", f"st:{platform}:{kind}:2")], [other, ("Назад", "connect")]], "connect"
+        if step == 3:
+            return self.check_view(info, platform, kind, title if where else f"{title} · проверка")
+        return self.link_view(ctx, info, kind, platform, title, other, label or PLATFORM_LABELS.get(platform))
+
+    def link_view(self, ctx: dict, info: dict, kind: str, platform: str, title: str, other: tuple, label: str | None) -> tuple:
+        telegram_id = ctx["sender"]["id"]
+        back = [[other, HOME]]
+        if not self.allowed(telegram_id):
+            return TOO_MANY, back, "connect"
+        try:
+            link = self.link(ctx["name"], kind, label=label)
+        except ConfigLimit:
+            self.refund(telegram_id)
+            return self.limit_view(ctx, info, platform)
+        if not link["public"]:
+            self.refund(telegram_id)
+            return "Ссылки пока не работают: администратор не указал адрес сайта.", back, "connect"
+        with self._lock:
+            self._prune(self._links, time.monotonic() - 3600, lambda entry: entry[1])
+            self._links[ctx["chat"]] = (link["url"], time.monotonic())
+        how = KEY_STEPS[kind] if platform in PLATFORMS else LINK_STEPS[kind]
+        text = f"{title}\n\nСсылка:\n{link['url']}\n\n{how}{ONCE}"
+        buttons = [[{"text": "Открыть ссылку", "url": link["url"]}],
+                   [{"text": "Скопировать ссылку", "copy_text": {"text": link["url"]}}, ("QR-код", "qr")],
+                   [("Дальше" if platform in PLATFORMS else "Проверить подключение", f"st:{platform}:{kind}:3")]] + back
+        return text, buttons, "link"
+
+    def limit_view(self, ctx: dict, info: dict, platform: str) -> tuple:
+        """All places for relay profiles and Xray keys are taken: the way out is to free one."""
+        data = self.configs(ctx["name"])
+        other = ("Выбрать другой способ", f"alt:{platform}" if platform in PLATFORMS else "connect")
+        if not data["limit"]:
+            return ("Apple Relay и Xray вам не выданы. Подключитесь через OpenVPN или попросите администратора.",
+                    [[other], [HOME]], "connect")
+        lines = [f"Все места заняты: {data['used']} из {data['limit']}", "",
+                 "Apple Relay и Xray работают каждый на одном устройстве. Чтобы добавить новое, удалите то, "
+                 "которым больше не пользуетесь."]
+        buttons = []
+        idle = sorted((i for i in data["items"] if not i.get("online")), key=lambda i: i.get("last_seen") or i["since"])
+        if idle:
+            lines += ["", self.device_line(idle[0])]
+            buttons.append([(f"Удалить «{self.device_name(idle[0])}»", f"ask:{idle[0]['kind']}:{idle[0]['key']}", "danger")])
+        buttons += [[("Все устройства", "devices")], [other]]
+        return "\n".join(lines), buttons, "connect"
+
+    def check_view(self, info: dict, platform: str, kind: str, title: str) -> tuple:
+        online = (info.get("online") or {}).get(kind)
+        if online is None:
+            result = "Проверить сейчас нельзя: сервер Xray не отвечает. Попробуйте через несколько минут."
+        elif online:
+            result = f"Готово! {KINDS[kind]} в сети, подключено устройств: {online}."
+        else:
+            result = ("Пока не видим подключения. Включите VPN в приложении, откройте любой сайт "
+                      "и через полминуты нажмите «Проверить ещё раз».")
+        lines = [title, "", result]
+        if kind != "openvpn" and self.has_configs(info):
+            lines.append(f"\nУстройств Apple Relay и Xray: {info['used']} из {info['limit']}.")
+        buttons = [[("Проверить ещё раз", f"st:{platform}:{kind}:3")], [("Добавить ещё устройство", "connect")],
+                   [("Не получается", "hp:conn"), ("В меню", "home")]]
+        return "\n".join(lines), buttons, "check"
+
+    def press_step(self, ctx: dict, verb: str, rest: str) -> str | None:
+        """pf:<platform>, alt:<platform>, st:<platform>:<kind>:<step>, get:<kind> (a button of 2.14)."""
+        if verb == "get":
+            rest = f"-:{rest}:2"
+        if verb in ("pf", "alt"):
+            platform, kind, step = rest, None, None
+            if platform not in PLATFORMS:
+                return "Кнопка устарела"
+        else:
+            platform, kind, step = (rest.split(":") + ["", ""])[:3]
+            if (platform not in PLATFORMS and platform != "-") or kind not in KINDS or step not in ("1", "2", "3"):
+                return "Кнопка устарела"
+        info = self.info(ctx["name"])
+        if not info["valid"]:
+            self.render(ctx, *self.home_view(ctx, info))
+            return "Доступ закончился"
+        if verb == "alt":
+            self.render(ctx, *self.alt_view(info, platform))
+            return None
+        if verb == "pf":
+            kind = self.methods(info, platform)[0]
+            step = "2" if kind == "relay" else "1"
+        if not self.offered(info, kind):
+            self.render(ctx, *self.connect_view(ctx, info, "Этот способ сейчас не работает."))
+            return "Этот способ сейчас не работает"
+        self.render(ctx, *self.step_view(ctx, info, platform, kind, int(step)))
+        if step == "3":
+            return "Подключение есть" if (info.get("online") or {}).get(kind) else "Пока не видно"
+        return None
+
+    def press_qr(self, ctx: dict) -> str:
+        """The QR code of the link on the screen, as a photo of its own: it goes after 10 minutes."""
+        with self._lock:
+            url, at = self._links.get(ctx["chat"], (None, 0))
+        if not url or time.monotonic() - at > 3600:
+            return "Ссылка устарела: получите новую"
+        buffer = io.BytesIO()
+        segno.make(url, error="m").save(buffer, kind="png", scale=8, border=2)
+        sent = self.call("sendPhoto", chat_id=ctx["chat"], protect_content=True, files={"photo": ("qr.png", buffer.getvalue())},
+                         caption="QR-код ссылки. Отсканируйте его камерой того устройства, где будет VPN. "
+                                 "Сообщение исчезнет через 10 минут.")
+        self.delete_later(ctx["chat"], sent["message_id"])
+        return "QR-код отправлен"
+
+    def devices_view(self, ctx: dict, info: dict, note: str = "") -> tuple:
+        lines = ([note, ""] if note else []) + [
+            "Мои устройства" + (f" · {info['used']} из {info['limit']}" if self.has_configs(info) else ""), ""]
+        buttons, items = [], self.configs(ctx["name"])["items"] if self.has_configs(info) else []
+        for item in items:
+            lines.append(self.device_line(item))
+            buttons.append([(self.device_name(item)[:40], f"dv:{item['kind']}:{item['key']}")])
+        lines.append(self.openvpn_line(info))
+        buttons.append([("OpenVPN", "dv:openvpn:-")])
+        if items:
+            lines += ["", "Нажмите на устройство, чтобы переименовать, перевыпустить или удалить его. "
+                          "Apple Relay и Xray работают каждый на одном устройстве."]
+        return "\n".join(lines), buttons + [[("+ Устройство", "connect")], [BACK]], "devices"
+
+    def find_item(self, name: str, kind: str, key: str) -> dict | None:
+        return next((i for i in self.configs(name)["items"] if i["kind"] == kind and i["key"] == key), None)
+
+    def device_view(self, ctx: dict, info: dict, kind: str, key: str, note: str = "") -> tuple:
+        head = [note, ""] if note else []
+        if kind == "openvpn":
+            n = (info.get("online") or {}).get("openvpn") or 0
+            return "\n".join(head + ["OpenVPN", "", "Один профиль работает на всех ваших устройствах.",
+                                     f"Подключено сейчас: {n}.", "",
+                                     "Профиль потерялся или нужен на новом устройстве — получите его снова."]), \
+                [[("Получить профиль", "get:openvpn")], [("Назад", "devices")]], "devices"
+        item = self.find_item(ctx["name"], kind, key)
+        if item is None:
+            return self.devices_view(ctx, info, "Этого устройства уже нет.")
+        since = day(item["since"])
+        lines = head + [self.device_name(item), "", f"Тип: {KINDS[kind]}",
+                        f"Скачан {since}, ещё не установлен" if item["state"] == "waiting" else
+                        ("Установлен: " if kind == "relay" else "Выдан: ") + since]
+        if item.get("online"):
+            lines.append("Сейчас в сети")
+        elif item.get("last_seen"):
+            lines.append("Последнее подключение: " + ago(item["last_seen"]))
+        buttons = ([[("Переименовать", f"rn:{kind}:{key}"), ("Перевыпустить", f"re:{kind}:{key}")]] if self.rename else
+                   [[("Перевыпустить", f"re:{kind}:{key}")]])
+        buttons += [[("Удалить", f"ask:{kind}:{key}", "danger"), ("Назад", "devices")]]
+        return "\n".join(lines), buttons, "devices"
+
+    def press_device(self, ctx: dict, verb: str, rest: str) -> str | None:
+        """dv:<kind>:<key> (the card), rn:<kind>:<key> (asks for a name), re:<kind>:<key>[:y] (reissue)."""
+        kind, _, key = rest.partition(":")
+        key, _, sure = key.partition(":")
+        if kind not in KINDS or (kind == "openvpn" and verb != "dv"):
             return "Кнопка устарела"
         info = self.info(ctx["name"])
         if not info["valid"]:
             self.render(ctx, *self.home_view(ctx, info))
             return "Доступ закончился"
-        if (kind == "relay" and not info["relay"]) or (kind == "xray" and not info["xray"]):
-            self.render(ctx, *self.connect_view(info))
-            return "Этот способ сейчас не работает"
-        self.render(ctx, *self.link_view(ctx, info, kind))
-        return None
+        item = None if kind == "openvpn" else self.find_item(ctx["name"], kind, key)
+        if verb == "dv" or (item is None and kind != "openvpn"):
+            self.render(ctx, *self.device_view(ctx, info, kind, key))
+            return None if verb == "dv" else "Этого устройства уже нет"
+        if verb == "rn":
+            if self.rename is None:
+                return "Кнопка устарела"
+            with self._lock:
+                self._asks[ctx["chat"]] = {"what": "rename", "kind": kind, "key": key, "at": time.monotonic()}
+            self.render(ctx, f"Как назвать «{self.device_name(item)}»? Пришлите название, например «iPhone Анны».",
+                        [[("Отмена", f"dv:{kind}:{key}")]], "ask")
+            return None
+        if not sure:
+            self.render(ctx, f"Перевыпустить «{self.device_name(item)}»? Старый {WHAT[kind]} сразу перестанет работать, "
+                             "а бот выдаст ссылку на новый для этого же устройства.",
+                        [[("Да, перевыпустить", f"re:{kind}:{key}:y", "danger"), ("Нет", f"dv:{kind}:{key}")]], "devices")
+            return "Подтвердите"
+        if not self.allowed(ctx["sender"]["id"]):
+            return TOO_MANY
+        if not self.remove(ctx["name"], kind, key):
+            self.refund(ctx["sender"]["id"])
+            self.render(ctx, *self.devices_view(ctx, info, "Этого устройства уже нет."))
+            return "Уже удалено"
+        self.db.add_event("config_removed_by_client", ctx["name"], "telegram", f"{kind} {item['id']} (reissued)")
+        info = self.info(ctx["name"])
+        self.render(ctx, *self.link_view(ctx, info, kind, "-", f"{self.device_name(item)} · новый {WHAT[kind]}",
+                                         ("Мои устройства", "devices"), item.get("label")))
+        return "Старый удалён"
 
-    def link_view(self, ctx: dict, info: dict, kind: str) -> tuple:
-        telegram_id, back = ctx["sender"]["id"], [[("Другой способ", "connect"), HOME]]
-        if not info["valid"]:
-            return ENDED, [[HOME]], "home"
-        if not self.allowed(telegram_id):
-            return TOO_MANY, back, "connect"
-        try:
-            link = self.link(ctx["name"], kind)
-        except ConfigLimit:
-            self.refund(telegram_id)
-            return (f"Все ваши подключения Apple Relay и Xray заняты ({info['used']} из {info['limit']}): каждое работает "
-                    "на одном устройстве. Удалите ненужное в «Мои устройства», и сможете получить новое."), \
-                [[("Мои устройства", "devices")], back[0]], "connect"
-        if not link["public"]:
-            self.refund(telegram_id)
-            return "Ссылки пока не работают: администратор не указал адрес сайта.", back, "connect"
-        return LINK_STEPS[kind].format(url=link["url"]) + ONCE, back, "link"
+    def rename_input(self, ctx: dict, ask: dict, text: str) -> tuple:
+        with self._lock:
+            self._asks.pop(ctx["chat"], None)
+        info = self.info(ctx["name"])
+        label = " ".join(text.split())[:32]
+        if not label:
+            return self.device_view(ctx, info, ask["kind"], ask["key"])
+        if not self.rename(ctx["name"], ask["kind"], ask["key"], label):
+            return self.devices_view(ctx, info, "Этого устройства уже нет.")
+        return self.device_view(ctx, info, ask["kind"], ask["key"], "Переименовано.")
 
-    def devices_view(self, ctx: dict, info: dict, note: str = "") -> tuple:
-        online = info.get("online") or {}
-        lines = ([note, ""] if note else []) + ["Мои устройства", "",
-                 f"OpenVPN — один профиль на все устройства. Сейчас подключено: {online.get('openvpn') or 0}."]
-        buttons = []
-        if self.has_configs(info):
-            data = self.configs(ctx["name"])
-            lines.append(f"\nApple Relay и Xray — каждое подключение на одном устройстве. Занято {data['used']} из {data['limit']}.")
-            for i, item in enumerate(data["items"], 1):
-                since = day(item["since"])
-                if item["state"] == "waiting":
-                    state = f"скачан {since}, ещё не установлен"
-                elif item["kind"] == "relay":
-                    state = f"установлен {since}"
-                else:
-                    state = f"выдан {since}"
-                if item.get("last_seen"):
-                    state += ", был в сети " + day(item["last_seen"])
-                lines.append(f"{i}. {KINDS[item['kind']]} — {state}")
-            if data["items"]:
-                lines.append("\nУдалите то, чем больше не пользуетесь: на том устройстве оно перестанет работать.")
-                remove = [(f"Удалить {i}", f"ask:{item['kind']}:{item['key']}") for i, item in enumerate(data["items"], 1)]
-                buttons = [remove[i:i + 3] for i in range(0, len(remove), 3)]
-        return "\n".join(lines), buttons + [[("Подключить устройство", "connect")], [BACK]], "devices"
+    def asking(self, chat: int) -> dict | None:
+        """What the bot asked this chat to type (a device's name), if it still waits for it."""
+        with self._lock:
+            ask = self._asks.get(chat)
+            if ask and time.monotonic() - ask["at"] > WIZARD_TTL:
+                del self._asks[chat]
+                ask = None
+            return ask
 
     def press_remove(self, ctx: dict, verb: str, rest: str) -> str:
         """data "ask:<kind>:<key>" (asks first), "rm:<kind>:<key>" (removes) or "keep"."""
@@ -855,12 +1151,12 @@ class Bot:
         if not info["valid"]:
             self.render(ctx, *self.home_view(ctx, info))
             return "Доступ закончился"
-        item = next((i for i in self.configs(name)["items"] if i["kind"] == kind and i["key"] == key), None)
+        item = self.find_item(name, kind, key)
         if item is None:        # removed already (a second press, an old message): show what is left
             self.render(ctx, *self.devices_view(ctx, info))
             return "Уже удалено"
         if verb == "ask":
-            self.render(ctx, f"Удалить {KINDS[kind]} от {day(item['since'])}? На устройстве с ним доступ пропадёт.",
+            self.render(ctx, f"Удалить «{self.device_name(item)}» ({KINDS[kind]})? На этом устройстве VPN перестанет работать.",
                         [[("Да, удалить", f"rm:{kind}:{key}", "danger"), ("Нет", "keep")]], "devices")
             return "Подтвердите удаление"
         if not self.allowed(sender["id"]):
@@ -904,15 +1200,26 @@ class Bot:
         return text, buttons, "password", after
 
     def help_view(self, ctx: dict, info: dict) -> tuple:
-        lines = ["Помощь", "",
-                 "«Подключить устройство»: выберите способ, бот пришлёт одноразовую ссылку с инструкцией.",
-                 "OpenVPN: один профиль работает на всех ваших устройствах."]
-        if self.has_configs(info):
-            lines.append(f"Apple Relay и Xray: каждое подключение работает на одном устройстве, всего их у вас до {info['limit']}. "
-                         "Ненужные удаляйте сами в «Мои устройства».")
-        lines += ["«Пароль от сайта»: новый пароль для личного кабинета. Сайт открывается только с включённым VPN.",
-                  "", "Если доступ закончился или ничего не помогает, напишите администратору."]
-        return "\n".join(lines), [[BACK]], "help"
+        return ("Помощь\n\nЧто случилось? Выберите, и бот подскажет, что сделать.",
+                [[("Не подключается", "hp:conn")], [("Не открывается сайт или приложение", "hp:site")],
+                 [("Медленно", "hp:slow"), ("Как всё устроено", "hp:about")], [BACK]], "help")
+
+    def help_topic(self, info: dict, topic: str) -> tuple:
+        if topic == "about":
+            lines = ["Как всё устроено", "",
+                     "«+ Устройство»: выберите, на чём будет VPN, и бот проведёт по шагам: приложение, ссылка, проверка.",
+                     "OpenVPN: один профиль работает на всех ваших устройствах."]
+            if self.has_configs(info) and info["limit"]:
+                lines.append(f"Apple Relay и Xray: каждый профиль или ключ работает на одном устройстве, всего их у вас до "
+                             f"{info['limit']}. Ненужные удаляйте сами в «Мои устройства».")
+            elif self.has_configs(info):
+                lines.append("Apple Relay и Xray вам не выданы.")
+            lines += ["«Пароль от сайта»: новый пароль для личного кабинета. Сайт открывается только с включённым VPN.",
+                      "", "Если доступ закончился или ничего не помогает, напишите администратору."]
+            text = "\n".join(lines)
+        else:
+            text = HELP[topic]
+        return text, [[("+ Устройство", "connect"), ("Мои устройства", "devices")], [("Назад", "help")]], "help"
 
     def unknown(self, chat: int, sender: dict, note: str = "") -> None:
         """An account the bot does not know: what to tell the administrator, and a note to the admin chat.

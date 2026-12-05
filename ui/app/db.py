@@ -367,6 +367,9 @@ class Database:
             conn.execute("ALTER TABLE clients ADD COLUMN IF NOT EXISTS config_limit INTEGER")
             # 2.14: the Telegram ID of the bot admin who added the client (a bot admin manages only those).
             conn.execute("ALTER TABLE clients ADD COLUMN IF NOT EXISTS added_by BIGINT")
+            # 2.15: a name for each device (relay profile, Xray key), given by its link or by the person.
+            for table in ("relay_devices", "xray_keys", "share_tokens"):
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS label TEXT")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS clients_telegram ON clients(telegram) WHERE telegram IS NOT NULL")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS clients_telegram_id ON clients(telegram_id) WHERE telegram_id IS NOT NULL")
             if not conn.execute("SELECT 1 FROM information_schema.columns WHERE table_schema = ? AND "

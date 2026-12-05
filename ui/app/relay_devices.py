@@ -92,22 +92,23 @@ def active_count(db, client: str) -> int:
                   "AND revoked_at IS NULL", (client,))["n"]
 
 
-def create(db, client: str) -> tuple[str, str]:
-    """(device id, one-time code) for a new bound profile of a client: one slot of its configs."""
+def create(db, client: str, label: str | None = None) -> tuple[str, str]:
+    """(device id, one-time code) for a new bound profile of a client: one slot of its configs.
+    label: the device's name, if the link it came from had one."""
     t = now()
     device, code = secrets.token_urlsafe(12), secrets.token_urlsafe(24)
     with db.tx() as conn:
         # Profiles that were never installed in time are of no use to anyone.
         conn.execute("DELETE FROM relay_devices WHERE enrolled_at IS NULL AND expires_at < ?", (t,))
         configs.check(db, client, conn=conn)
-        conn.execute("INSERT INTO relay_devices (id, client_name, code_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
-                     (device, client, code_hash(code), t, t + ENROL_SECONDS))
+        conn.execute("INSERT INTO relay_devices (id, client_name, code_hash, created_at, expires_at, label) VALUES (?, ?, ?, ?, ?, ?)",
+                     (device, client, code_hash(code), t, t + ENROL_SECONDS, label))
     return device, code
 
 
 def listing(db, client: str) -> list[dict]:
     """A client's devices, newest first, with when each was last seen on the relay."""
-    rows = db.query("""SELECT d.id, d.created_at, d.expires_at, d.enrolled_at, d.revoked_at, d.serial,
+    rows = db.query("""SELECT d.id, d.created_at, d.expires_at, d.enrolled_at, d.revoked_at, d.serial, d.label,
                               (SELECT MAX(s.last_seen) FROM relay_sessions s
                                WHERE s.client_name = d.client_name AND s.credential_id = 'device:' || d.id) AS last_seen
                        FROM relay_devices d WHERE d.client_name = ? ORDER BY d.created_at DESC""", (client,))

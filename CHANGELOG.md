@@ -1,6 +1,23 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 2.15.0 - 2026-12-05
+
+* **Telegram bot: setting up a device.** *+ Устройство* asks what the device is
+  (iPhone / iPad, Android, Mac, Windows, Linux / router) and picks the way:
+  Apple Relay on Apple devices, OpenVPN elsewhere, the others under *Другие
+  способы*. Then the steps: the app (a store or download button), the one-time
+  link (open, copy, or a QR code sent as a photo that is deleted after 10
+  minutes) and a check of the devices online now. A person linked a moment ago
+  starts there. The relay profile or Xray key takes the device's name.
+* **Main menu and *Мои устройства*: a line per device** (● online now, ○ not,
+  name, last seen). A device's card renames it, reissues it (the old profile or
+  key stops, a link to a new one follows) or deletes it. With all places taken
+  the bot offers to delete the device unused the longest. *Помощь* gives short
+  fixes per problem. Buttons of 2.14 still work.
+* Relay devices, Xray keys and one-time links have a name (`label`, new
+  column); the live relay status lists the credentials online.
+
 ## 2.14.0 - 2026-12-04
 
 * **Clients page: devices.** A new *Devices* column (and line on phones): the
