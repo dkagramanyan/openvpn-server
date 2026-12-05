@@ -157,79 +157,143 @@ function sparkline(values) {
   el.title = `Peak ${fmtBytes(max)} per step`;
   return el;
 }
+// The channels a client has, as chips: filled while connected, outlined for a relay profile never installed.
+function channelChips(c) {
+  const d = c.devices || {}, k = d.configs || {}, chips = [];
+  if (c.state === 'valid' || d.vpn) chips.push(channelChip(d.vpn ? `OpenVPN · ${d.vpn} live` : 'OpenVPN', !!d.vpn,
+    d.vpn ? `${plural(d.vpn, 'OpenVPN connection')} now, one per device` : 'One profile for every device'));
+  if (d.relay) chips.push(channelChip(d.relay > 1 ? `Relay · ${d.relay} live` : 'Relay · live', true, `Apple relay devices with an open connection (${plural((c.relay_live || {}).active || 0, 'connection')})`));
+  else if (k.relay) chips.push(channelChip(`Relay ${k.relay}/${k.limit}`, false, 'Apple relay devices installed / configs this client may hold (relay devices and Xray keys together)'));
+  if (k.waiting && !d.relay) chips.push(h('span', { class: 'chip outline', title: 'A relay profile was downloaded or sent but never installed' }, 'Relay · not installed'));
+  if (d.xray) chips.push(channelChip('Xray · live', true, 'Xray keys that 3x-ui reports online (recent traffic)'));
+  else if (k.xray) chips.push(channelChip(`Xray ${k.xray}`, false, 'Xray keys'));
+  return h('span', { class: 'chip-row' }, chips.length ? chips : h('span', { class: 'muted small' }, '—'));
+}
+// Text and a thin bar of the certificate's remaining validity; amber under 30 days.
+function certCell(c) {
+  if (c.state === 'revoked') return h('span', { class: 'cert-text' }, h('span', { class: 'dot err' }), ' Revoked');
+  if (c.state === 'expired' || (c.days_left !== null && c.days_left < 0)) return h('span', { class: 'cert-text' }, h('span', { class: 'dot err' }), ' Expired');
+  if (!c.expires) return h('span', { class: 'muted' }, '—');
+  const soon = c.days_left !== null && c.days_left < 30;
+  const span = c.cert && c.cert.not_before ? c.expires - c.cert.not_before : 365 * 86400;
+  const fill = h('i');
+  fill.style.setProperty('--w', Math.max(3, Math.min(100, c.days_left * 86400 / span * 100)).toFixed(1) + '%');
+  return h('div', { class: 'cert' + (soon ? ' soon' : ''), title: 'Expires ' + fmtDateTime(c.expires) },
+    h('span', { class: 'cert-text' }, soon ? `${c.days_left} day${c.days_left === 1 ? '' : 's'} left` : fmtDate(c.expires),
+      c.previous ? h('span', { class: 'muted' }, ' · renewed') : null),
+    h('span', { class: 'cert-bar' }, fill));
+}
+function accessCell(c) {
+  return h('div', { class: 'access-cell' },
+    h('span', null, c.guest ? 'Guest · internet only' : 'Full access'),
+    c.suspended || c.tfa || c.static_ip ? h('span', { class: 'small muted' },
+      c.suspended ? [h('span', { class: 'dot amber' }), ' suspended'] : null,
+      c.suspended && (c.tfa || c.static_ip) ? ' · ' : null, c.tfa ? '2FA' : null,
+      c.tfa && c.static_ip ? ' · ' : null, c.static_ip || null) : null);
+}
+// "Send profile ▾": the ways to hand a valid client its profiles.
+function sendMenu(c, cls) {
+  if (c.state !== 'valid') return null;
+  const enc = encodeURIComponent(c.name);
+  return menuButton(['Send profile', h('span', { 'aria-hidden': 'true' }, ' ▾')], () => [
+    h('a', { class: 'btn', role: 'menuitem', href: `/api/clients/${enc}/ovpn`, download: c.name + '.ovpn' }, icon('download'), 'OpenVPN config'),
+    c.relay_available ? relayButton(c) : null,
+    h('button', { class: 'btn', role: 'menuitem', onClick: () => shareDialog(c.name, c.relay_available, c.xray_available) }, 'One-time link…'),
+    c.suspended ? null : h('button', { class: 'btn', role: 'menuitem', onClick: () => emailDialog(c.name, c.relay_available, c.xray_available) }, 'Email…'),
+    h('button', { class: 'btn', role: 'menuitem', onClick: () => telegramDialog(c.name) }, 'Telegram…')], cls);
+}
+// Saved views of the client list (filter, sort, search), listed in the sidebar.
+function savedViews() { try { return JSON.parse(localStorage.getItem('clients:views') || '[]') || []; } catch (_) { return []; } }
+function storeViews(list) { try { localStorage.setItem('clients:views', JSON.stringify(list)); } catch (_) {} drawSavedViews(); }
+function drawSavedViews() {
+  const box = $('#saved-views');
+  if (!box) return;
+  const list = savedViews();
+  box.hidden = !list.length;
+  setChildren(box, h('span', { class: 'side-label' }, 'Saved views'), list.map((v, i) => h('div', { class: 'saved-view' },
+    h('a', { href: '#/clients?view=' + i }, v.name),
+    h('button', { class: 'btn ghost sm', title: 'Forget this view', 'aria-label': 'Forget the view ' + v.name, onClick: () => storeViews(list.filter((_, j) => j !== i)) }, icon('x')))));
+}
+
 function clientsView(el) {
   const saved = (() => { try { return JSON.parse(localStorage.getItem('clients:view') || '{}') || {}; } catch (_) { return {}; } })();
-  const FILTERS = [['all', 'All'], ['online', 'Online'], ['vpn', 'On OpenVPN'], ['relay', 'On relay'], ['xray', 'On Xray'], ['valid', 'Valid'], ['expiring', 'Expiring'], ['revoked', 'Revoked']];
-  const SORTS = ['default', 'name', 'expires', 'seen', 'dl', 'ul', 'sessions'];
+  const MAIN = [['all', 'All'], ['online', 'Online'], ['expiring', 'Needs renewal'], ['never', 'Never connected'], ['guests', 'Guests'], ['suspended', 'Suspended']];
+  const MORE = [['vpn', 'On OpenVPN'], ['relay', 'On relay'], ['xray', 'On Xray'], ['valid', 'Valid'], ['revoked', 'Revoked or expired']];
+  const FILTERS = MAIN.concat(MORE);
+  const SORTS = ['default', 'name', 'expires', 'seen', 'traffic', 'dl', 'ul', 'sessions'];
   let rows = [], search = '', showInactive = false;
   let filter = FILTERS.some(f => f[0] === saved.filter) ? saved.filter : 'all';
   let sort = saved.sort && SORTS.includes(saved.sort.key) ? { key: saved.sort.key, asc: !!saved.sort.asc } : { key: 'default', asc: true };
+  const q = state.route.query || {};
+  const view = q.view !== undefined ? savedViews()[Number(q.view)] : null;
+  if (view) { filter = FILTERS.some(f => f[0] === view.filter) ? view.filter : 'all'; sort = view.sort || sort; search = view.search || ''; }
+  if (FILTERS.some(f => f[0] === q.filter)) filter = q.filter;
   const selected = new Set();
   const remember = () => { try { localStorage.setItem('clients:view', JSON.stringify({ filter, sort })); } catch (_) {} };
   const phone = window.matchMedia('(max-width: 640px)');
   const table = h('div');
   const count = h('span');
   const bulk = h('div', { class: 'bulk-bar', hidden: true });
-  const searchIn = h('input', { class: 'input search', placeholder: 'Search clients…', onInput: e => { search = e.target.value.toLowerCase(); draw(); } });
-  const filters = h('div', { class: 'seg' });
+  const searchIn = h('input', { class: 'input search', type: 'search', value: search, placeholder: 'Name, note or IP…', 'aria-label': 'Search clients', onInput: e => { search = e.target.value.toLowerCase(); draw(); } });
+  const filters = h('div', { class: 'chips', role: 'group', 'aria-label': 'Filter clients' });
+  const saveView = h('button', { class: 'btn sm ghost', onClick: async () => {
+    const name = h('input', { class: 'input', value: (FILTERS.find(f => f[0] === filter) || ['', ''])[1] + (search ? ' · ' + search : ''), maxlength: 40 });
+    const ok = await dialog({ title: 'Save this view', body: field('Name in the sidebar', name, 'Keeps the filter, the sort and the search. Stored in this browser only.'),
+      buttons: [{ label: 'Cancel', value: null }, { label: 'Save', cls: 'primary', value: true }] });
+    if (ok && name.value.trim()) { storeViews(savedViews().concat([{ name: name.value.trim(), filter, sort, search }])); toast('View saved in the sidebar', 'ok'); }
+  } }, 'Save view');
   el.append(topbar('Clients', count, searchIn, rangeControl(load), h('button', { class: 'btn primary', onClick: () => newClientDialog(load) }, icon('plus'), 'New client')),
-    h('div', { class: 'row', style: 'margin-bottom:12px' }, filters), bulk, h('section', { class: 'card' }, table));
+    h('div', { class: 'clients-tools' }, filters, h('div', { class: 'spacer' }), saveView),
+    bulk, h('section', { class: 'card' }, table));
   const onPhone = () => { if (table.isConnected) draw(); else phone.removeEventListener('change', onPhone); };
   phone.addEventListener('change', onPhone);
 
+  const via = (c, k) => (c.online_via || []).includes(k);
   const matches = {
-    all: () => true, online: c => c.online, vpn: c => (c.online_via || []).includes('vpn'), relay: c => (c.online_via || []).includes('relay'), xray: c => (c.online_via || []).includes('xray'),
+    all: () => true, online: c => c.online, vpn: c => via(c, 'vpn'), relay: c => via(c, 'relay'), xray: c => via(c, 'xray'),
     valid: c => c.state === 'valid', expiring: c => c.state === 'valid' && c.days_left !== null && c.days_left < 30,
-    revoked: c => c.state === 'revoked' || c.state === 'expired' };
+    never: c => c.state === 'valid' && !c.online && !c.total.last_seen, guests: c => c.state === 'valid' && c.guest,
+    suspended: c => c.state === 'valid' && c.suspended, revoked: c => c.state === 'revoked' || c.state === 'expired' };
   const inactive = c => c.state !== 'valid';
   const enc = c => encodeURIComponent(c.name);
+  const setFilter = k => { filter = k; remember(); draw(); };
 
   function drawFilters() {
-    filters.replaceChildren(...FILTERS.map(([k, l]) => {
-      const n = rows.filter(matches[k]).length;
-      return h('button', { class: k === filter ? 'active' : '', onClick: () => { filter = k; remember(); draw(); } }, l, k === 'all' ? null : h('span', { class: 'n' }, n));
-    }));
+    const pill = ([k, l]) => h('button', { class: 'chip-btn' + (k === filter ? ' active' : ''), 'aria-pressed': String(k === filter), onClick: () => setFilter(k) },
+      l, k === 'all' ? null : h('span', { class: 'n' }, rows.filter(matches[k]).length));
+    const extra = MORE.find(f => f[0] === filter);
+    filters.replaceChildren(...[...MAIN.map(pill), extra ? pill(extra) : null].filter(Boolean),
+      menuButton('+ Filter', () => MORE.map(f => h('button', { class: 'btn', role: 'menuitem', onClick: () => setFilter(f[0]) }, f[1], h('span', { class: 'muted' }, ' ' + rows.filter(matches[f[0]]).length))), 'chip-btn add'));
   }
   function activity(c) {
     if (!c.online) return h('span', { title: c.total.last_seen ? 'Last seen ' + fmtDateTime(c.total.last_seen) : '' }, c.total.last_seen ? fmtAgo(c.total.last_seen) : 'never');
-    return h('span', { class: 'activity' }, h('span', { class: 'ink2' }, h('span', { class: 'dot-live' }),
+    return h('span', { class: 'activity' }, h('span', { class: 'ink2' }, 'online · ',
       c.online_since ? fmtDur(Date.now() / 1000 - c.online_since) : c.relay_live ? `${fmtNum(c.relay_live.active)} conn.` : 'now'));
-  }
-  // Devices connected now, by kind, and the configs the client holds (relay devices and Xray keys share one number).
-  function devices(c) {
-    const d = c.devices || {}, k = d.configs || {}, tags = [];
-    if (d.vpn) {
-      const protos = [...new Set((c.sessions_live || []).map(s => s.proto).filter(Boolean))];
-      tags.push(h('span', { class: 'via-tag', title: `${d.vpn} OpenVPN connection${d.vpn === 1 ? '' : 's'} now, one per device` + (protos.length ? ` (${protos.join(', ')})` : '') }, `OpenVPN ${d.vpn}`));
-    }
-    if (d.relay) tags.push(h('span', { class: 'via-tag relay', title: `Apple relay devices with an open connection (${fmtNum((c.relay_live || {}).active || 0)} connections); an unbound profile counts once` }, `Relay ${d.relay}`));
-    if (d.xray) tags.push(h('span', { class: 'via-tag xray', title: 'Xray keys that 3x-ui reports online (recent traffic)' }, `Xray ${d.xray}`));
-    const used = (k.relay || 0) + (k.waiting || 0) + (k.xray || 0);
-    const held = [k.relay ? `${k.relay} relay` : '', k.waiting ? `${k.waiting} relay not installed` : '', k.xray ? `${k.xray} Xray` : ''].filter(Boolean).join(' · ');
-    return h('span', { class: 'devices' }, tags.length ? h('span', { class: 'row', style: 'gap:4px' }, tags) : h('span', { class: 'muted' }, 'none online'),
-      used ? h('span', { class: 'sub', title: 'Configs: Apple relay devices and Xray keys, one device each. OpenVPN is one profile for every device.' }, `${held} · ${used} of ${k.limit}`) : null);
-  }
-  function badges(c) {
-    return h('div', { class: 'row', style: 'gap:6px' }, stateBadge(c), c.suspended ? h('span', { class: 'badge plain expiring', title: 'Suspended: OpenVPN, the relay and Xray refuse it until resumed' }, 'suspended') : null,
-      c.tfa ? h('span', { class: 'badge plain', title: 'Two-factor authentication enabled' }, '2FA') : null,
-      c.guest ? h('span', { class: 'subnet', title: 'Guest: internet only, no LAN' }, 'guest') : c.static_ip ? h('span', { class: 'subnet', title: 'Static IP' }, c.static_ip) : null,
-      c.previous ? h('span', { class: 'badge plain expiring', title: 'Previous certificate still valid' }, 'renewed') : null);
   }
   function topSection(c) {
     const t = c.top_section;
     if (!t) return null;
     return h('span', { class: 'split', title: 'The podkop section with the most traffic in this period' }, `${t.section === '' ? 'direct' : t.section === '?' ? 'section unknown' : t.section} ${Math.round(t.share * 100)}%`);
   }
-  function download(c, cls) {
-    if (c.state !== 'valid') return null;
-    return menuButton([icon('download'), 'Download'], () => [
-      h('a', { class: 'btn', role: 'menuitem', href: `/api/clients/${enc(c)}/ovpn`, download: c.name + '.ovpn' }, icon('download'), 'OpenVPN config'),
-      relayButton(c),
-      h('button', { class: 'btn', role: 'menuitem', onClick: () => shareDialog(c.name, c.relay_available, c.xray_available) }, 'Share link…')], cls);
+  function trafficBox(c) {
+    const t = c.traffic, all = t.bytes_in + t.bytes_out;
+    return h('div', { class: 'traffic-cell', title: `↓ ${fmtBytes(t.bytes_out)} · ↑ ${fmtBytes(t.bytes_in)} · ${splitText(t, 'out')}` },
+      sparkline(c.spark), h('span', { class: 'num small ink2' }, all ? fmtBytes(all) : '—'), topSection(c));
+  }
+  const confirmAccess = async (names, guest) => confirmDialog(guest ? 'Make guests' : 'Give full access', `${names.join(', ')}: ${guest ? 'the internet only, no LAN' : 'the internet, your LAN and this server'}. Connected OpenVPN devices reconnect now, the relay follows within seconds.`, guest ? 'Make guests' : 'Give full access');
+  const confirmSuspend = async names => confirmDialog('Suspend', `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} disconnected now and cannot connect over OpenVPN, the relay or Xray until resumed. Profiles and keys are kept: resuming needs nothing new on the devices.`, 'Suspend', true);
+  const confirmRevoke = async names => confirmDialog('Revoke certificates', `${names.join(', ')} will be disconnected and can no longer connect, over OpenVPN or the relay. This cannot be undone.`, 'Revoke', true);
+  function moreMenu(c) {
+    const one = [c.name], path = `/api/clients/${enc(c)}`;
+    return menuButton(h('span', { 'aria-label': 'More actions for ' + c.name }, '⋯'), () => [
+      h('a', { class: 'btn', role: 'menuitem', href: '#/clients/' + enc(c) }, 'Open'),
+      c.state === 'valid' ? h('button', { class: 'btn', role: 'menuitem', onClick: async () => { if (await confirmAccess(one, !c.guest)) { await withToast(api(path + '/access', { method: 'PUT', body: { guest: !c.guest } }), 'Access changed'); load(); } } }, c.guest ? 'Give full access…' : 'Make guest…') : null,
+      c.state === 'valid' ? h('button', { class: 'btn', role: 'menuitem', onClick: async () => { if (c.suspended || await confirmSuspend(one)) { await withToast(api(path + '/suspend', { method: 'PUT', body: { suspended: !c.suspended } }), c.suspended ? 'Resumed' : 'Suspended'); load(); } } }, c.suspended ? 'Resume' : 'Suspend…') : null,
+      c.state !== 'revoked' ? h('button', { class: 'btn danger-text', role: 'menuitem', onClick: async () => { if (await confirmRevoke(one)) { await withToast(api(path + '/revoke', { method: 'POST', body: {} }), 'Certificate revoked'); load(); } } }, 'Revoke…') : null], 'sm ghost');
   }
   function check(c) {
     return h('input', { type: 'checkbox', class: 'pick', checked: selected.has(c.name), 'aria-label': 'Select ' + c.name,
-      onChange: e => { if (e.target.checked) selected.add(c.name); else selected.delete(c.name); drawBulk(); const all = table.querySelector('.pick-all'); if (all) all.checked = false; } });
+      onChange: e => { if (e.target.checked) selected.add(c.name); else selected.delete(c.name); e.target.closest('tr, .client-card').classList.toggle('picked', e.target.checked); drawBulk(); const all = table.querySelector('.pick-all'); if (all) all.checked = false; } });
   }
   async function each(names, label, call) {
     let done = 0; const failed = [];
@@ -247,71 +311,79 @@ function clientsView(el) {
     bulk.hidden = !picked.length;
     if (!picked.length) return;
     const valid = picked.filter(c => c.state === 'valid'), live = picked.filter(c => c.state !== 'revoked');
+    const renewable = picked.filter(c => c.state !== 'revoked' && !c.previous), suspendable = valid.filter(c => !c.suspended);
     const access = guest => async () => {
       const list = valid.filter(c => c.guest !== guest).map(c => c.name);
       if (!list.length) { toast(guest ? 'They are guests already' : 'They have full access already', 'ok'); return; }
-      if (await confirmDialog(guest ? 'Make guests' : 'Give full access', `${list.join(', ')}: ${guest ? 'the internet only, no LAN' : 'the internet, your LAN and this server'}. Connected OpenVPN devices reconnect now, the relay follows within seconds.`, guest ? 'Make guests' : 'Give full access'))
-        each(list, 'Access changed', name => api(`/api/clients/${encodeURIComponent(name)}/access`, { method: 'PUT', body: { guest } }));
+      if (await confirmAccess(list, guest)) each(list, 'Access changed', name => api(`/api/clients/${encodeURIComponent(name)}/access`, { method: 'PUT', body: { guest } }));
     };
-    bulk.replaceChildren(h('strong', null, `${picked.length} selected`),
+    const names = picked.map(c => c.name);
+    bulk.replaceChildren(h('strong', null, `${picked.length} selected`), h('span', { class: 'bulk-names' }, names.slice(0, 4).join(', ') + (names.length > 4 ? ' …' : '')), h('span', { class: 'spacer' }),
+      h('button', { class: 'btn sm', disabled: !renewable.length, title: 'A new certificate for the same key; the old one stays valid until you revoke it', onClick: async () => {
+        const list = renewable.map(c => c.name);
+        if (await confirmDialog('Renew certificates', `${list.join(', ')} get a new certificate for the same key. The previous certificates stay valid until you revoke them, so the clients keep working while you deliver the new profiles.`, 'Renew'))
+          each(list, 'Renewed', name => api(`/api/clients/${encodeURIComponent(name)}/renew`, { method: 'POST', body: {} }));
+      } }, 'Renew'),
       h('button', { class: 'btn sm', disabled: !valid.length, onClick: access(true) }, 'Make guest'),
       h('button', { class: 'btn sm', disabled: !valid.length, onClick: access(false) }, 'Give full access'),
-      h('button', { class: 'btn sm danger', disabled: !live.length, onClick: async () => {
+      h('button', { class: 'btn sm', disabled: !suspendable.length, onClick: async () => {
+        const list = suspendable.map(c => c.name);
+        if (await confirmSuspend(list)) each(list, 'Suspended', name => api(`/api/clients/${encodeURIComponent(name)}/suspend`, { method: 'PUT', body: { suspended: true } }));
+      } }, 'Suspend'),
+      h('button', { class: 'btn sm danger-fill', disabled: !live.length, onClick: async () => {
         const list = live.map(c => c.name);
-        if (await confirmDialog('Revoke certificates', `${list.join(', ')} will be disconnected and can no longer connect, over OpenVPN or the relay. This cannot be undone.`, 'Revoke', true))
-          each(list, 'Revoked', name => api(`/api/clients/${encodeURIComponent(name)}/revoke`, { method: 'POST', body: {} }));
-      } }, 'Revoke'),
+        if (await confirmRevoke(list)) each(list, 'Revoked', name => api(`/api/clients/${encodeURIComponent(name)}/revoke`, { method: 'POST', body: {} }));
+      } }, 'Revoke…'),
       h('button', { class: 'btn sm ghost', onClick: () => { selected.clear(); draw(); } }, 'Clear'));
   }
 
   const show = (...nodes) => table.replaceChildren(...nodes.filter(Boolean));
   function draw() {
-    const rl = rangeLabel(state.range);
     drawFilters();
     let list = rows.filter(c => {
       if (search && !(c.name.toLowerCase().includes(search) || (c.note || '').toLowerCase().includes(search) || (c.static_ip || '').includes(search))) return false;
       return matches[filter](c);
     });
-    const key = { name: c => c.name.toLowerCase(), expires: c => c.expires || 0, seen: c => c.online ? Infinity : c.total.last_seen || 0, dl: c => c.traffic.bytes_out, ul: c => c.traffic.bytes_in, sessions: c => c.total.sessions }[sort.key];
+    const key = { name: c => c.name.toLowerCase(), expires: c => c.expires || 0, seen: c => c.online ? Infinity : c.total.last_seen || 0,
+      traffic: c => c.traffic.bytes_in + c.traffic.bytes_out, dl: c => c.traffic.bytes_out, ul: c => c.traffic.bytes_in, sessions: c => c.total.sessions }[sort.key];
     if (key) list = list.slice().sort((a, b) => (key(a) > key(b) ? 1 : key(a) < key(b) ? -1 : 0) * (sort.asc ? 1 : -1));
     // Revoked and expired clients wait under one line, unless they are what was asked for.
     const fold = filter === 'all' && !search;
     const hiddenCount = fold ? list.filter(inactive).length : 0;
     if (fold && !showInactive) list = list.filter(c => !inactive(c));
     else if (fold) list = list.filter(c => !inactive(c)).concat(list.filter(inactive));
-    count.textContent = `${rows.filter(c => c.state === 'valid').length} valid · ${rows.filter(c => c.online).length} online · ${rows.filter(c => c.traffic.bytes_in + c.traffic.bytes_out > 0).length} with traffic ${rl === 'all' ? 'ever' : rl} · ${rows.length} total`;
+    const gone = rows.filter(inactive).length;
+    count.textContent = `${rows.filter(c => c.state === 'valid').length} valid · ${rows.filter(c => c.online).length} online` + (gone ? ` · ${gone} revoked or expired` + (fold && !showInactive ? ' (hidden)' : '') : '');
     drawBulk();
     const more = hiddenCount ? h('button', { class: 'fold', onClick: () => { showInactive = !showInactive; draw(); } },
-      showInactive ? 'Hide revoked and expired' : `Show ${hiddenCount} inactive (revoked or expired)`) : null;
+      showInactive ? 'Hide revoked and expired' : `Show ${hiddenCount} revoked or expired`) : null;
     if (!list.length) { show(h('div', { class: 'empty' }, rows.length ? (more ? 'No active clients' : 'No clients match') : 'No clients yet - create the first one'), more); return; }
     const open = c => e => { if (!e.target.closest('button,a,input,label')) go('#/clients/' + enc(c)); };
+    const nameBlock = c => h('div', { class: 'name-cell' }, h('a', { class: 'client-link', href: '#/clients/' + enc(c) }, h('span', { class: 'dot ' + (c.online ? 'ok' : 'off') }), c.name), c.note ? h('span', { class: 'sub' }, c.note) : null);
     if (phone.matches) {
       show(h('div', { class: 'client-cards' }, list.map(c => h('div', { class: 'client-card' + (inactive(c) ? ' inactive' : ''), onClick: open(c) },
-        h('div', { class: 'cc-h' }, check(c), h('div', { class: 'name-cell' }, c.name, c.note ? h('span', { class: 'sub' }, c.note) : null), download(c)),
-        h('div', { class: 'cc-b' }, badges(c), h('span', { class: 'small' }, activity(c))),
-        h('div', { class: 'cc-d small' }, devices(c)),
-        h('div', { class: 'cc-t' }, sparkline(c.spark),
-          h('span', { class: 'num', title: splitText(c.traffic, 'out') }, '↓ ' + fmtBytes(trafficOf(c.traffic, 'out'))),
-          h('span', { class: 'num', title: splitText(c.traffic, 'in') }, '↑ ' + fmtBytes(trafficOf(c.traffic, 'in'))), topSection(c))))), more);
+        h('div', { class: 'cc-h' }, check(c), nameBlock(c), sendMenu(c), moreMenu(c)),
+        h('div', { class: 'cc-b' }, channelChips(c), h('span', { class: 'small' }, activity(c))),
+        h('div', { class: 'cc-b small' }, accessCell(c), certCell(c)),
+        h('div', { class: 'cc-t' }, trafficBox(c))))), more);
       return;
     }
-    const th = (label, k, cls) => h('th', { class: (cls || '') + (k ? ' sortable' : '') + (sort.key === k ? ' sorted' + (sort.asc ? ' asc' : '') : ''), onClick: k ? () => { sort = { key: k, asc: sort.key === k ? !sort.asc : k === 'name' }; remember(); draw(); } : null }, label);
+    const th = (label, k, cls) => h('th', { class: (cls || '') + (k ? ' sortable' : '') + (sort.key === k ? ' sorted' + (sort.asc ? ' asc' : '') : ''), 'aria-sort': sort.key === k ? (sort.asc ? 'ascending' : 'descending') : null,
+      onClick: k ? () => { sort = { key: k, asc: sort.key === k ? !sort.asc : k === 'name' }; remember(); draw(); } : null }, label);
     const pickAll = h('input', { type: 'checkbox', class: 'pick pick-all', 'aria-label': 'Select all shown', checked: list.length > 0 && list.every(c => selected.has(c.name)),
       onChange: e => { list.forEach(c => e.target.checked ? selected.add(c.name) : selected.delete(c.name)); draw(); } });
     show(h('div', { class: 'table-wrap' }, h('table', { class: 'tbl clients' },
-      h('thead', null, h('tr', null, h('th', { class: 'pick-cell' }, pickAll), th('Name', 'name'), th('Status'), th('Expires', 'expires'), th('Activity', 'seen'), th('Devices'),
-        th('Traffic · ' + rl), th('Download', 'dl', 'r'), th('Upload', 'ul', 'r'), th('Sessions', 'sessions', 'r'), h('th', null))),
+      h('thead', null, h('tr', null, h('th', { class: 'pick-cell' }, pickAll), th('Client', 'name'), th('Channels'), th('Access'), th('Certificate', 'expires'), th('Last seen', 'seen'),
+        th('Traffic · ' + rangeLabel(state.range), 'traffic'), h('th', { class: 'r' }, h('span', { class: 'sr-only' }, 'Actions')))),
       h('tbody', null, list.map(c => h('tr', { class: 'clickable' + (inactive(c) ? ' inactive' : '') + (selected.has(c.name) ? ' picked' : ''), onClick: open(c) },
         h('td', { class: 'pick-cell' }, check(c)),
-        h('td', { class: 'name-cell' }, c.name, c.note ? h('span', { class: 'sub' }, c.note) : null),
-        h('td', null, badges(c)),
-        h('td', { class: 'num' }, c.expires ? [fmtDate(c.expires), h('span', { class: 'muted small' }, ' · ' + fmtDays(c.days_left))] : '—'),
-        h('td', null, activity(c)),
-        h('td', { class: 'devices-cell' }, devices(c)),
-        h('td', { class: 'spark-cell' }, sparkline(c.spark), topSection(c)),
-        trafficCell(c.traffic, 'out'), trafficCell(c.traffic, 'in'),
-        h('td', { class: 'r num', title: `All time: ${fmtNum(c.total.vpn_visits)} OpenVPN visits (${fmtNum(c.total.vpn_connections)} connections) · ${fmtNum(c.total.relay_sessions)} relay sessions` }, fmtNum(c.total.sessions)),
-        h('td', { class: 'actions' }, download(c))))))), more);
+        h('td', null, nameBlock(c)),
+        h('td', null, channelChips(c)),
+        h('td', null, accessCell(c)),
+        h('td', { class: 'cert-cell' }, certCell(c)),
+        h('td', { class: 'nowrap' }, activity(c)),
+        h('td', { class: 'spark-cell' }, trafficBox(c)),
+        h('td', { class: 'actions' }, sendMenu(c), moreMenu(c))))))), more);
   }
   async function load() {
     table.classList.add('loading');

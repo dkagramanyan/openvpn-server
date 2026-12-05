@@ -285,6 +285,7 @@ function render() {
   connectStream();
   app.append(sidebar(), h('main', { class: 'main', id: 'view' }));
   drawAttentionPill();
+  drawSavedViews();
   if (!state.attentionTimer) { loadAttention(); state.attentionTimer = setInterval(loadAttention, 60000); }
   renderView();
 }
@@ -302,6 +303,7 @@ function sidebar() {
       state.user.xui_url ? h('a', { href: state.user.xui_url, target: '_blank', rel: 'noopener', title: 'The 3x-ui panel (Xray), in a new tab' }, icon('server'), h('span', { class: 'label' }, '3x-ui ↗')) : null,
       link('server', 'Server', 'server'),
       link('settings', 'Settings', 'settings')),
+    h('div', { class: 'saved-views', id: 'saved-views', hidden: true }),
     h('div', { class: 'sidebar-foot' },
       h('span', { class: 'status-dot' + (live && live.connected ? ' on' : ''), id: 'mgmt-dot' }),
       h('span', { class: 'grow', id: 'mgmt-text' }, live ? (live.connected ? (shortVer(live.version) || 'OpenVPN') : 'OpenVPN unreachable') : 'connecting…'),
