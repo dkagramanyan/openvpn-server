@@ -5,19 +5,19 @@ cd /srv/openvpn
 
 say()  { printf '\n== %s\n' "$*"; }
 fail() { printf '\nFAILED: %s\n' "$*" >&2; docker compose logs --tail 40 2>&1 | sed 's/^/    /' >&2; exit 1; }
-api()  { docker exec -i openvpn-ui python - "$@" < tests/e2e/api.py; }
+api()  { docker exec -i access-web python - "$@" < tests/e2e/api.py; }
 
 NET=172.30.0          # clients; the server is reached at its gateway
 [ -c /dev/net/tun ] || { mkdir -p /dev/net; mknod /dev/net/tun c 10 200; }
-docker tag openvpn-server:e2e openvpn-server:local
-docker tag openvpn-ui:e2e openvpn-ui:local
-docker tag openvpn-apple-relay:e2e openvpn-apple-relay:local
+docker tag access-openvpn:e2e access-openvpn:local
+docker tag access-web:e2e access-web:local
+docker tag access-relay:e2e access-relay:local
 docker network create --subnet $NET.0/24 e2e >/dev/null
 
 # No relay TLS files: the default HTTP/2 backend must start without them.
 
 printf 'OPENVPN_ADMIN_PASSWORD=e2e-password\nOVPN_PUBLIC_HOST=%s\n' "$NET.1" > .env
-setup_env() { docker run --rm -v /srv/openvpn:/etc/openvpn --entrypoint python openvpn-ui:local /etc/openvpn/scripts/setup-env.py; }
+setup_env() { docker run --rm -v /srv/openvpn:/etc/openvpn --entrypoint python access-web:local /etc/openvpn/scripts/setup-env.py; }
 
 say "The state lives in data/; without it nothing starts"
 setup_env >/dev/null           # passwords in .env, and data/ with the folders Compose mounts
@@ -61,7 +61,7 @@ client() {
     name=$1 ip=$2 profile=$3; shift 3
     docker rm -f "$name" >/dev/null 2>&1 || true
     docker run -d --name "$name" --network e2e --ip "$ip" --privileged -v "/srv/e2e/$profile:/profile.ovpn:ro" \
-        --entrypoint sh openvpn-server:local -c \
+        --entrypoint sh access-openvpn:local -c \
         'mkdir -p /dev/net; [ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200; exec openvpn --config /profile.ovpn --mssfix 0 "$@"' \
         sh "$@" >/dev/null
     for _ in $(seq 40); do
@@ -75,7 +75,7 @@ client() {
 turned_away() {
     docker rm -f "$1" >/dev/null 2>&1 || true
     docker run -d --name "$1" --network e2e --ip "$2" --privileged -v "/srv/e2e/$3:/profile.ovpn:ro" \
-        --entrypoint sh openvpn-server:local -c \
+        --entrypoint sh access-openvpn:local -c \
         'mkdir -p /dev/net; [ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200; exec openvpn --config /profile.ovpn' >/dev/null
     for _ in $(seq 40); do
         docker exec "$1" ip -4 addr show tun0 2>/dev/null | has 'inet 10\.8\.0\.' && fail "client $1 was let in"
@@ -90,7 +90,7 @@ reaches()  { docker exec "$1" wget -qO /dev/null -T 4 "http://$2/" 2>/dev/null; 
 fw()       { docker exec openvpn iptables "$@"; }
 
 say "Migrate an existing SQLite deployment to PostgreSQL"
-docker run --rm -i -v /srv/openvpn/data:/etc/openvpn -v /srv/openvpn/services/web/tests:/tests:ro -e PYTHONPATH=/tests --entrypoint python openvpn-ui:local - <<'PYCODE'
+docker run --rm -i -v /srv/openvpn/data:/etc/openvpn -v /srv/openvpn/services/web/tests:/tests:ro -e PYTHONPATH=/tests --entrypoint python access-web:local - <<'PYCODE'
 import sqlite3
 from pathlib import Path
 from app.auth import hash_password
@@ -104,14 +104,14 @@ with sqlite3.connect(path) as db:
 PYCODE
 LEGACY_HASH=$(sha256sum data/db/openvpn-ui.db)
 docker compose up -d --wait postgres
-docker compose run --rm --no-deps --entrypoint python openvpn-ui -m app.migrate_db import
+docker compose run --rm --no-deps --entrypoint python web -m app.migrate_db import
 [ "$LEGACY_HASH" = "$(sha256sum data/db/openvpn-ui.db)" ] || fail "migration modified the legacy source"
 
 say "Start the service"
 # Connection accounting is a host setting: here the Docker-in-Docker container is the host.
 sysctl -q -w net.netfilter.nf_conntrack_acct=1 net.netfilter.nf_conntrack_timestamp=1
 up
-docker exec openvpn-ui python -c "from app.core import db; assert db.get_setting('legacy-preserved') == 'yes'; assert db.get_setting('migration:legacy_sqlite')"
+docker exec access-web python -c "from app.core import db; assert db.get_setting('legacy-preserved') == 'yes'; assert db.get_setting('migration:legacy_sqlite')"
 docker exec openvpn iptables -t mangle -S OVPN-MSS | has 'set-mss 1320' || fail "no MSS clamp in the firewall"
 
 say "Create clients"
@@ -124,7 +124,7 @@ grep -v ' udp$' /srv/e2e/alice.ovpn > /srv/e2e/alice-tcp.ovpn      # the TCP fal
 grep -c '^remote ' /srv/e2e/alice.ovpn | has -x 2 || fail "the profile should list a UDP and a TCP remote"
 
 # A web server behind a published port: reached through the tunnel, its traffic is forwarded.
-docker run -d --name web -p 8000:8000 --entrypoint python openvpn-ui:local -m http.server 8000 >/dev/null
+docker run -d --name web -p 8000:8000 --entrypoint python access-web:local -m http.server 8000 >/dev/null
 TARGET=$(ip -4 -o addr show eth0 | awk '{print $4}' | cut -d/ -f1)
 
 say "alice over UDP: traffic through the tunnel, then a clean exit"
@@ -169,10 +169,10 @@ for net in home:192.0.2 routed:203.0.113; do
     docker network create -o com.docker.network.bridge.gateway_mode_ipv4=nat-unprotected \
         --subnet "${net#*:}.0/24" "${net%%:*}" >/dev/null
     docker run -d --name "web-${net%%:*}" --network "${net%%:*}" --ip "${net#*:}.10" --entrypoint python \
-        openvpn-ui:local -m http.server 8000 >/dev/null
+        access-web:local -m http.server 8000 >/dev/null
 done
 # The internet: a public address behind a router on the home LAN, so not one of the server's own networks.
-docker run -d --name web-inet --network home --ip 192.0.2.11 --cap-add NET_ADMIN --entrypoint sh openvpn-ui:local \
+docker run -d --name web-inet --network home --ip 192.0.2.11 --cap-add NET_ADMIN --entrypoint sh access-web:local \
     -c 'ip addr add 198.51.100.10/32 dev eth0 && { python -m http.server 443 & exec python -m http.server 8000; }' >/dev/null
 ip route add 198.51.100.0/24 via 192.0.2.11
 iptables -S DOCKER-USER | sed -n 2p | has OVPN-FORWARD || fail "the guest rules do not run first"
@@ -263,7 +263,7 @@ done
 fw -S OVPN-INPUT | has DROP && fw -t nat -S OVPN-NAT | has MASQUERADE || fail "the firewall was not restored"
 docker exec openvpn test -e /tmp/openvpn-leases/10.8.0.200 && fail "the stale lease was not released"
 docker exec openvpn test -e /tmp/openvpn-leases/10.8.0.100 || fail "the lease of a connected client was released"
-[ "$(docker inspect -f '{{.RestartCount}}' openvpn-ui)" = 0 ] || fail "the UI restarted itself"
+[ "$(docker inspect -f '{{.RestartCount}}' access-web)" = 0 ] || fail "the UI restarted itself"
 
 say "The ends of the clients' connections are recorded with their bytes"
 # A closed TCP connection is forgotten (and reported) after TIME_WAIT, up to two minutes.
@@ -291,8 +291,8 @@ say "Backups: the UI's archive and the script's directory copy"
 api backup
 ARCHIVE=data/$(cd data && ls backups/openvpn-backup-*.tar.gz | tail -1)     # the first one was written by the daily task
 [ "$(ls data/backups | wc -l)" -ge 2 ] || fail "the daily backup task wrote no archive"
-docker exec -i openvpn-ui bash -s -- -y -b /etc/openvpn /etc/openvpn/.test-directory-backup < scripts/backup.sh | sed 's/^/    /'
-docker cp openvpn-ui:/etc/openvpn/.test-directory-backup /srv/copy
+docker exec -i access-web bash -s -- -y -b /etc/openvpn /etc/openvpn/.test-directory-backup < scripts/backup.sh | sed 's/^/    /'
+docker cp access-web:/etc/openvpn/.test-directory-backup /srv/copy
 rm -rf data/.test-directory-backup
 [ -s /srv/copy/db/openvpn-ui.pgdump ] || fail "the directory backup has no clean database copy"
 [ -f /srv/copy/pki/private/ca.key ] && [ -d /srv/copy/guests ] || fail "the directory backup is incomplete"
@@ -304,12 +304,12 @@ docker logs --tail 5 openvpn 2>&1 | has 'OpenVPN stopped (exit code 0)' && [ "$(
     || fail "a stop signal did not shut OpenVPN down cleanly"
 docker compose down -v 2>&1 | sed 's/^/    /'
 rm -rf data/pki/* data/clients/* data/staticclients/* data/guests data/db/openvpn-ui.db* data/config/management.pw .env
-restore() { docker run --rm -v /srv:/srv --entrypoint bash openvpn-server:local /srv/openvpn/scripts/backup.sh -y -r /srv/openvpn "$1" | sed 's/^/    /'; }
+restore() { docker run --rm -v /srv:/srv --entrypoint bash access-openvpn:local /srv/openvpn/scripts/backup.sh -y -r /srv/openvpn "$1" | sed 's/^/    /'; }
 restore /srv/openvpn/no-such-backup && fail "a restore from nothing must not succeed"
 restore "/srv/openvpn/$ARCHIVE"
 [ -f .env ] && [ -f data/pki/private/ca.key ] && [ -d data/guests ] || fail "the restore left files missing"
 docker compose up -d --wait postgres
-docker compose run --rm --no-deps --entrypoint python openvpn-ui -m app.migrate_db import
+docker compose run --rm --no-deps --entrypoint python web -m app.migrate_db import
 up
 api summary > /srv/e2e/after.json
 cmp /srv/e2e/before.json /srv/e2e/after.json || { cat /srv/e2e/before.json /srv/e2e/after.json; fail "clients or history differ after the restore"; }
@@ -320,13 +320,13 @@ docker exec alice-phone wget -qO- -T 10 http://10.8.0.1:8080/healthz | has ok ||
 docker stop -t 10 alice-phone >/dev/null
 
 say "Encrypted backups"
-docker run --rm -v /srv/e2e:/k --entrypoint age-keygen openvpn-ui:local -o /k/backup-key.txt 2>/dev/null
+docker run --rm -v /srv/e2e:/k --entrypoint age-keygen access-web:local -o /k/backup-key.txt 2>/dev/null
 echo "OVPN_BACKUP_RECIPIENT=$(grep -o 'age1[a-z0-9]*' /srv/e2e/backup-key.txt)" >> .env
 up
 api backup
 SEALED=data/$(cd data && ls backups/openvpn-backup-*.tar.gz.age | tail -1)
 gzip -t "$SEALED" 2>/dev/null && fail "the archive is not encrypted"
-restore_to() { docker run --rm -v /srv:/srv --entrypoint bash openvpn-ui:local /srv/openvpn/scripts/backup.sh -y "$@" 2>&1 | sed 's/^/    /'; }
+restore_to() { docker run --rm -v /srv:/srv --entrypoint bash access-web:local /srv/openvpn/scripts/backup.sh -y "$@" 2>&1 | sed 's/^/    /'; }
 restore_to -r /srv/unsealed "/srv/openvpn/$SEALED" && fail "an encrypted archive must not open without the key"
 mkdir -p /srv/unsealed
 restore_to -i /srv/e2e/backup-key.txt -r /srv/unsealed "/srv/openvpn/$SEALED"
@@ -336,7 +336,7 @@ cmp data/pki/private/ca.key /srv/unsealed/pki/private/ca.key || fail "the decryp
 say "A first start that was interrupted after the CA was built"
 docker compose down 2>&1 | sed 's/^/    /'
 rm -rf data/pki/* data/config/management.pw
-docker run --rm -v /srv/openvpn/data:/etc/openvpn -w /etc/openvpn --entrypoint bash openvpn-server:local -c '
+docker run --rm -v /srv/openvpn/data:/etc/openvpn -w /etc/openvpn --entrypoint bash access-openvpn:local -c '
     export EASYRSA_BATCH=1
     EASYRSA_PKI=/tmp/pki /usr/share/easy-rsa/easyrsa init-pki >/dev/null && cp -a /tmp/pki/. pki/ && cp config/easy-rsa.vars pki/vars
     EASYRSA_PKI=/etc/openvpn/pki /usr/share/easy-rsa/easyrsa build-ca nopass >/dev/null 2>&1'

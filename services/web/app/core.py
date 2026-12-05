@@ -11,7 +11,7 @@ from .mgmt import Management
 from .settings import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-log = logging.getLogger("openvpn-ui")
+log = logging.getLogger("access")
 
 COOKIE = "ovpn_session"
 STARTED = time.time()

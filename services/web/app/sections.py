@@ -33,7 +33,7 @@ from typing import Any, Callable
 
 from .settings import settings
 
-log = logging.getLogger("openvpn-ui.sections")
+log = logging.getLogger("access.sections")
 
 FAKEIP = ipaddress.ip_network("198.18.0.0/15")
 DIRECT, UNKNOWN = "", "?"
@@ -93,7 +93,7 @@ def router_command() -> str | None:
         return None
     keys = "/etc/dropbear/authorized_keys"
     return (f"sed -i '/ {KEY_COMMENT}$/d' {keys} 2>/dev/null; echo '{line}' >> {keys} && chmod 600 {keys} "
-            "&& echo 'key added: press Test in the OpenVPN UI'")
+            "&& echo 'key added: press Test in the web UI'")
 
 
 def create_key(replace: bool = False) -> str:

@@ -34,7 +34,7 @@ car ip addr add $NET.201/24 dev $CI
 car iptables -t nat -A POSTROUTING -o $CI -j SNAT --to-source $NET.200
 for name in fiona gina; do
     docker run -d --name "phone-$name" --network mobile --privileged --sysctl net.ipv6.conf.all.disable_ipv6=0 \
-        -v $OUT:/parity:ro --entrypoint sh openvpn-server:local -c \
+        -v $OUT:/parity:ro --entrypoint sh access-openvpn:local -c \
         'ip route replace default via '$MOB.2'; mkdir -p /dev/net; [ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200
          exec openvpn --config /parity/$0.ovpn' "$name" >/dev/null
 done

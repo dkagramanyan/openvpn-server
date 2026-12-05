@@ -1,8 +1,8 @@
 #!/bin/sh
 # Entry point of the xui service (3x-ui). The panel listens on XUI_LISTEN (127.0.0.1 by
 # default; the web UI serves it at its path to trusted networks). On the first start it gets a random login and base path (printed once), its
-# subscription server is switched off, and an API token for the OpenVPN UI goes to
-# /etc/x-ui/openvpn-ui.json (./xui/openvpn-ui.json, mode 600).
+# subscription server is switched off, and an API token for the web UI goes to
+# /etc/x-ui/openvpn-ui.json (data/xui/openvpn-ui.json, mode 600).
 set -eu
 cd /app
 ./x-ui setting -listenIP "${XUI_LISTEN:-127.0.0.1}" >/dev/null
@@ -14,7 +14,7 @@ if [ ! -s "$STATE" ]; then
     pass="$(random 18)"
     base="/$(random 9)/"
     ./x-ui setting -username "$user" -password "$pass" -webBasePath "$base" >/dev/null
-    # The subscription server listens on every address and the OpenVPN UI does not use it:
+    # The subscription server listens on every address and the web UI does not use it:
     # off at first start (it can be switched on again in the panel).
     python3 -c "
 import sqlite3

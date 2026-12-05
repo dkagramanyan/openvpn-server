@@ -28,7 +28,7 @@ case "$TLS_DIR" in /*) ;; *) TLS_DIR="$PWD/${TLS_DIR#./}" ;; esac
 case "${1:-}" in
 up)
     host
-    docker build -q -f services/relay/Dockerfile -t openvpn-apple-relay:device-test .
+    docker build -q -f services/relay/Dockerfile -t access-relay:device-test .
     docker build -q -t openvpn-relay-device-test:local tests/iphone
     docker rm -f "$RELAY" "$ACME" >/dev/null 2>&1 || true
     docker run -d --name "$RELAY" --network host --read-only --tmpfs /tmp --cap-drop ALL \
@@ -39,7 +39,7 @@ up)
         -e RELAY_AUTH_URL=http://127.0.0.1:8447/api/relay/authorize \
         -e RELAY_NETWORK_CONFIG=/etc/relay-network/proxies.conf \
         -v "$TLS_DIR:/tls:ro" -v "$PWD/data/config/network:/etc/relay-network:ro" \
-        openvpn-apple-relay:device-test >/dev/null
+        access-relay:device-test >/dev/null
     docker run -d --name "$ACME" --network host --read-only --tmpfs /tmp --cap-drop ALL \
         --security-opt no-new-privileges:true \
         -v "$TLS_DIR:/tls:ro" -v "$VOLUME:/state" \

@@ -76,7 +76,7 @@ def check_devices(fixture, folder, prefix, network, relay, address, origin, cont
     direct = prefix + "-relay-direct"
     command("docker", "run", "-d", "--name", direct, "--network", "container:" + relay, "-v", f"{tls_dir}:/tls:ro",
             "-e", "RELAY_TRANSPORT=http2+http3", "-e", "RELAY_BIND=:8453", "-e", "RELAY_HTTP2_TLS_BIND=:8453",
-            "-e", "RELAY_HTTP2_BIND=127.0.0.1:8454", "-e", "RELAY_ADMIN_BIND=127.0.0.1:8456", "openvpn-apple-relay:relay-test")
+            "-e", "RELAY_HTTP2_BIND=127.0.0.1:8454", "-e", "RELAY_ADMIN_BIND=127.0.0.1:8456", "access-relay:relay-test")
     containers.append(direct)
     for _ in range(30):
         ready = subprocess.run(["docker", "exec", relay, "wget", "-qO-", "http://127.0.0.1:8456/readyz"], capture_output=True)
@@ -180,7 +180,7 @@ def main():
         container_dsn = "postgresql://openvpn:" + app_password + "@postgres/openvpn"
         policy_dsn = "postgresql://relay_policy:" + policy_password + "@postgres/openvpn"
         relay = run("relay", "-p", "127.0.0.1::8080", "-e", "RELAY_TRUSTED_PROXIES=" + subnet,
-                    "openvpn-apple-relay:relay-test")
+                    "access-relay:relay-test")
         (folder / "dynamic.yml").write_text('''tcp:
   routers:
     relay:
@@ -221,13 +221,13 @@ tls:
         run("signer", "-v", f"{folder}:/fixture:ro", "-e", "PROFILE_SIGNER_ACME=/fixture/acme.json",
             "-e", "SSL_CERT_FILE=/fixture/identity/ca.pem", "-e", "PROFILE_SIGNER_HOSTNAME=localhost",
             "-e", "PROFILE_SIGNER_RELAY_URL=" + origin, "-e", "PROFILE_SIGNER_TOKEN=" + signing_token,
-            "openvpn-profile-signer:relay-test")
+            "access-signer:relay-test")
         # UI and relay share a network namespace, matching production host networking.
         ui_name = prefix + "-ui"
         command("docker", "run", "-d", "--name", ui_name, "--restart", "unless-stopped", "--network", "container:" + relay,
                 "-v", f"{fixture.TMP}:/etc/openvpn", "-v", f"{folder}:/fixture:ro",
                 "-e", "SSL_CERT_FILE=/fixture/identity/ca.pem", "-e", "MGMT_PORT=1", "-e", "OVPN_BACKUP_KEEP=0",
-                "-e", "OVPN_DATABASE_URL=" + container_dsn, "-e", "OPENVPN_ADMIN_PASSWORD=" + password, "openvpn-ui:relay-test")
+                "-e", "OVPN_DATABASE_URL=" + container_dsn, "-e", "OPENVPN_ADMIN_PASSWORD=" + password, "access-web:relay-test")
         containers.append(ui_name)
         api_url = "http://127.0.0.1:" + published(relay, 8080)
         client = build_opener(ProxyHandler({}), HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -253,7 +253,7 @@ tls:
                 "-v", f"{fixture.TMP}/config/network:/etc/openvpn/config/network:ro",
                 "--tmpfs", "/etc/openvpn/pki/private:mode=0700", "--tmpfs", "/etc/openvpn/pki/renewed:mode=0700",
                 "--tmpfs", "/etc/openvpn/pki/revoked:mode=0700", "--read-only", "--tmpfs", "/tmp",
-                "-e", "OVPN_DATABASE_URL=" + policy_dsn, "openvpn-ui:relay-test", "python", "-m", "app.policy_server")
+                "-e", "OVPN_DATABASE_URL=" + policy_dsn, "access-web:relay-test", "python", "-m", "app.policy_server")
         containers.append(policy_name)
         for _ in range(30):
             health = subprocess.run(["docker", "exec", relay, "wget", "-qO-", "http://127.0.0.1:8446/readyz"], capture_output=True)
@@ -394,7 +394,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args): pass
 HTTPServer(("0.0.0.0", 8089), Handler).serve_forever()
 ''')
-        streamer = run("streamer", "-v", f"{folder}:/fixture:ro", "--entrypoint", "python", "openvpn-ui:relay-test", "/fixture/stream.py")
+        streamer = run("streamer", "-v", f"{folder}:/fixture:ro", "--entrypoint", "python", "access-web:relay-test", "/fixture/stream.py")
         stream_address = json.loads(command("docker", "inspect", streamer))[0]["NetworkSettings"]["Networks"][network]["IPAddress"]
         for _ in range(30):
             probe = subprocess.run(["docker", "exec", streamer, "python", "-c", "import socket; socket.create_connection(('127.0.0.1',8089),timeout=1).close()"], capture_output=True)
@@ -422,7 +422,7 @@ HTTPServer(("0.0.0.0", 8089), Handler).serve_forever()
         metrics = command("docker", "exec", relay, "wget", "-qO-", "http://127.0.0.1:8446/metrics")
         assert "relay_authorization_checks_total" in metrics and token not in metrics and "alice" not in metrics
         # Independent policy sees role changes even while the UI is down.
-        command("docker", "run", "--rm", "-v", f"{fixture.TMP}:/fixture", "--entrypoint", "sh", "openvpn-ui:relay-test", "-c", "touch /fixture/guests/alice")
+        command("docker", "run", "--rm", "-v", f"{fixture.TMP}:/fixture", "--entrypoint", "sh", "access-web:relay-test", "-c", "touch /fixture/guests/alice")
         time.sleep(2)
         denied = subprocess.run([*curl, destination], capture_output=True)
         assert denied.returncode != 0
@@ -431,7 +431,7 @@ HTTPServer(("0.0.0.0", 8089), Handler).serve_forever()
         state = json.loads(command("docker", "exec", relay, "wget", "-qO-", "http://127.0.0.1:8446/status"))
         assert any(e["reason"] == "access_revoked" for e in state["events"])
         assert any(e["guest"] and e["reason"] == "destination_denied" and e["target"].endswith(":8085") for e in state["events"])
-        command("docker", "run", "--rm", "-v", f"{fixture.TMP}:/fixture", "--entrypoint", "sh", "openvpn-ui:relay-test", "-c", "rm /fixture/guests/alice")
+        command("docker", "run", "--rm", "-v", f"{fixture.TMP}:/fixture", "--entrypoint", "sh", "access-web:relay-test", "-c", "rm /fixture/guests/alice")
         time.sleep(2)
         assert command(*[x for x in curl if x != "--fail"], destination).startswith("{}")
         command("docker", "stop", "-t", "2", policy_name)
@@ -475,7 +475,7 @@ HTTPServer(("0.0.0.0", 8089), Handler).serve_forever()
         if fixture is not None:
             # Only the synthetic fixture: Docker created root-owned PKI directories.
             subprocess.run(["docker", "run", "--rm", "-v", f"{fixture.TMP}:/fixture", "--entrypoint", "sh",
-                            "openvpn-ui:relay-test", "-c", f"chown -R {os.getuid()}:{os.getgid()} /fixture"], capture_output=True)
+                            "access-web:relay-test", "-c", f"chown -R {os.getuid()}:{os.getgid()} /fixture"], capture_output=True)
             shutil.rmtree(fixture.TMP, ignore_errors=True)
 
 

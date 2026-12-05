@@ -12,7 +12,7 @@ import threading
 import urllib.request
 from typing import Callable
 
-log = logging.getLogger("openvpn-ui.watchdog")
+log = logging.getLogger("access.watchdog")
 
 
 # No proxy: Docker hands a configured HTTP proxy to every container, and a request for this

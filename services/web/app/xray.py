@@ -23,7 +23,7 @@ from . import configs, network, pki, relay
 from .pki import PkiError
 from .settings import settings
 
-log = logging.getLogger("openvpn-ui.xray")
+log = logging.getLogger("access.xray")
 
 MARK = "openvpn-ui"                 # comment of the 3x-ui clients this UI manages
 RULE_TAG = "openvpn-ui-no-lan"      # ruleTag of our routing rule in the Xray template

@@ -13,7 +13,7 @@ x-logging: &logging
 
 services:
   apple-relay:
-    image: openvpn-apple-relay:local
+    image: access-relay:local
     build: { context: ., dockerfile: services/relay/Dockerfile }
     network_mode: host
     depends_on:
@@ -96,7 +96,7 @@ services:
   # calls it at http://127.0.0.1:8085/internal/relay-sign with RELAY_PROFILE_SIGNING_TOKEN.
   # Start it with: docker compose --profile profile-signing up -d
   profile-signer:
-    image: openvpn-profile-signer:local
+    image: access-signer:local
     build: { context: ., dockerfile: services/signer/Dockerfile }
     profiles: [profile-signing]
     network_mode: host
@@ -120,11 +120,11 @@ services:
     logging: *logging
     restart: unless-stopped
 
-  # Xray through 3x-ui. The OpenVPN UI adds and removes the clients of the inbound chosen in
+  # Xray through 3x-ui. The web UI adds and removes the clients of the inbound chosen in
   # Settings → Xray; the inbound itself is made in the 3x-ui panel. Host network: inbounds bind
   # this host's ports and leave through it like OpenVPN clients.
   xui:
-    container_name: openvpn-xui
+    container_name: access-xui
     image: ghcr.io/mhsanaei/3x-ui:v3.11.0
     network_mode: host
     entrypoint: [/bin/sh, /opt/xui-start.sh]
@@ -144,7 +144,7 @@ services:
 
   openvpn:
     container_name: openvpn
-    image: openvpn-server:local
+    image: access-openvpn:local
     build: { context: ., dockerfile: services/openvpn/Dockerfile }
     # Host networking: OpenVPN binds the "port" from server.conf directly on the
     # host, sees the real client addresses, and creates tun0 plus its iptables
@@ -171,9 +171,9 @@ services:
     logging: *logging
     restart: unless-stopped
 
-  openvpn-ui:
-    container_name: openvpn-ui
-    image: openvpn-ui:local
+  web:
+    container_name: access-web
+    image: access-web:local
     # The UI image copies services/openvpn/bin/ and services/web/ from the repository root.
     build: { context: ., dockerfile: services/web/Dockerfile }
     # Also on the host network: OpenVPN's management interface listens on
@@ -221,12 +221,12 @@ services:
 
   # Independent evaluator: UI maintenance is not part of the relay data path.
   relay-policy:
-    image: openvpn-ui:local
+    image: access-web:local
     build: {context: ., dockerfile: services/web/Dockerfile}
     command: [python, -m, app.policy_server]
     network_mode: host
     depends_on:
-      openvpn-ui: {condition: service_healthy}
+      web: {condition: service_healthy}
     environment:
       OPENVPN_DIR: /etc/openvpn
       PGHOST: 127.0.0.1

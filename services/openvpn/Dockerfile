@@ -54,7 +54,7 @@ FROM alpine:${ALPINE_VERSION}
 
 ARG OPENVPN_VERSION
 ARG EASYRSA_VERSION
-LABEL org.opencontainers.image.title="openvpn-server" \
+LABEL org.opencontainers.image.title="access-openvpn" \
       org.opencontainers.image.description="OpenVPN ${OPENVPN_VERSION} server with easy-rsa ${EASYRSA_VERSION}" \
       org.opencontainers.image.source="https://github.com/dkagramanyan/openvpn-server"
 

@@ -1,6 +1,44 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 4.0.0 - 2026-12-06
+
+The repository is restructured as one access service. Behaviour, the API, the
+web pages, `.env` and installed profiles are unchanged; the layout of the
+checkout and the names of the images and the web service change. See README,
+*Upgrading to 4.0*.
+
+* **The server's state moves into `data/`** (PKI, profiles, `server.conf`,
+  `config/`, 3x-ui, the relay certificate, logs, backups), mounted at
+  `/etc/openvpn` as before. Compose refuses to start without `data/` instead
+  of creating empty folders. `scripts/move-to-data.py` moves a 3.x server's
+  state (stack stopped, before `git pull`; never overwrites, can be re-run),
+  points `APPLE_RELAY_TLS_DIR` to `./data/relay-tls` and keeps the Compose
+  project of the database volume (`COMPOSE_PROJECT_NAME`).
+* **Code moves into `services/`** (`openvpn`, `web`, `relay`, `signer`,
+  `relay-cert`, `xui`, `postgres`) and **host scripts into `scripts/`**
+  (`setup-env.py`, `move-to-data.py`, `backup.sh`, `upgrade.sh` (was
+  `bin/upgrade-relay.sh`), `recover-checkout.py`, `relay-capture.sh`,
+  `export-relay-cert.py`). Defaults for `data/` (`server.conf`,
+  `client.conf`, `fw-rules.sh`, `easy-rsa.vars`) are in
+  `services/openvpn/defaults/`; the OpenVPN container adds a missing
+  `fw-rules.sh` and `easy-rsa.vars` on start.
+* **Names**: the web service is `web` (container `access-web`, was
+  `openvpn-ui`), the 3x-ui container `access-xui`; images `access-openvpn`,
+  `access-web`, `access-relay`, `access-signer`. The Compose project name is
+  pinned to `openvpn-server`. Runtime identifiers stay: the session cookie,
+  `OVPN_*` variables, PostgreSQL roles, the 3x-ui client comment and rule tag,
+  `openvpn-ui.json`, `openvpn-ui.pgdump`, `/p/` and `/acme/`.
+* **Code**: the UI's `main.py` is split into `app/api/*` routers and shared
+  modules (`core`, `bot_service`, `share_links`, `clients_view`, ...); the
+  Telegram bot is a package of screens; the API tests are a package of files.
+* **Backups**: `scripts/backup.sh` restores old flat archives and directories
+  into `data/`; the UI's archives keep `docker-compose.yml` and `.env` (read
+  from `/opt/host`).
+* **Tests**: `tests/e2e/upgrade.sh` upgrades a real 3.0.0 server through the
+  README steps and checks the CA, clients, history, an edited `fw-rules.sh`,
+  the Compose project and a 3.0.0 profile (CI job `upgrade`).
+
 ## 3.0.0 - 2026-12-06
 
 Clients no longer have a website. They get and manage their access in the

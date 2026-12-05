@@ -18,7 +18,7 @@ from typing import Callable
 from . import relay, xray
 from .pki import PkiError
 
-log = logging.getLogger("openvpn-ui")
+log = logging.getLogger("access")
 
 EVERY = 30              # seconds between two looks
 WINDOW = 6 * 3600       # sessions started this recently are looked at (all of them on the first start)

@@ -27,7 +27,7 @@ jobs:
           echo "TRAEFIK_BIN=$RUNNER_TEMP/relay-traefik/traefik" >> "$GITHUB_ENV"
       - run: go test -race ./...
       - run: go vet ./...
-      - run: docker build -f Dockerfile -t openvpn-apple-relay:ci ../..
+      - run: docker build -f Dockerfile -t access-relay:ci ../..
       - name: Test client (tests/relay-client) builds
         working-directory: tests/relay-client
         run: go vet ./... && go build -o /dev/null .
@@ -71,8 +71,8 @@ jobs:
           python-version: "3.14"
       - run: pip install --require-hashes -r services/web/requirements.txt
       - run: pip install pytest httpx
-      - run: docker build -f services/signer/Dockerfile -t openvpn-profile-signer:relay-test .
-      - run: docker build -f services/relay/Dockerfile -t openvpn-apple-relay:relay-test .
-      - run: docker build -f services/web/Dockerfile -t openvpn-ui:relay-test .
+      - run: docker build -f services/signer/Dockerfile -t access-signer:relay-test .
+      - run: docker build -f services/relay/Dockerfile -t access-relay:relay-test .
+      - run: docker build -f services/web/Dockerfile -t access-web:relay-test .
       - run: docker build -t openvpn-relay-client:relay-test tests/relay-client
       - run: python tests/relay-stack.py

@@ -30,9 +30,9 @@ docker volume prune -af >/dev/null
 docker network prune -f >/dev/null
 [ -f /srv/resolv.conf ] || cp /etc/resolv.conf /srv/resolv.conf
 cat /srv/resolv.conf > /etc/resolv.conf
-retry docker build -q -t openvpn-server:local -f "$SRC/services/openvpn/Dockerfile" "$SRC" >/dev/null
-retry docker build -q -t openvpn-ui:local -f "$SRC/services/web/Dockerfile" "$SRC" >/dev/null
-retry docker build -q -t openvpn-apple-relay:local -f "$SRC/services/relay/Dockerfile" "$SRC" >/dev/null
+retry docker build -q -t access-openvpn:local -f "$SRC/services/openvpn/Dockerfile" "$SRC" >/dev/null
+retry docker build -q -t access-web:local -f "$SRC/services/web/Dockerfile" "$SRC" >/dev/null
+retry docker build -q -t access-relay:local -f "$SRC/services/relay/Dockerfile" "$SRC" >/dev/null
 retry docker build -q -t openvpn-relay-client:parity "$SRC/tests/relay-client" >/dev/null
 docker image inspect postgres:18.7-alpine >/dev/null 2>&1 || retry docker pull -q postgres:18.7-alpine >/dev/null
 [ -z "${PARITY_MOBILE:-}" ] || retry docker build -q -t parity-carrier:local -f "$SRC/tests/parity/carrier.Dockerfile" "$SRC/tests/parity" >/dev/null
@@ -90,10 +90,10 @@ printf 'OPENVPN_ADMIN_PASSWORD=e2e-password\nOVPN_PUBLIC_HOST=%s\n' "$NET.1" > .
 [ -z "${PARITY_MOBILE:-}" ] || echo APPLE_RELAY_DEBUG=1 >> .env
 # PARITY_RELAY_ENV="APPLE_RELAY_QUIC_MAX_PACKET=1280 ...": more settings for the relay.
 for setting in ${PARITY_RELAY_ENV:-}; do echo "$setting" >> .env; done
-docker run --rm -v $WORK:/etc/openvpn --entrypoint python openvpn-ui:local /etc/openvpn/scripts/setup-env.py
+docker run --rm -v $WORK:/etc/openvpn --entrypoint python access-web:local /etc/openvpn/scripts/setup-env.py
 # The relay's own certificate: HTTP/2 and HTTP/3 straight from the devices on :8443.
 mkdir -p data/relay-tls
-docker run --rm -v $WORK/data/relay-tls:/tls --entrypoint openssl openvpn-server:local req -x509 -newkey ec \
+docker run --rm -v $WORK/data/relay-tls:/tls --entrypoint openssl access-openvpn:local req -x509 -newkey ec \
     -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=relay.test -addext subjectAltName=DNS:relay.test \
     -keyout /tls/privkey.pem -out /tls/fullchain.pem 2>/dev/null
 chmod 644 data/relay-tls/*.pem
@@ -110,12 +110,12 @@ done
 [ -n "${up:-}" ] || fail "OpenVPN, UI or Apple relay did not come up"
 
 say "A full-access client and a guest, each with an OpenVPN profile and a relay credential"
-api() { docker exec -i openvpn-ui python - "$@" < tests/e2e/api.py; }
+api() { docker exec -i access-web python - "$@" < tests/e2e/api.py; }
 api create fiona
 api create gina guest
 api profile fiona > $OUT/fiona.ovpn
 api profile gina > $OUT/gina.ovpn
-docker exec -i openvpn-ui python - "$RELAY_URL" > $OUT/tokens <<'PYCODE'
+docker exec -i access-web python - "$RELAY_URL" > $OUT/tokens <<'PYCODE'
 import json, secrets, sys
 from app.core import db
 from app import relay
@@ -130,7 +130,7 @@ docker cp prober:/usr/local/bin/relay-client $OUT/relay-client
 docker rm prober >/dev/null
 for name in fiona gina; do
     docker run -d --name "$name-vpn" --network clients --privileged --sysctl net.ipv6.conf.all.disable_ipv6=0 \
-        -v $OUT:/parity:ro --entrypoint sh openvpn-server:local -c \
+        -v $OUT:/parity:ro --entrypoint sh access-openvpn:local -c \
         'mkdir -p /dev/net; [ -c /dev/net/tun ] || mknod /dev/net/tun c 10 200; exec openvpn --config /parity/$0.ovpn' "$name" >/dev/null
 done
 for name in fiona gina; do
@@ -148,7 +148,7 @@ docker exec gina-vpn ip -4 -o addr show tun0 | has -E 'inet 10\.8\.0\.(1[3-9][0-
 # PARITY_MOBILE=only: without the cases.
 if [ "${PARITY_MOBILE:-}" = only ]; then
     . "$SRC/tests/parity/mobile.sh"
-    docker run --rm -v $OUT:/parity:ro --entrypoint python openvpn-ui:local /parity/mobile_report.py /parity/mobile
+    docker run --rm -v $OUT:/parity:ro --entrypoint python access-web:local /parity/mobile_report.py /parity/mobile
     exit
 fi
 
@@ -167,9 +167,9 @@ wait
 cat $OUT/out/*.log >&2
 docker compose exec -T apple-relay wget -qO- http://127.0.0.1:8446/status > $OUT/out/relay-status.json 2>/dev/null || true
 cases=0
-docker run --rm -v $OUT:/parity:ro --entrypoint python openvpn-ui:local /parity/report.py /parity/out || cases=$?
+docker run --rm -v $OUT:/parity:ro --entrypoint python access-web:local /parity/report.py /parity/out || cases=$?
 if [ -n "${PARITY_MOBILE:-}" ]; then
     . "$SRC/tests/parity/mobile.sh"
-    docker run --rm -v $OUT:/parity:ro --entrypoint python openvpn-ui:local /parity/mobile_report.py /parity/mobile || cases=$?
+    docker run --rm -v $OUT:/parity:ro --entrypoint python access-web:local /parity/mobile_report.py /parity/mobile || cases=$?
 fi
 exit $cases

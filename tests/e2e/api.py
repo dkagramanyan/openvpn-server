@@ -1,4 +1,4 @@
-"""The end-to-end test's hands on the web UI. Runs inside the openvpn-ui container (inside.sh)."""
+"""The end-to-end test's hands on the web UI. Runs inside the access-web container (inside.sh)."""
 import collections
 import http.cookiejar
 import json

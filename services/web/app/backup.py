@@ -111,5 +111,5 @@ def ensure_recent() -> Path | None:
     return None
 
 
-if __name__ == "__main__":      # docker exec openvpn-ui python -m app.backup
+if __name__ == "__main__":      # docker exec access-web python -m app.backup
     print(create())

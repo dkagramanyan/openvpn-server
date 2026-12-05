@@ -14,7 +14,7 @@ from typing import Any, Callable
 from .db import Database, split_address
 from .mgmt import Management, ManagementError, read_status_file
 
-log = logging.getLogger("openvpn-ui.collector")
+log = logging.getLogger("access.collector")
 
 _TS = r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) "
 _REJECTS = (    # pattern, then (client, reason, source address) of a match

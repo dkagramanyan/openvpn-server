@@ -15,7 +15,7 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
 try:
-    run("docker", "build", "-f", "services/web/Dockerfile", "-t", "openvpn-ui:unit-test", str(ROOT), cwd=ROOT)
+    run("docker", "build", "-f", "services/web/Dockerfile", "-t", "access-web:unit-test", str(ROOT), cwd=ROOT)
     run("docker", "network", "create", network, stdout=subprocess.DEVNULL)
     run("docker", "run", "-d", "--name", name, "--network", network, "--network-alias", "postgres",
         "-e", "POSTGRES_PASSWORD=" + password, "postgres:18.7-alpine", stdout=subprocess.DEVNULL)
@@ -26,7 +26,7 @@ try:
     run("docker", "run", "--rm", "--network", network, "-v", f"{ROOT}:/source:ro", "-w", "/source",
         "-e", "OVPN_TEST_DATABASE_URL=postgresql://postgres:" + password + "@postgres/postgres",
         "-e", "OVPN_TEST_REPAIR_PERMISSIONS=1",
-        "--entrypoint", "sh", "openvpn-ui:unit-test", "-c", "apk add --no-cache git sudo && pip install -q pytest httpx && python -m pytest services/web/tests -q -p no:cacheprovider --tb=short")
+        "--entrypoint", "sh", "access-web:unit-test", "-c", "apk add --no-cache git sudo && pip install -q pytest httpx && python -m pytest services/web/tests -q -p no:cacheprovider --tb=short")
 finally:
     subprocess.run(["docker", "rm", "-f", name], capture_output=True)
     subprocess.run(["docker", "network", "rm", network], capture_output=True)

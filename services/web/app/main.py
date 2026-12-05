@@ -58,7 +58,7 @@ async def lifespan(_: FastAPI):
     mgmt.close()
 
 
-app = FastAPI(title="OpenVPN UI", version=__version__, lifespan=lifespan,
+app = FastAPI(title="Access server", version=__version__, lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 
 

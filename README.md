@@ -1,4 +1,4 @@
-# openvpn-server
+# Access server
 
 An access server in Docker: OpenVPN, Apple Network Relay and Xray (3x-ui),
 with an administrators' web UI, live status, traffic statistics and a
@@ -7,10 +7,10 @@ have no website: the bot, or one-time links an administrator sends by email.
 
 * **OpenVPN 2.7.9** and **easy-rsa 3.2.7**, built from the signed upstream
   release tarballs on Alpine 3.24.
-* **Apple Network Relay** (`relay/`): the relay built into iOS/iPadOS 17+ and
+* **Apple Network Relay** (`services/relay/`): the relay built into iOS/iPadOS 17+ and
   macOS 14+, as a per-client `.mobileconfig` profile next to the `.ovpn` one.
   Same clients, same roles, same revocation.
-* **Web UI** (`ui/`): dashboard with live throughput, per-client traffic
+* **Web UI** (`services/web/`): dashboard with live throughput, per-client traffic
   history, sessions with device, protocol and ending, certificate lifecycle,
   static IPs, TOTP two-factor authentication, relay activity, config editors,
   log viewer, audit log, daily (optionally encrypted) backups. No JavaScript
@@ -25,7 +25,7 @@ have no website: the bot, or one-time links an administrator sends by email.
   forwarding rules, no Docker socket anywhere. See [Security notes](#security-notes).
 
 State lives in PostgreSQL 18 (accounts, settings, sessions, traffic, audit log),
-the PKI and profiles in this directory. Originally based on
+the PKI, profiles and configuration in `data/` (see [Layout](#layout)). Originally based on
 [d3vilh/openvpn-server](https://github.com/d3vilh/openvpn-server).
 
 ## Quick start
@@ -34,21 +34,21 @@ the PKI and profiles in this directory. Originally based on
 git clone https://github.com/dkagramanyan/openvpn-server
 cd openvpn-server
 cp .env.example .env        # set the admin password and your public host name
-python3 bin/setup-env.py    # generate the PostgreSQL passwords
+python3 scripts/setup-env.py   # data/, its configuration and the PostgreSQL passwords
 docker compose up -d --build
 ```
 
 The first start creates the CA, the server certificate, the tls-crypt key and
-the CRL under `pki/`. Then:
+the CRL under `data/pki/`. Then:
 
 | | Address |
 |---|---|
 | Web UI, on the server | **http://localhost:8080** |
 | Web UI, from another machine | `http://<server-ip>:8080` |
-| VPN endpoint | `<server-ip>:1197/udp`, falling back to `1196/tcp` (the `local` lines of `server.conf`) |
+| VPN endpoint | `<server-ip>:1197/udp`, falling back to `1196/tcp` (the `local` lines of `data/server.conf`) |
 
 Sign in as `admin` with the password from `.env` (empty: a random one is
-printed once in `docker compose logs openvpn-ui`). Open **Settings → Network**,
+printed once in `docker compose logs web`). Open **Settings → Network**,
 check the public addresses, then create clients under **Clients**.
 
 All containers use host networking, so the host firewall applies to these
@@ -62,14 +62,14 @@ reverse proxy for anything but a LAN, with `OVPN_UI_SECURE_COOKIES=true`.
  browser ─ 443 ► │ access.<domain> → UI :8080 (anyone; the UI decides what answers)  │
                  └───────────────────────────────────────────────────────────────────┘
  iPhone ── 8443 tcp/udp ──────────► this server: apple-relay (own certificate)
- VPN client ── 1197/udp, 1196/tcp ► this server: openvpn · openvpn-ui :8080
+ VPN client ── 1197/udp, 1196/tcp ► this server: openvpn · web :8080
                                     relay-policy :8447 · postgres :5433 · profile-signer :8085 (loopback)
 ```
 
-* **openvpn** - the VPN and its firewall (`docker-entrypoint.sh`).
-* **openvpn-ui** - administrators' web UI, API, one-time links and the
-  Telegram bot (FastAPI, `ui/`).
-* **apple-relay** - CONNECT / CONNECT-UDP relay over HTTP/3 and HTTP/2 (Go, `relay/`).
+* **openvpn** - the VPN and its firewall (`services/openvpn/`).
+* **web** - administrators' web UI, API, one-time links and the
+  Telegram bot (FastAPI, `services/web/`).
+* **apple-relay** - CONNECT / CONNECT-UDP relay over HTTP/3 and HTTP/2 (Go, `services/relay/`).
 * **relay-policy** - answers the relay's "may this credential go there?" from
   a read-only database login, so relay access keeps working while the UI restarts.
 * **relay-cert** - issues and renews the relay's certificate (lego, DNS challenge).
@@ -115,7 +115,7 @@ reaches nothing: no LAN, no website of yours, no administrator page.
 | Full access | everything: internet, LAN, this server | everything: internet and LAN |
 | Guest | internet and the pushed DNS servers | internet |
 
-How it is enforced (`bin/guest-portal.sh`):
+How it is enforced (`services/openvpn/bin/guest-portal.sh`):
 
 * **OpenVPN guests** (`10.8.0.128/25`): the firewall allows the pushed DNS
   servers and drops everything local: private ranges (`10/8`, `172.16/12`,
@@ -156,7 +156,7 @@ because the relay has no place for them: the 2FA code and custom rules in
   admin pages and the 3x-ui panel through the reverse proxy (a Traefik gateway
   gets the same list), and the gateway's additional websites.
 
-**Save** writes `config/network/settings.conf` (mode 0600, not in Git) and the
+**Save** writes `data/config/network/settings.conf` (mode 0600, not in Git) and the
 network lines of `server.conf`; **Save and restart VPN** applies them.
 **Save and download gateway file** saves and downloads `network.private.json`
 for the gateway:
@@ -172,7 +172,7 @@ With another reverse proxy, ignore the file and set the proxy's routes by hand
 (see [How the pieces fit](#how-the-pieces-fit)).
 
 A checkout from before 1.8 tracked its live `server.conf` and
-`config/client.conf`. Copy them to `config/network/` (mode 0600) **before**
+`data/config/client.conf`. Copy them to `data/config/network/` (mode 0600) **before**
 pulling: the entrypoint restores them from there when the runtime files are
 missing, and only a new install starts from the `.example` templates.
 
@@ -279,7 +279,7 @@ docker compose logs --tail=50 apple-relay relay-policy
 docker compose exec -T apple-relay wget -qO- http://127.0.0.1:8446/readyz
 ```
 
-**When something loads badly through the relay**, `bin/relay-capture.sh [10m]`
+**When something loads badly through the relay**, `scripts/relay-capture.sh [10m]`
 writes one file (`relay-capture-<UTC time>.txt`: versions, the relay's counters,
 its log for that long, the host's network facts; no secrets, but client names,
 destinations and client addresses) to read or send. With `APPLE_RELAY_DEBUG=1`
@@ -335,7 +335,7 @@ Settings to check first (the capture's "relay settings" block shows them):
   these do not.
 * `RELAY_TRANSPORT` should be `http2+http3` (the default). A profile keeps the
   relay addresses it was downloaded with: after changing
-  `APPLE_RELAY_TRANSPORT`, run `docker compose up -d apple-relay openvpn-ui`
+  `APPLE_RELAY_TRANSPORT`, run `docker compose up -d apple-relay web`
   and install the profile again on each phone. Before installing, remove a
   profile whose device was deleted: while it is active the phone does not
   reach the server for the new certificate (`NSURLErrorDomain -1004`).
@@ -372,10 +372,10 @@ gateway still forwarding TCP 8443).
    `sudo docker compose logs -f relay-cert` until it says "handed to the
    relay". It checks twice a day and renews when a third of the lifetime is
    left; the relay loads the new pair within 30 seconds, without a restart.
-   lego's account and certificates live in `config/acme/` (part of backups).
+   lego's account and certificates live in `data/config/acme/` (part of backups).
    Another DNS provider: set `ACME_DNS_PROVIDER` to its lego code and add its
    variables to the `relay-cert` service in `docker-compose.yml`. Without
-   `RELAY_CERT_DOMAIN` the service stays idle and `relay-tls/` can be filled
+   `RELAY_CERT_DOMAIN` the service stays idle and `data/relay-tls/` can be filled
    by hand (`fullchain.pem`, `privkey.pem`, owned by UID 65532, mode 0600).
 2. **The router**: forward **TCP and UDP 8443** to this server. The relay URL
    does not change.
@@ -587,8 +587,8 @@ one in the panel.
   host to `blocked`. Use OpenVPN for the LAN.
 * Traffic per client is in the 3x-ui panel; the charts of this UI count
   OpenVPN and the relay.
-* `xui/` holds 3x-ui's database and the UI's API token (`openvpn-ui.json`); it
-  is in the backups. Delete `xui/openvpn-ui.json` to have a new panel login
+* `data/xui/` holds 3x-ui's database and the UI's API token (`openvpn-ui.json`); it
+  is in the backups. Delete `data/xui/openvpn-ui.json` to have a new panel login
   and token made at the next start.
 
 ## Configs per client
@@ -749,6 +749,38 @@ Your chat (*Your chat ID*) also gets what only the server's owner does:
 `/add <name> @username` (full access, the usual validity) still works from your
 chat and from bot admins.
 
+## Upgrading to 4.0
+
+4.0 changes the layout of the checkout: the code moves into `services/` and
+`scripts/`, the server's state (PKI, profiles, configuration, 3x-ui, logs,
+backups) into `data/`. The web UI's service is now `web` (container
+`access-web`), the images are `access-openvpn`, `access-web`, `access-relay`
+and `access-signer`. Nothing else changes: installed profiles, `.env`, the
+database and the Compose project stay.
+
+`scripts/move-to-data.py` moves the state; it only renames entries inside the
+checkout, never overwrites, and can be run again. Run it with the stack
+stopped and **before** `git pull`, which then goes through cleanly:
+
+```shell
+cd ~/openvpn-server &&
+sudo docker compose down &&
+git fetch &&
+git show origin/main:scripts/move-to-data.py > /tmp/move-to-data.py &&
+sudo python3 /tmp/move-to-data.py --repo "$PWD" &&     # --dry-run first to see the list
+git pull --ff-only &&
+python3 scripts/setup-env.py &&
+sudo docker compose up -d --build --remove-orphans
+```
+
+The helper also points `APPLE_RELAY_TLS_DIR=./relay-tls` in `.env` to
+`./data/relay-tls`, and, when the database volume belongs to a Compose project
+of another name than `openvpn-server`, adds `COMPOSE_PROJECT_NAME` to `.env` so
+the database is found. Compose refuses to start while `data/` is missing
+instead of creating empty folders. Old image tags (`openvpn-server`,
+`openvpn-ui`, `openvpn-apple-relay`) can be removed with `docker image rm`
+afterwards.
+
 ## Upgrading to 3.0
 
 3.0 removes the clients' website (personal portal, portal passwords, guest
@@ -849,12 +881,12 @@ and a guests' portal (removed in 3.0). From 1.x (or 2.x):
 ```shell
 cd ~/openvpn-server &&
 git pull --ff-only &&
-bin/upgrade-relay.sh --sudo-docker &&      # PostgreSQL, UI, relay; OpenVPN keeps running
+scripts/upgrade.sh --sudo-docker &&       # PostgreSQL, UI, relay; OpenVPN keeps running
 sudo docker compose up -d --build          # new OpenVPN image: guest firewall (clients reconnect)
 ```
 
-`bin/upgrade-relay.sh` generates the PostgreSQL passwords in `.env`, builds the
-images, stops the UI and relay, imports `db/openvpn-ui.db` in one verified
+`scripts/upgrade.sh` generates the PostgreSQL passwords in `.env`, builds the
+images, stops the UI and relay, imports `data/db/openvpn-ui.db` in one verified
 transaction (row counts checked, nothing merged into a non-empty database) and
 starts the new services. On failure it rolls back and restarts the previous
 containers; the SQLite file is never changed and stays as a recovery copy. Keep
@@ -863,13 +895,13 @@ containers; the SQLite file is never changed and stays as a recovery copy. Keep
 
 Then use **Save and restart VPN** in **Settings → Network**.
 
-If `git pull` failed half-way on permission errors, `bin/recover-checkout.py`
+If `git pull` failed half-way on permission errors, `scripts/recover-checkout.py`
 repairs the checkout without touching keys, databases or `.env`:
 
 ```shell
 cd ~/openvpn-server &&
 helper=$(mktemp /tmp/ovpn-recover.XXXXXX) &&
-curl -fsSL https://raw.githubusercontent.com/dkagramanyan/openvpn-server/main/bin/recover-checkout.py -o "$helper" &&
+curl -fsSL https://raw.githubusercontent.com/dkagramanyan/openvpn-server/main/scripts/recover-checkout.py -o "$helper" &&
 python3 "$helper" --repo "$PWD" --repair-permissions
 ```
 
@@ -880,28 +912,41 @@ conflicting code changes and fast-forwards `main`; its records stay under
 ## Layout
 
 ```
-server.conf          OpenVPN server configuration (mounted at /etc/openvpn)
-config/client.conf   template for client profiles ("remote" line managed by the UI)
-config/easy-rsa.vars easy-rsa settings used when a *new* PKI is created
-config/management.pw generated management-interface password (git-ignored)
-config/network/      private network settings from the UI (git-ignored)
-pki/                 easy-rsa PKI (CA, certificates, CRL, tls-crypt keys)
-clients/             generated .ovpn profiles, 2FA secrets and QR codes
-staticclients/       per-client "ifconfig-push" files (static IPs)
-guests/              one empty file per guest client
-suspended/           one empty file per suspended client
-db/                  retained legacy SQLite source / restored PostgreSQL dumps
-backups/             daily backup archives written by the UI (git-ignored)
-log/                 openvpn.log, openvpn-status.log, oath.log
-bin/                 CLI scripts (also used by the UI)
-ui/                  web UI (Python/FastAPI) and the relay-policy service
-relay/               Apple Network Relay (Go)
-signer/              profile signer (service profile-signer, or on a Traefik gateway)
-postgres/            database role setup (application and read-only policy logins)
-fw-rules.sh          your additional iptables rules, applied at start
-backup.sh            backup / restore helper
-tests/               end-to-end, relay stack, browser and firewall tests
+docker-compose.yml   the stack; .env next to it holds its settings and secrets
+services/
+  openvpn/           OpenVPN image: entrypoint, CLI scripts (bin/), defaults/ for data/
+  web/               web UI (Python/FastAPI), the Telegram bot and the relay-policy service
+  relay/             Apple Network Relay (Go)
+  signer/            profile signer (service profile-signer, or on a Traefik gateway)
+  relay-cert/        the relay's certificate (lego)
+  xui/               3x-ui start script
+  postgres/          database role setup (application and read-only policy logins)
+scripts/             host scripts: setup-env.py, move-to-data.py, backup.sh, upgrade.sh, ...
+tests/               end-to-end, upgrade, relay stack, browser and firewall tests
+data/                the server's state, not in Git (mounted at /etc/openvpn):
+  server.conf          OpenVPN server configuration
+  fw-rules.sh          your additional iptables rules, applied at start
+  config/client.conf   template for client profiles ("remote" line managed by the UI)
+  config/easy-rsa.vars easy-rsa settings used when a *new* PKI is created
+  config/management.pw generated management-interface password
+  config/network/      private network settings from the UI
+  config/acme/         lego's account and the relay certificate's history
+  pki/                 easy-rsa PKI (CA, certificates, CRL, tls-crypt keys)
+  clients/             generated .ovpn profiles, 2FA secrets and QR codes
+  staticclients/       per-client "ifconfig-push" files (static IPs)
+  guests/              one empty file per guest client
+  suspended/           one empty file per suspended client
+  xui/                 3x-ui's database and the UI's panel token
+  relay-tls/           the relay's certificate (APPLE_RELAY_TLS_DIR)
+  db/                  retained legacy SQLite source / restored PostgreSQL dumps
+  backups/             daily backup archives written by the UI
+  log/                 openvpn.log, openvpn-status.log, oath.log
 ```
+
+`scripts/setup-env.py` creates `data/` and writes `server.conf` and
+`config/client.conf` from `services/openvpn/defaults/`; the OpenVPN container
+adds `fw-rules.sh` and `config/easy-rsa.vars` on its first start. Paths in this
+README without `data/` (`server.conf`, `pki/`, `clients/`, ...) are inside it.
 
 ## Host networking
 
@@ -945,7 +990,7 @@ Consequences worth knowing:
   addresses instead of the Docker bridge.
 * Ports `8080` and the VPN port must be free on the host, and
   `127.0.0.1:2080` is reachable by anything running there, not only by these
-  two containers. The management password file is `config/management.pw`
+  two containers. The management password file is `data/config/management.pw`
   (mode 600).
 
 ## The public address and the TCP fallback
@@ -993,7 +1038,7 @@ Environment variables of the `openvpn` service:
 `OVPN_PUBLIC_HOST`, `OVPN_PROFILE_BASE_URL`, `OVPN_BACKUP_RECIPIENT`,
 `OVPN_UI_SECURE_COOKIES`, `OVPN_UI_BIND`, `OVPN_UI_TRUSTED_PROXIES`.
 
-Environment variables of the `openvpn-ui` service for backups:
+Environment variables of the `web` service for backups:
 `OVPN_BACKUP_KEEP` (14 archives; `0` = no backups), `OVPN_BACKUP_DIR`
 (`/etc/openvpn/backups`) and `OVPN_BACKUP_RECIPIENT` (see [Backup](#backup)).
 
@@ -1130,7 +1175,7 @@ attempts are rate limited per visitor, not per proxy.
 
 ## CLI
 
-All scripts live in `bin/` and are available in both containers as
+These scripts live in `services/openvpn/bin/` and are available in both containers as
 `/opt/app/bin/*`:
 
 ```shell
@@ -1158,7 +1203,7 @@ from it, and dropping a revoked entry would make that certificate valid again.
 | `10.8.0.128/25` (`GUEST_SUB`) | guests: internet and the pushed DNS servers; no LAN |
 
 One certificate may be used on several devices at once (`duplicate-cn`).
-`bin/client-access.sh` (`client-connect`) gives every device its own address:
+`services/openvpn/bin/client-access.sh` (`client-connect`) gives every device its own address:
 each device of a guest gets a free address from the guest range, and a static
 IP goes to the first device that connects while the others get a dynamic one.
 Choose **Guest** in the New client dialog or on the client page; it applies the
@@ -1258,7 +1303,7 @@ keeps working; `pki/vars` inside the PKI is what easy-rsa reads.
 
 ## Backup
 
-The UI writes an archive once a day to `backups/openvpn-backup-<time>.tar.gz`
+The UI writes an archive once a day to `data/backups/openvpn-backup-<time>.tar.gz`
 and keeps the newest 14: `server.conf`, `config/`, the PKI, the profiles and
 2FA secrets, static IPs, guests, `fw-rules.sh`, `docker-compose.yml`, `.env`
 and a consistent PostgreSQL custom-format dump (`db/openvpn-ui.pgdump`). The Server page shows the last one
@@ -1285,12 +1330,12 @@ The archives are then written as `.tar.gz.age`, and the Server page says
 error instead of being written unencrypted.
 
 ```shell
-sudo ./backup.sh -b ~/openvpn-server ~/backup/openvpn-$(date +%F)     # a copy by hand (-y: no question)
+sudo scripts/backup.sh -b ~/openvpn-server ~/backup/openvpn-$(date +%F)     # a copy by hand (-y: no question)
 docker compose down
-sudo ./backup.sh -r ~/openvpn-server ~/backup/openvpn-2026-09-05      # restore that copy
-sudo ./backup.sh -r ~/openvpn-server backups/openvpn-backup-20261002-080139.tar.gz   # or an archive
-sudo ./backup.sh -i backup-key.txt -r ~/openvpn-server backups/openvpn-backup-20261002-080139.tar.gz.age   # an encrypted one (needs age)
-bin/upgrade-relay.sh --sudo-docker
+sudo scripts/backup.sh -r ~/openvpn-server ~/backup/openvpn-2026-09-05      # restore that copy
+sudo scripts/backup.sh -r ~/openvpn-server data/backups/openvpn-backup-20261002-080139.tar.gz   # or an archive
+sudo scripts/backup.sh -i backup-key.txt -r ~/openvpn-server data/backups/openvpn-backup-20261002-080139.tar.gz.age   # an encrypted one (needs age)
+scripts/upgrade.sh --sudo-docker
 ```
 
 Restore database data into an **empty** PostgreSQL application database. The
@@ -1314,14 +1359,14 @@ Keep the old host/volume intact until recovery is verified.
   server or on the clients; make such changes in the files on the server.
 * **What the UI container can still do**: it runs as root with only the
   capabilities to manage file ownership and permissions and with a read-only
-  root filesystem, but it mounts this directory read-write (it owns the PKI, the profiles, the
+  root filesystem, but it mounts `data/` read-write (it owns the PKI, the profiles, the
   configuration and the database). `fw-rules.sh` in the same directory is run
   as root by the OpenVPN container. The UI offers no way to write it, but a
   code-execution bug in the UI would reach it.
 * **Audit log**: entries older than a year are removed; sessions and daily
   traffic are kept.
 * **Dependencies**: the OpenVPN and easy-rsa tarballs are pinned by SHA-256,
-  the Python packages by version and file hash (`ui/requirements.txt`). The
+  the Python packages by version and file hash (`services/web/requirements.txt`). The
   base images are pinned by tag and `apk upgrade` runs at build time, so two
   builds of one release can differ in Alpine packages.
 
@@ -1331,6 +1376,7 @@ Keep the old host/volume intact until recovery is verified.
 python3 tests/run-ui.py                  # UI/migration tests with isolated PostgreSQL in Docker
 docker compose build                     # rebuild application images
 tests/e2e/run.sh                         # end-to-end test (needs Docker)
+tests/e2e/upgrade.sh                     # a 3.0.0 server upgraded to this checkout (needs Docker)
 ```
 
 The end-to-end test builds the images and runs the whole service with real
@@ -1344,7 +1390,7 @@ the container for a look at the UI.
 More checks:
 
 ```shell
-cd relay && GODEBUG=http2xconnect=1 go test -race ./...   # relay; TRAEFIK_BIN=<traefik> adds TLS-termination tests
+cd services/relay && GODEBUG=http2xconnect=1 go test -race ./...   # relay; TRAEFIK_BIN=<traefik> adds TLS-termination tests
 python tests/relay-stack.py           # UI + policy + relay + signer + Traefik containers, device certificates
 python tests/browser-settings.py      # Settings pages in Chrome with a mocked API (Playwright)
 bash tests/guest-portal-network.sh    # the guest firewall rules in throwaway network namespaces

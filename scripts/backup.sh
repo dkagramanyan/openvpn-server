@@ -50,8 +50,8 @@ case $ACTION in
             fi
         done
         mkdir -p "$BACKUP_DIR/db"
-        if command -v docker >/dev/null && docker inspect openvpn-ui >/dev/null 2>&1; then
-            docker exec openvpn-ui python -m app.migrate_db dump --stdout > "$BACKUP_DIR/db/openvpn-ui.pgdump"
+        if command -v docker >/dev/null && docker inspect access-web >/dev/null 2>&1; then
+            docker exec access-web python -m app.migrate_db dump --stdout > "$BACKUP_DIR/db/openvpn-ui.pgdump"
         elif command -v python3 >/dev/null; then
             python3 -m app.migrate_db dump --output "$BACKUP_DIR/db/openvpn-ui.pgdump"
         else
@@ -62,7 +62,7 @@ case $ACTION in
         echo -e "\033[1;32mBackup created at $BACKUP_DIR\033[0m"
         ;;
     -r)
-        if command -v docker >/dev/null && docker ps --format '{{.Names}}' 2>/dev/null | grep -qxE 'openvpn|openvpn-ui|openvpn-xui'; then
+        if command -v docker >/dev/null && docker ps --format '{{.Names}}' 2>/dev/null | grep -qxE 'openvpn|access-web|access-xui|openvpn-ui|openvpn-xui'; then
             echo -e "\033[1;31mThe service is running. Stop it first: docker compose down\033[0m"; exit 1
         fi
         [[ -e $BACKUP_DIR ]] || { echo -e "\033[1;31mNo backup at $BACKUP_DIR\033[0m"; exit 1; }
