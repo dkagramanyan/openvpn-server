@@ -17,7 +17,7 @@ up() {
     fail "OpenVPN or the UI did not come up"
 }
 # The images Compose runs: built from the old release, then from HEAD.
-use() { for image in access-openvpn access-web access-relay; do docker tag "$image:$1" "$image:local"; done; }
+use() { for image in access-openvpn access-web access-relay access-signer; do docker tag "$image:$1" "$image:local"; done; }
 
 # Apple relay profiles: the old UI makes them (unsigned, no signer here) and prints each one's
 # Authorization header; relay_check asks the relay policy, as the relay does, what each header gets.

@@ -12,6 +12,7 @@ NET=172.30.0          # clients; the server is reached at its gateway
 docker tag access-openvpn:e2e access-openvpn:local
 docker tag access-web:e2e access-web:local
 docker tag access-relay:e2e access-relay:local
+docker tag access-signer:e2e access-signer:local
 docker network create --subnet $NET.0/24 e2e >/dev/null
 
 # No relay TLS files: the relay waits for them and everything else starts.

@@ -14,12 +14,13 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 git -C "$ROOT" archive "$FROM" | tar -x -C "$WORK"
-for image in openvpn web relay; do
+for image in openvpn web relay signer; do
     docker build -q -t "access-$image:old" -f "$WORK/services/$image/Dockerfile" "$WORK" >/dev/null
 done
 docker build -q -t access-openvpn:e2e -f "$ROOT/services/openvpn/Dockerfile" "$ROOT" >/dev/null
 docker build -q -t access-web:e2e -f "$ROOT/services/web/Dockerfile" "$ROOT" >/dev/null
 docker build -q -t access-relay:e2e -f "$ROOT/services/relay/Dockerfile" "$ROOT" >/dev/null
+docker build -q -t access-signer:e2e -f "$ROOT/services/signer/Dockerfile" "$ROOT" >/dev/null
 docker pull postgres:18.7-alpine >/dev/null
 docker pull goacme/lego:v5.6.0 >/dev/null
 # The repository as git has it: the old release, and HEAD to upgrade to.
@@ -29,7 +30,7 @@ docker rm -f -v "$NAME" >/dev/null 2>&1 || true
 docker run -d --privileged --name "$NAME" -e DOCKER_TLS_CERTDIR= docker:dind >/dev/null
 [[ -n ${E2E_KEEP:-} ]] || trap 'rm -rf "$WORK"; docker rm -f -v "$NAME" >/dev/null' EXIT
 for _ in $(seq 60); do docker exec "$NAME" docker info >/dev/null 2>&1 && break; sleep 1; done
-docker save access-openvpn:old access-web:old access-relay:old access-openvpn:e2e access-web:e2e \
-    access-relay:e2e postgres:18.7-alpine goacme/lego:v5.6.0 | docker exec -i "$NAME" docker load >/dev/null
+docker save access-openvpn:old access-web:old access-relay:old access-signer:old access-openvpn:e2e access-web:e2e \
+    access-relay:e2e access-signer:e2e postgres:18.7-alpine goacme/lego:v5.6.0 | docker exec -i "$NAME" docker load >/dev/null
 docker cp "$WORK/repo.bundle" "$NAME:/srv/repo.bundle"
 docker exec -i "$NAME" sh -s "$FROM" < "$ROOT/tests/e2e/upgrade-inside.sh"

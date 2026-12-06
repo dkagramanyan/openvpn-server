@@ -728,15 +728,31 @@ chat and from bot admins.
 ## Upgrading to 5.0
 
 5.0 drops the code that carried older releases forward: it updates only a
-server on 4.1. A server on 3.x or older goes to 4.1 first: `git checkout
-v4.1.0` and follow that tag's README (its "Upgrading to 4.0" moves the state
-into `data/`), then come back to `main`. Installed OpenVPN and Apple relay
-profiles keep working through both steps.
+server on 4.1. Installed OpenVPN and Apple relay profiles keep working.
+
+A server on 3.x goes to 4.1 first (it moves the state into `data/`; the
+helper only renames inside the checkout and can be run again):
+
+```shell
+cd ~/openvpn-server &&
+sudo docker compose --profile profile-signing down &&
+git fetch --tags &&
+git show v4.1.0:scripts/move-to-data.py > /tmp/move-to-data.py &&
+sudo python3 /tmp/move-to-data.py --repo "$PWD" &&     # --dry-run first to see the list
+git checkout v4.1.0 &&
+python3 scripts/setup-env.py &&
+sudo docker compose up -d --build --remove-orphans
+```
+
+Check that clients connect, then `git checkout main` and continue below. A
+server older than 3.0 follows the "Upgrading to …" sections of the README at
+tag v4.1.0 first.
 
 From 4.1:
 
 ```shell
 cd ~/openvpn-server &&
+git checkout main &&
 git pull --ff-only &&
 python3 scripts/setup-env.py &&            # adds RELAY_PROFILE_SIGNING_TOKEN to .env
 sudo docker compose up -d --build --remove-orphans

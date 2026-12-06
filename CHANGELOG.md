@@ -20,7 +20,8 @@ first (README, Upgrading to 5.0).
   `acme.json`); the UI calls it at `http://127.0.0.1:8085/internal/relay-sign`
   unless told otherwise, and `scripts/setup-env.py` generates
   `RELAY_PROFILE_SIGNING_TOKEN`. A signer URL saved in Relay → Profile signing
-  still wins: choose **Use environment** to drop it.
+  still wins: choose **Use environment** to drop it. Unsigned downloads need
+  `OVPN_RELAY_REQUIRE_SIGNED=false` and an empty signer URL saved there.
 * **No gateway file**: `network.private.json`, `GET /api/network/traefik.json`,
   `scripts/export-relay-cert.py`, the gateway's web and relay backends and its
   additional websites are removed. Settings → **Reverse proxy** keeps the

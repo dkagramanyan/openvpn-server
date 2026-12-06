@@ -276,9 +276,11 @@ def main():
         # only the already downloaded profile, never issue a replacement grant.
         original_grant = fixture.db.get_setting("relay_client:alice")
         original_instance = fixture.db.get_setting("relay_instance")
-        command("docker", "stop", "-t", "5", ui_name, policy_name)
+        command("docker", "stop", "-t", "5", ui_name, policy_name, signer_name)
         command("docker", "stop", "-t", "5", relay, postgres)
-        command("docker", "start", relay, policy_name, ui_name)
+        command("docker", "start", relay, policy_name, ui_name, signer_name)
+        # Docker publishes the relay's 8443 on a new random port after the restart.
+        curl[curl.index("--proxy") + 1] = "https://localhost:" + published(relay, 8443)
         readiness = subprocess.run(["docker", "exec", relay, "wget", "-qO-", "http://127.0.0.1:8446/readyz"], capture_output=True)
         assert readiness.returncode != 0, "Relay reported ready while persistent database was stopped"
         command("docker", "start", postgres)
