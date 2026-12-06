@@ -1,6 +1,47 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 5.0.0 - 2026-12-06
+
+No more compatibility code for older releases. Installed OpenVPN profiles and
+Apple relay profiles keep working; everything else that only carried older
+releases forward is removed. Update from 4.1 only: a 3.x server goes to v4.1.0
+first (README, Upgrading to 5.0).
+
+* **Relay straight to this server**: HTTP/2 is served only over the relay's
+  own TLS on TCP 8443 (`APPLE_RELAY_HTTP2_TLS_BIND`, now `:8443` by default),
+  next to HTTP/3 on UDP 8443. The plaintext backend for a gateway on port 8444,
+  `APPLE_RELAY_HTTP2_BIND`, `APPLE_RELAY_TRUSTED_PROXIES` and the relay's
+  proxy settings file are gone; the relay status reports `http2` and `http3`
+  only. Forward TCP and UDP 8443 to this server. `APPLE_RELAY_HTTP2_TLS_BIND=off`
+  now means HTTP/3 only.
+* **Profile signing by default**: the `profile-signer` service always runs and
+  signs with the certificate relay-cert leaves in `data/relay-tls/` (no
+  `acme.json`); the UI calls it at `http://127.0.0.1:8085/internal/relay-sign`
+  unless told otherwise, and `scripts/setup-env.py` generates
+  `RELAY_PROFILE_SIGNING_TOKEN`. A signer URL saved in Relay → Profile signing
+  still wins: choose **Use environment** to drop it.
+* **No gateway file**: `network.private.json`, `GET /api/network/traefik.json`,
+  `scripts/export-relay-cert.py`, the gateway's web and relay backends and its
+  additional websites are removed. Settings → **Reverse proxy** keeps the
+  proxy's addresses and the trusted networks.
+* **Older releases**: the SQLite import (`migrate_db` now does `restore` and
+  `dump` only), the database upgrades run at start (the schema is created as
+  it is), the move into `data/` (`scripts/move-to-data.py`),
+  `scripts/recover-checkout.py`, the old `config/network` and container-name
+  fallbacks, the client web accounts' columns, the 24h/7d/30d/90d ranges
+  (`today`, `yesterday`, `week`, `month`, `last_month`, `all` and `custom`
+  stay) and the relay settings'
+  `http3` key are removed. A backup made before 5.0 restores on v4.1.0.
+* **Telegram bot**: only `/start`, `/menu`, `/connect`, `/devices`, `/help`,
+  `/users` and the current buttons; the commands and keyboard labels of 2.7 to
+  2.14 are gone.
+* Kept on purpose: `tls-auth` profiles, the shared relay credential of
+  profiles from before one-device profiles, `APPLE_RELAY_TRANSPORT=both`, Xray
+  keys made before 2.11, and the `X-OpenVPN-Portal-Only` header.
+* The upgrade test starts from v4.1.0; `tests/relay-stack.py` and CI run
+  without Traefik.
+
 ## 4.1.0 - 2026-12-06
 
 The admin UI is redesigned: what needs attention first, charts on their own

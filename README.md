@@ -58,7 +58,7 @@ reverse proxy for anything but a LAN, with `OVPN_UI_SECURE_COOKIES=true`.
 ## How the pieces fit
 
 ```
-                 ┌──────────── reverse proxy (Zoraxy, Traefik, nginx …) ─────────────┐
+                 ┌───────────── reverse proxy (Zoraxy, nginx, Caddy …) ──────────────┐
  browser ─ 443 ► │ access.<domain> → UI :8080 (anyone; the UI decides what answers)  │
                  └───────────────────────────────────────────────────────────────────┘
  iPhone ── 8443 tcp/udp ──────────► this server: apple-relay (own certificate)
@@ -73,8 +73,8 @@ reverse proxy for anything but a LAN, with `OVPN_UI_SECURE_COOKIES=true`.
 * **relay-policy** - answers the relay's "may this credential go there?" from
   a read-only database login, so relay access keeps working while the UI restarts.
 * **relay-cert** - issues and renews the relay's certificate (lego, DNS challenge).
-* **profile-signer** - signs relay profiles with that certificate (optional,
-  compose profile `profile-signing`).
+* **profile-signer** - signs relay profiles with that certificate (on loopback;
+  it signs nothing until relay-cert has the certificate).
 * **postgres** - the UI's database, on `127.0.0.1:5433` only.
 
 Any reverse proxy with TLS works in front of the UI. One hostname open to the
@@ -89,18 +89,15 @@ came through the proxy:
   included, even for a browser holding an administrator cookie.
 
 The UI takes the client's address from the proxy's `X-Forwarded-For`, so put
-the proxy's own source address (only that one) in **Settings → Network →
-Gateway addresses**. A request with forwarding headers from any other address
+the proxy's own source address (only that one) in **Settings → Reverse proxy →
+Proxy addresses**. A request with forwarding headers from any other address
 gets only the links, so set both lists first on the LAN at
 `http://<this server>:8080`. Requests straight to port 8080 (LAN, VPN) are not
 restricted: never forward that port on the router.
 
 A separate link hostname also works: have the proxy add the header
 `X-OpenVPN-Portal-Only: 1` there, and it answers only `/p/` and `/acme/` for
-everyone. The
-[Traefik repository](https://github.com/dkagramanyan/traefik) still imports the
-gateway file (see [Network settings](#network-settings-and-the-gateway-file)),
-but Traefik is no longer required.
+everyone.
 
 ## Guests: internet, no LAN
 
@@ -140,41 +137,24 @@ neither profile has to be issued again. Two rules exist for OpenVPN only,
 because the relay has no place for them: the 2FA code and custom rules in
 `fw-rules.sh`.
 
-## Network settings and the gateway file
+## Network settings
 
-**Settings → Network** is one form:
+**Settings** has one form behind four panes:
 
-* **Public addresses** - domain, website hostname (`access.<domain>`), the
-  address and ports in VPN profiles, the Apple relay URL and whether relay
-  profiles are offered. Empty fields use the value shown in grey.
-* **Gateway** - this server's web and relay addresses as the gateway reaches
-  them, and the gateway's own source addresses (trusted for `X-Forwarded-For`).
-  **Detect addresses** suggests them from this server's interfaces, the proxy
-  connection and DNS; it only fills empty fields.
+* **Public addresses** - domain, website hostname (`access.<domain>`), and the
+  address and ports in VPN profiles. Empty fields use the value shown in grey.
+* **Apple relay** - its listeners and certificate, the relay URL, whether relay
+  profiles are offered and the one-device settings.
 * **VPN network** - VPN subnet, guest subnet, client pool, DNS servers, pushed routes.
-* **Trusted networks and additional websites** - the networks that reach the
-  admin pages and the 3x-ui panel through the reverse proxy (a Traefik gateway
-  gets the same list), and the gateway's additional websites.
+* **Reverse proxy** - the proxy's source addresses (trusted for
+  `X-Forwarded-For`) and the trusted networks that reach the admin pages and
+  the 3x-ui panel through it. **Detect addresses** suggests the proxy's address
+  from the connection and DNS; it only fills an empty field.
 
 **Save** writes `data/config/network/settings.conf` (mode 0600, not in Git) and the
-network lines of `server.conf`; **Save and restart VPN** applies them.
-**Save and download gateway file** saves and downloads `network.private.json`
-for the gateway:
-
-```sh
-# on the gateway, in the Traefik folder
-./manage setup --network-file ./network.private.json
-sudo docker compose up -d
-```
-
-The file holds addresses and hostnames, no credentials; keep it private anyway.
-With another reverse proxy, ignore the file and set the proxy's routes by hand
-(see [How the pieces fit](#how-the-pieces-fit)).
-
-A checkout from before 1.8 tracked its live `server.conf` and
-`data/config/client.conf`. Copy them to `data/config/network/` (mode 0600) **before**
-pulling: the entrypoint restores them from there when the runtime files are
-missing, and only a new install starts from the `.example` templates.
+network lines of `server.conf`; **Save and restart VPN** applies them. The
+reverse proxy's routes are set in the proxy (see
+[How the pieces fit](#how-the-pieces-fit)).
 
 ## Apple Network Relay
 
@@ -192,15 +172,16 @@ Setup:
    [HTTP/3 and HTTP/2 straight to this server](#http3-and-http2-straight-to-this-server).
 2. In **Settings → Network**, set the relay URL (e.g. `https://relay.example.com:8443`),
    tick **Offer Apple relay profiles** and save.
-3. **Profile signing**, with the relay's certificate: in `.env` set
-   `RELAY_PROFILE_SIGNING_TOKEN` (`openssl rand -hex 32`) and
-   `OVPN_PROFILE_BASE_URL`, then
-   `sudo docker compose --profile profile-signing up -d --build profile-signer`.
-   In **Relay → Profile signing**, set the signer URL
-   `http://127.0.0.1:8085/internal/relay-sign` and the same token. Downloads
-   are signed by default (`OVPN_RELAY_REQUIRE_SIGNED=true`); without a working
-   signer they fail instead of falling back to unsigned files. A signer URL
-   with `http://` is accepted on loopback only.
+3. **Profile signing** works by itself: the `profile-signer` service signs with
+   the certificate relay-cert leaves in `data/relay-tls/`, and the UI calls it at
+   `http://127.0.0.1:8085/internal/relay-sign` with `RELAY_PROFILE_SIGNING_TOKEN`
+   (`scripts/setup-env.py` makes it). Set `OVPN_PROFILE_BASE_URL` in `.env` for
+   one-device profiles. **Relay → Profile signing** shows whether it is ready;
+   a URL saved there overrides the environment until you choose **Use
+   environment**. Downloads are signed by default
+   (`OVPN_RELAY_REQUIRE_SIGNED=true`); without a working signer they fail
+   instead of falling back to unsigned files. A signer URL with `http://` is
+   accepted on loopback only.
 
 How it behaves:
 
@@ -241,15 +222,13 @@ How it behaves:
   HTTPS (`<relay URL>/dns-query/<credential>`, RFC 8484) and gets this server's
   resolver's answers, as over OpenVPN; no public DNS server is involved. The
   credential is the profile's own and is checked as for a connection (a
-  device-bound profile needs its certificate, so not through the gateway's
-  port 8444); the queries are not in the Relay page's list, `/metrics` counts
+  device-bound profile needs its certificate); the queries are not in the Relay page's list, `/metrics` counts
   them (`relay_doh_queries_total`, `..._failures_total`, `..._denied_total`).
   The profile sets `AllowFailover` (the network's DNS when the relay's does
   not work), a key Apple lists for iOS 26 and later; an earlier iOS has no
   such fallback, so there names do not resolve while the relay is unreachable
   or refuses the profile. Not tested on a phone yet. Profiles installed before keep working unchanged; download
-  a new one to get the DNS settings. A profile signer on a Traefik gateway must
-  be the one from 2.13.6 or later: an older one refuses these profiles.
+  a new one to get the DNS settings.
 * **IPv4 addresses on 443**: apps that resolve names themselves (on a relay
   phone, with the carrier's DNS) connect to a server's real address, where a
   VPN phone gets the router's FakeIP and the router's route for the name. A TCP
@@ -289,7 +268,7 @@ on lines per second, and a progress line for every open HTTP/3 connection every
 
 * `relay {...}`, one per finished flow. Beyond target, reason and byte counts:
   `conn` (the client connection that carried it) and `remote` (the client's
-  address; behind the gateway, the gateway's); `dns_ms`, `connect_ms`,
+  address); `dns_ms`, `connect_ms`,
   `hello_ms` (the wait for the client's TLS hello, for flows to an address);
   `first_byte_ms` (the destination's first byte; absent: it never answered),
   `up_last_ms` / `down_last_ms` (the last byte passed on each way);
@@ -349,14 +328,12 @@ number: HTTP/3 on UDP 8443, HTTP/2 over TLS on TCP 8443. Every relay profile
 lists HTTP/3 first and HTTP/2 as the fallback, at the same address with the
 same credential, so a device uses HTTP/3 and falls back to HTTP/2 when UDP does
 not get through. Profiles installed before keep working (same address); a
-device gets HTTP/3 when its profile is downloaded again. The gateway's Traefik
-is no longer in the relay's path (its plain backend on 8444 stays open, for a
-gateway still forwarding TCP 8443).
+device gets HTTP/3 when its profile is downloaded again. No proxy is in the
+relay's path.
 
-1. **The certificate**, issued and renewed by the `relay-cert` service: lego,
-   the ACME client inside Traefik, with the DNS challenge at your DNS provider
-   and the same service account as the gateway's Traefik. Put in `.env` (the
-   values of the gateway's `.env`):
+1. **The certificate**, issued and renewed by the `relay-cert` service: lego
+   (the ACME client), with the DNS challenge at your DNS provider, as Zoraxy
+   gets its certificates. Put in `.env`:
 
    ```shell
    RELAY_CERT_DOMAIN=relay.example.com      # the relay URL's hostname
@@ -402,11 +379,11 @@ off and keeps the packets at one size (the starting size, or this value when
 no starting size is set), e.g. `1280`: about a tenth more packets than at
 1452, and no dependence on the path staying as large as it was.
 
-The **Relay** page shows which listeners are open (HTTP/2 direct or through the
-gateway), the certificate's names and days left, and every relay session shows
-`h3` or `h2`. `APPLE_RELAY_HTTP2_TLS_BIND=off` sends HTTP/2 through the gateway
-again (TCP 8443 forwarded to the gateway, as before 2.5);
-`APPLE_RELAY_TRANSPORT=http2` or `http3` alone still work as before.
+The **Relay** page shows which listeners are open, the certificate's names and
+days left, and every relay session shows `h3` or `h2`.
+`APPLE_RELAY_TRANSPORT=http2` or `http3` serves one transport only;
+`APPLE_RELAY_HTTP2_TLS_BIND=off` turns HTTP/2 off (HTTP/3 only), so profiles
+that know only HTTP/2 stop working.
 `APPLE_RELAY_DNS=1` adds DNS settings to new profiles (see "The phone's own
 DNS" above).
 
@@ -447,10 +424,9 @@ new *device*, and a copy of the file works nowhere else:
   identifier as the client's earlier profile, so installing it replaces that
   one on the phone.
 
-Tested on iOS 18.7 (`tests/iphone/`). It needs the relay's own TLS (TCP/UDP
-8443 straight to this server): through the gateway's TLS termination
-(port 8444) no device certificate arrives, so bound profiles cannot log in
-there. Switching it on checks first that the signer accepts such profiles and
+Tested on iOS 18.7 (`tests/iphone/`). It needs the relay's own TLS, which is
+the only way in: a proxy that ended TLS would pass no device certificate.
+Switching it on checks first that the signer accepts such profiles and
 that `<link address>/acme/directory` answers. `RELAY_CLIENT_CERTS=off` stops the relay
 asking for certificates (bound profiles then cannot log in).
 
@@ -749,166 +725,38 @@ Your chat (*Your chat ID*) also gets what only the server's owner does:
 `/add <name> @username` (full access, the usual validity) still works from your
 chat and from bot admins.
 
-## Upgrading to 4.0
+## Upgrading to 5.0
 
-4.0 changes the layout of the checkout: the code moves into `services/` and
-`scripts/`, the server's state (PKI, profiles, configuration, 3x-ui, logs,
-backups) into `data/`. The web UI's service is now `web` (container
-`access-web`), the images are `access-openvpn`, `access-web`, `access-relay`
-and `access-signer`. Nothing else changes: installed profiles, `.env`, the
-database and the Compose project stay.
+5.0 drops the code that carried older releases forward: it updates only a
+server on 4.1. A server on 3.x or older goes to 4.1 first: `git checkout
+v4.1.0` and follow that tag's README (its "Upgrading to 4.0" moves the state
+into `data/`), then come back to `main`. Installed OpenVPN and Apple relay
+profiles keep working through both steps.
 
-`scripts/move-to-data.py` moves the state; it only renames entries inside the
-checkout, never overwrites, and can be run again. Run it with the stack
-stopped and **before** `git pull`, which then goes through cleanly:
+From 4.1:
 
 ```shell
 cd ~/openvpn-server &&
-sudo docker compose --profile profile-signing down &&   # the signer too, if it runs here
-git fetch &&
-git show origin/main:scripts/move-to-data.py > /tmp/move-to-data.py &&
-sudo python3 /tmp/move-to-data.py --repo "$PWD" &&     # --dry-run first to see the list
 git pull --ff-only &&
-python3 scripts/setup-env.py &&
+python3 scripts/setup-env.py &&            # adds RELAY_PROFILE_SIGNING_TOKEN to .env
 sudo docker compose up -d --build --remove-orphans
-sudo docker compose --profile profile-signing up -d --build profile-signer   # if the signer runs here
 ```
 
-The helper also points `APPLE_RELAY_TLS_DIR=./relay-tls` in `.env` to
-`./data/relay-tls`, and, when the database volume belongs to a Compose project
-of another name than `openvpn-server`, adds `COMPOSE_PROJECT_NAME` to `.env` so
-the database is found. Compose refuses to start while `data/` is missing
-instead of creating empty folders. Old image tags (`openvpn-server`,
-`openvpn-ui`, `openvpn-apple-relay`) can be removed with `docker image rm`
-afterwards.
+Then check three things:
 
-## Upgrading to 3.0
+1. **The relay is reached straight**: the router forwards **TCP and UDP 8443**
+   to this server, not to a gateway. Delete `APPLE_RELAY_HTTP2_TLS_BIND=off`,
+   `APPLE_RELAY_HTTP2_BIND` and `APPLE_RELAY_TRUSTED_PROXIES` from `.env` if
+   they are there (with `off`, HTTP/2 stays off). The relay URL does not change.
+2. **Profile signing**: the signer now runs by default and signs with the
+   certificate in `data/relay-tls/`. If **Relay → Profile signing** has a URL
+   saved (a gateway's signer, for example), choose **Use environment**.
+3. **No gateway file**: Settings no longer exports `network.private.json`. A
+   Traefik gateway's relay and signer routes can go; the website route stays,
+   in any reverse proxy.
 
-3.0 removes the clients' website (personal portal, portal passwords, guest
-portal listener and guest links). Client web accounts are deleted on the first
-start; installed OpenVPN, relay and Xray profiles keep working.
-
-```shell
-cd ~/openvpn-server && git pull --ff-only
-# .env: OVPN_PROFILE_BASE_URL=https://access.<domain>, RELAY_PROFILE_SIGNING_TOKEN, XUI_LISTEN=127.0.0.1
-sudo docker compose up -d --build
-sudo docker compose --profile profile-signing up -d --build profile-signer   # signer on this server
-```
-
-Then:
-
-1. On the LAN at `http://<this server>:8080`, **Settings → Network**: the
-   website hostname (`access.<domain>`), **Gateway addresses** = the proxy's
-   source address only (`/32`), and **Trusted networks** (your LAN, the VPN
-   subnet). Until both are set, the proxy gets only the links.
-2. Reverse proxy: that one hostname to the UI, open to the internet. The 3x-ui
-   panel is now served by the UI at its path: drop any separate route to port
-   2053.
-3. **Relay → Profile signing**: `http://127.0.0.1:8085/internal/relay-sign`
-   and the token.
-4. **Settings → Email** for *Send by email*.
-
-The Traefik gateway's portal entrypoint, guest links and signer are no longer
-used; switch the gateway off once the new routes work.
-
-## Upgrading to 2.10
-
-Nothing changes until you switch on one device per profile. To use it:
-
-1. On the gateway: Traefik 1.4.0 (`git pull`, `./manage setup`, then
-   `sudo docker compose --profile profile-signing up -d --build`). If your
-   `.env` there pins `PROFILE_SIGNER_SOURCE`, delete that line or set it to the
-   revision in `.env.example`.
-2. Here: `git pull && sudo docker compose up -d --build`.
-3. **Settings → Apple relay → Each new profile works on one device only**, save.
-
-## Upgrading to 2.5
-
-```shell
-cd ~/openvpn-server && git pull --ff-only
-# .env: RELAY_CERT_DOMAIN, ACME_EMAIL and the DNS provider's credentials (see below)
-sudo docker compose up -d --build
-sudo docker compose logs -f relay-cert     # until "handed to the relay"
-```
-
-In this order: deploy 2.5 first, check that the Relay page shows HTTP/2
-"direct" and the certificate, and only then forward TCP 8443 from the router
-to this server (UDP 8443 already comes here for HTTP/3). Forwarding TCP 8443
-here before 2.5 runs cuts off every HTTP/2 profile. The DNS provider's values
-are the ones in the gateway's `.env`: copy those lines over as they are. Profile
-signing stays on the gateway (its signer reads the gateway's certificate); the
-gateway is out of the relay's data path, not out of the picture. See
-[HTTP/3 and HTTP/2 straight to this server](#http3-and-http2-straight-to-this-server).
-
-## Upgrading to 2.4
-
-```shell
-cd ~/openvpn-server &&
-sudo ./backup.sh &&                        # the new database layout cannot go back to 2.3
-git checkout main && git pull --ff-only &&
-sudo sysctl -w net.netfilter.nf_conntrack_acct=1 net.netfilter.nf_conntrack_timestamp=1 &&
-printf 'net.netfilter.nf_conntrack_acct = 1\nnet.netfilter.nf_conntrack_timestamp = 1\n' |
-  sudo tee /etc/sysctl.d/99-openvpn.conf &&
-sudo docker compose up -d --build          # OpenVPN clients reconnect once
-```
-
-The database is upgraded on the first start; installed OpenVPN and relay
-profiles keep working. `git checkout main` is needed once, only on a checkout
-that was switched to a test branch. The two host settings are for
-[Traffic by podkop section](#traffic-by-podkop-section), which also needs
-podkop-agent 0.27 on the router and **Settings → Router** here.
-
-## Upgrading to 2.3
-
-```shell
-cd ~/openvpn-server &&
-git pull --ff-only &&
-sudo docker compose up -d --build          # all images change; OpenVPN clients reconnect once
-```
-
-The database is upgraded on the first start (traffic gets a source, relay
-sessions recorded so far are added to the traffic charts). Installed OpenVPN
-and relay profiles keep working. If your `.env` was copied from an older
-`.env.example`, delete its `APPLE_RELAY_MAX_FLOWS`, `..._PER_CLIENT`,
-`..._MAX_H2_STREAMS` and `APPLE_RELAY_TRANSPORT` lines to get the new defaults.
-The gateway needs no change. HTTP/3 is optional, see
-[HTTP/3 and HTTP/2 straight to this server](#http3-and-http2-straight-to-this-server).
-
-## Upgrading to 2.0
-
-2.0 moves the UI's state from SQLite to PostgreSQL and adds the Apple relay
-and a guests' portal (removed in 3.0). From 1.x (or 2.x):
-
-```shell
-cd ~/openvpn-server &&
-git pull --ff-only &&
-scripts/upgrade.sh --sudo-docker &&       # PostgreSQL, UI, relay; OpenVPN keeps running
-sudo docker compose up -d --build          # new OpenVPN image: guest firewall (clients reconnect)
-```
-
-`scripts/upgrade.sh` generates the PostgreSQL passwords in `.env`, builds the
-images, stops the UI and relay, imports `data/db/openvpn-ui.db` in one verified
-transaction (row counts checked, nothing merged into a non-empty database) and
-starts the new services. On failure it rolls back and restarts the previous
-containers; the SQLite file is never changed and stays as a recovery copy. Keep
-`.env` together with the `postgres-data` volume and never run
-`docker compose down -v`.
-
-Then use **Save and restart VPN** in **Settings → Network**.
-
-If `git pull` failed half-way on permission errors, `scripts/recover-checkout.py`
-repairs the checkout without touching keys, databases or `.env`:
-
-```shell
-cd ~/openvpn-server &&
-helper=$(mktemp /tmp/ovpn-recover.XXXXXX) &&
-curl -fsSL https://raw.githubusercontent.com/dkagramanyan/openvpn-server/main/scripts/recover-checkout.py -o "$helper" &&
-python3 "$helper" --repo "$PWD" --repair-permissions
-```
-
-It fixes ownership of code and Git metadata with sudo, stashes only the
-conflicting code changes and fast-forwards `main`; its records stay under
-`.git/openvpn-recovery/`.
+A backup made before 5.0 restores on 4.1 only: restore it with v4.1.0, then
+update.
 
 ## Layout
 
@@ -918,11 +766,11 @@ services/
   openvpn/           OpenVPN image: entrypoint, CLI scripts (bin/), defaults/ for data/
   web/               web UI (Python/FastAPI), the Telegram bot and the relay-policy service
   relay/             Apple Network Relay (Go)
-  signer/            profile signer (service profile-signer, or on a Traefik gateway)
+  signer/            profile signer (service profile-signer)
   relay-cert/        the relay's certificate (lego)
   xui/               3x-ui start script
   postgres/          database role setup (application and read-only policy logins)
-scripts/             host scripts: setup-env.py, move-to-data.py, backup.sh, upgrade.sh, ...
+scripts/             host scripts: setup-env.py, backup.sh, upgrade.sh, relay-capture.sh
 tests/               end-to-end, upgrade, relay stack, browser and firewall tests
 data/                the server's state, not in Git (mounted at /etc/openvpn):
   server.conf          OpenVPN server configuration
@@ -939,7 +787,7 @@ data/                the server's state, not in Git (mounted at /etc/openvpn):
   suspended/           one empty file per suspended client
   xui/                 3x-ui's database and the UI's panel token
   relay-tls/           the relay's certificate (APPLE_RELAY_TLS_DIR)
-  db/                  retained legacy SQLite source / restored PostgreSQL dumps
+  db/                  PostgreSQL dumps for a restore
   backups/             daily backup archives written by the UI
   log/                 openvpn.log, openvpn-status.log, oath.log
 ```
@@ -958,7 +806,7 @@ there is no port mapping to keep in sync:
 |---|---|
 | VPN ports | the `local` lines in `server.conf`, bound directly on the host |
 | Web UI | host port `8080` |
-| Apple relay backend | host TCP port `8444`, reachable by the trusted proxy |
+| Apple relay | host UDP and TCP port `8443` (HTTP/3 and HTTP/2, its own TLS) |
 | Management interface | `127.0.0.1:2080` on the host, behind a generated password |
 
 Consequences worth knowing:
@@ -1187,7 +1035,7 @@ Links use the link address `OVPN_PROFILE_BASE_URL` (empty: `https://<website
 hostname>` from Settings → Network). The reverse proxy serves that hostname
 from anywhere; outside the trusted networks only `/p/` and `/acme/` answer
 there (see [How the pieces fit](#how-the-pieces-fit)). Set
-Settings → Network → Gateway addresses to the proxy's address, so failed
+Settings → Reverse proxy → Proxy addresses to the proxy's address, so failed
 attempts are rate limited per visitor, not per proxy.
 
 ## CLI
@@ -1358,7 +1206,7 @@ scripts/upgrade.sh --sudo-docker
 Restore database data into an **empty** PostgreSQL application database. The
 helper refuses to overwrite an existing one. For disaster recovery on a new
 host, clone the current repository, restore the archive, then run the helper;
-it imports either the PostgreSQL dump or an older archive’s SQLite file.
+it imports the PostgreSQL dump.
 Keep the old host/volume intact until recovery is verified.
 
 ## Security notes
@@ -1393,13 +1241,13 @@ Keep the old host/volume intact until recovery is verified.
 python3 tests/run-ui.py                  # UI/migration tests with isolated PostgreSQL in Docker
 docker compose build                     # rebuild application images
 tests/e2e/run.sh                         # end-to-end test (needs Docker)
-tests/e2e/upgrade.sh                     # a 3.0.0 server upgraded to this checkout (needs Docker)
+tests/e2e/upgrade.sh                     # a 4.1.0 server upgraded to this checkout (needs Docker)
 ```
 
 The end-to-end test builds the images and runs the whole service with real
 OpenVPN clients inside one Docker-in-Docker container, so its networks, tun
 devices and firewall rules never touch the machine it runs on. It covers UDP
-and the TCP fallback, the SQLite import, the guest rules, two devices on one
+and the TCP fallback, the guest rules, two devices on one
 certificate, the device limit, revocation, the MSS clamp and backups (plain and
 encrypted) with a restore. It runs without kernel offload. `E2E_KEEP=1` keeps
 the container for a look at the UI.
@@ -1407,8 +1255,8 @@ the container for a look at the UI.
 More checks:
 
 ```shell
-cd services/relay && GODEBUG=http2xconnect=1 go test -race ./...   # relay; TRAEFIK_BIN=<traefik> adds TLS-termination tests
-python tests/relay-stack.py           # UI + policy + relay + signer + Traefik containers, device certificates
+cd services/relay && GODEBUG=http2xconnect=1 go test -race ./...   # relay
+python tests/relay-stack.py           # UI + policy + relay + signer containers, device certificates
 python tests/browser-settings.py      # Settings pages in Chrome with a mocked API (Playwright)
 bash tests/guest-portal-network.sh    # the guest firewall rules in throwaway network namespaces
 tests/relay-speed/run.sh              # relay throughput and first-byte time, HTTP/2 vs HTTP/3, at 0 / 0.1 / 1 % loss (manual)
