@@ -60,10 +60,10 @@ class OwnerScreens:
             token = secrets.token_hex(4)
             with self._lock:
                 self._confirms[ctx["chat"]] = (what, token, time.monotonic())
-            self.render(ctx, "Перезапустить OpenVPN?\n\nВсе подключения OpenVPN оборвутся, устройства переподключатся сами "
-                             "через несколько секунд. Apple Relay и Xray это не затронет." if what == "openvpn" else
+            self.render(ctx, "Перезапустить OpenVPN?\n\nВсе подключения OpenVPN оборвутся. Устройства подключатся снова сами "
+                             "через несколько секунд. Apple Relay и Xray продолжат работать." if what == "openvpn" else
                              "Перезапустить Xray?\n\nКлючи Xray отключатся на несколько секунд и подключатся снова сами. "
-                             "OpenVPN и Apple Relay это не затронет.",
+                             "OpenVPN и Apple Relay продолжат работать.",
                         [[("Да, перезапустить", f"rs:{what}:{token}", "danger"), ("Отмена", "srv")]], "server")
             return "Подтвердите"
         with self._lock:
@@ -76,7 +76,7 @@ class OwnerScreens:
         except Refused as exc:
             self.render(ctx, *self.server_view(ctx, f"Не получилось: {exc}"))
             return "Не получилось"
-        self.render(ctx, *self.server_view(ctx, "OpenVPN перезапускается, устройства переподключатся сами." if what == "openvpn"
+        self.render(ctx, *self.server_view(ctx, "OpenVPN перезапускается. Устройства подключатся снова сами." if what == "openvpn"
                                            else "Xray перезапущен."))
         return "Перезапуск"
 
@@ -120,8 +120,8 @@ class OwnerScreens:
     def admins_view(self, ctx: dict, note: str = "") -> tuple:
         admins = self.admin.admins()
         lines = ([note, ""] if note else []) + [f"Админы · {len(admins)}", "",
-                                                "Добавляют пользователей в боте и управляют теми, кого добавили. "
-                                                "Число — их пользователи и лимит. ○ — ещё не писал боту."]
+                                                "Админы добавляют пользователей в боте и управляют теми, кого добавили. "
+                                                "Число: их пользователи и лимит. ○ ещё не писал боту."]
         cells = [[(f"{'●' if a['telegram_id'] else '○'} {self.admin_name(a)} · {a['active']}"
                    + (f"/{a['max_clients']}" if a["max_clients"] is not None else ""), f"am:{a['id']}")] for a in admins]
         return "\n".join(lines), cells + [[("+ Админ", "am:new")], [HOME]], "admins"
@@ -148,7 +148,7 @@ class OwnerScreens:
         if rest == "new":
             with self._lock:
                 self._asks[ctx["chat"]] = {"what": "adm", "at": time.monotonic()}
-            self.render(ctx, "Новый админ\n\nПришлите его имя в Telegram (например @ivan_petrov) или числовой Telegram ID. "
+            self.render(ctx, "Новый админ\n\nПришлите имя админа в Telegram, например @ivan_petrov, или его числовой Telegram ID. "
                              "Админ сможет добавлять пользователей в боте и управлять теми, кого добавил.", [[("Отмена", "adm")]], "ask")
             return None
         key, _, arg = rest.partition(":")
@@ -161,11 +161,11 @@ class OwnerScreens:
                 if value not in QUOTAS:
                     return "Кнопка устарела"
                 self.admin.admin_quota(admin_id, value, actor)
-                self.render(ctx, *self.admin_card(ctx, admin_id, "Лимит: " + ("без лимита." if value is None else f"{value}.")))
+                self.render(ctx, *self.admin_card(ctx, admin_id, "Лимит: " + ("нет." if value is None else f"{value}.")))
                 return None
             a = next((a for a in self.admin.admins() if a["id"] == admin_id), None)
             if arg == "rm" and a is not None:
-                self.render(ctx, f"Убрать {self.admin_name(a)} из админов?\n\nЕго пользователи останутся, ими будете управлять вы.",
+                self.render(ctx, f"Убрать {self.admin_name(a)} из админов?\n\nЕго пользователи перейдут к вам.",
                             [[("Да, убрать", f"am:{admin_id}:rm:y", "danger"), ("Нет", f"am:{admin_id}")]], "admins")
                 return "Подтвердите"
             if arg == "rm:y" and a is not None:
@@ -220,10 +220,10 @@ class OwnerScreens:
 
     def broadcast_view(self, ctx: dict, note: str = "") -> tuple:
         admins = [a for a in self.admin.admins() if a["telegram_id"]]
-        lines = ([note, ""] if note else []) + ["Рассылка", "", "Кому? Сообщение получат пользователи, которые привязали Telegram "
-                                                "и чей доступ сейчас действует."]
+        lines = ([note, ""] if note else []) + ["Рассылка", "", "Кому отправить? Сообщение получат пользователи с привязанным "
+                                                "Telegram и действующим доступом."]
         if self._broadcasting:
-            lines.append("\nСейчас идёт другая рассылка: дождитесь её итога.")
+            lines.append("\nСейчас идёт другая рассылка. Дождитесь её итога.")
         buttons = [[("Всем", "bc:t:all")], [("С ключами Xray", "bc:t:xray"), ("С Apple Relay", "bc:t:relay")]] + \
                   [[(f"Пользователям {self.admin_name(a)}"[:48], f"bc:t:a{a['telegram_id']}")] for a in admins[:8]]
         return "\n".join(lines), buttons + [[HOME]], "broadcast"
@@ -275,7 +275,7 @@ class OwnerScreens:
                 with self._lock:
                     self._broadcasting = False
                 raise
-            self.render(ctx, f"Рассылка началась: получателей {len(draft['chats'])}. Когда она закончится, бот напишет итог.",
+            self.render(ctx, f"Рассылка началась, получателей: {len(draft['chats'])}. Когда она закончится, бот пришлёт итог.",
                         [[HOME]], "home-note")
             return "Отправляется"
         if what == "no":

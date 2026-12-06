@@ -220,7 +220,7 @@ def test_bot_admin_answers_requests_suspends_and_manages_devices(client, panel, 
         tap("wa:ok")
         assert db.one("SELECT telegram, added_by FROM clients WHERE name = 'plain_one'") == {"telegram": None, "added_by": 3003}
         invite = to(3003, "Приглашение для plain_one")[-1]
-        assert "https://t.me/access_bot?start=" in invite["text"] and "без неё" not in invite["text"]
+        assert "https://t.me/access_bot?start=" in invite["text"] and "Без ссылки" not in invite["text"]
     finally:
         pki.set_suspended("alice", False)
         db.execute("UPDATE clients SET added_by = NULL, config_limit = NULL WHERE name = 'alice'")
@@ -386,9 +386,9 @@ def test_bot_owner_manages_admins_limits_searches_and_broadcasts(client, telegra
         assert db.one("SELECT added_by FROM clients WHERE name = 'first_one'") == {"added_by": 3003}
         tap("add", boss)
         typed("second_one", boss)
-        assert "Вы уже добавили столько пользователей, сколько разрешено (1)" in tap("wa:ok", boss)["text"]
+        assert "Вы уже добавили максимум пользователей: 1" in tap("wa:ok", boss)["text"]
         bot.handle(tg("/add second_one @second_tg", sender=3003, username="Boss_TG"))
-        assert "сколько разрешено (1)" in api.sent[-1]["text"] and db.one("SELECT 1 AS x FROM clients WHERE name = 'second_one'") is None
+        assert "максимум пользователей: 1" in api.sent[-1]["text"] and db.one("SELECT 1 AS x FROM clients WHERE name = 'second_one'") is None
         # The owner sees that admin's users; a search keeps to the filter and the pages.
         screen = tap("users:0:all:3003")
         assert screen["text"].startswith("Пользователи админа @boss_tg · 1") and [l.split(" · ")[0][2:] for l in labels(screen)[:-4]] == ["first_one"]

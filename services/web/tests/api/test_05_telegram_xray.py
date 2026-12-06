@@ -170,10 +170,10 @@ def test_telegram_bot_offers_xray_when_on(client, telegram, xray_on, monkeypatch
     assert 1000 + len(api.photos) in [entry[2] for entry in json.loads(db.get_setting("telegram_delete", "[]"))]
     monkeypatch.setattr(xray, "online", lambda: {"alice": 1})
     bot.handle_button(press("st:android:xray:3"))
-    assert "Готово! Xray в сети" in api.screen["text"] and api.notes[-1] == "Подключение есть"
+    assert "Подключено. Xray в сети" in api.screen["text"] and api.notes[-1] == "Подключение есть"
     monkeypatch.setattr(xray, "online", lambda: {})
     bot.handle_button(press("st:android:xray:3"))
-    assert "Пока не видим подключения" in api.screen["text"] and api.notes[-1] == "Пока не видно"
+    assert "Подключения пока нет" in api.screen["text"] and api.notes[-1] == "Пока не видно"
     bot.handle_button(press("st:-:xray:2"))
     assert "/p/" in api.screen["text"]
     bot.handle_button(press("st:-:relay:2"))                    # a way that is off

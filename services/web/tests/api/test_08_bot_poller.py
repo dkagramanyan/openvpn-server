@@ -84,7 +84,7 @@ def test_bot_poller_survives_errors_and_waits_as_telegram_asks(client, telegram,
     monkeypatch.setattr(bot._stop, "wait", waits.append)
     run_bot(bot)
     assert waits == [5, 30]
-    assert api.screens() == ["Не получилось выполнить запрос. Попробуйте ещё раз через минуту.", "alice"]
+    assert api.screens() == ["Не получилось. Попробуйте ещё раз через минуту.", "alice"]
 
 
 def test_bot_waits_out_a_429_and_then_sends(client, telegram, monkeypatch):

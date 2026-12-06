@@ -114,18 +114,18 @@ class AdminClients:
     def user_view(self, ctx: dict, name: str, note: str = "") -> tuple:
         c = self.admin.card(name)
         k = self.key(name)
-        state = {"valid": "действует до " + (day(c["expires_at"]) if c["expires_at"] else "?"),
-                 "expired": "истёк " + (day(c["expires_at"]) if c["expires_at"] else ""), "revoked": "отозван"}.get(c["state"], c["state"])
+        state = {"valid": "Действует до: " + (day(c["expires_at"]) if c["expires_at"] else "?"),
+                 "expired": "Истёк " + (day(c["expires_at"]) if c["expires_at"] else ""), "revoked": "Отозван"}.get(c["state"], c["state"])
         telegram = ("@" + c["telegram"] + (", привязан" if c["telegram_linked"] else ", ещё не писал боту")) if c["telegram"] else \
             ("привязан по ссылке" if c["telegram_linked"] else "не указан")
         lines = ([note, ""] if note else []) + [
             name + (" · приостановлен" if c.get("suspended") else ""), "",
-            "Доступ: " + ("гостевой, только интернет" if c["guest"] else "полный, интернет и домашняя сеть") + f", {state}",
+            "Доступ: " + ("гостевой" if c["guest"] else "полный"), state,
             "Telegram: " + telegram]
         if c.get("created_at"):
             lines.append("Добавлен " + day(c["created_at"]) + (f", добавил {c['added_by']}" if c.get("added_by") and ctx["scope"] is ALL else ""))
         lines += [f"Подключения Apple Relay и Xray: {c['used']} из {c['limit']}",
-                  "Сейчас подключено устройств: " + self.online_text(c["online"])]
+                  "В сети: " + self.online_text(c["online"])]
         if c["state"] == "revoked":
             return "\n".join(lines), [[("К списку", "users")]], "user"
         if self.configs is not None:
@@ -205,17 +205,17 @@ class AdminClients:
             if verb == "ux" and not arg:
                 card = self.admin.card(name)
                 if card.get("previous"):
-                    self.render(ctx, *self.user_view(ctx, name, "Доступ уже продлён, а старый сертификат ещё действует. "
-                                                                 "Следующее продление — в веб-интерфейсе."))
+                    self.render(ctx, *self.user_view(ctx, name, "Доступ уже продлён, но старый сертификат ещё действует. "
+                                                                 "Следующее продление делайте в веб-интерфейсе."))
                     return None
                 # The new certificate runs from today: only periods that end later than now are offered.
                 longer = [(days, label) for days, label in DAYS if self.extends(card, days)]
                 if not longer:
-                    self.render(ctx, *self.user_view(ctx, name, f"Доступ и так действует дольше года, до {day(card['expires_at'])}."))
+                    self.render(ctx, *self.user_view(ctx, name, f"Доступ уже действует дольше года: до {day(card['expires_at'])}."))
                     return None
-                self.render(ctx, f"Продлить доступ {name}?\n\nСейчас до {day(card['expires_at']) if card['expires_at'] else '?'}. "
-                            "Новый срок считается от сегодняшнего дня. Будет выпущен новый сертификат: Apple Relay и Xray продолжат "
-                            "работать, а профиль OpenVPN пользователю нужно будет получить заново (бот ему напомнит).",
+                self.render(ctx, f"Продлить доступ {name}?\n\nСейчас доступ действует до {day(card['expires_at']) if card['expires_at'] else '?'}. "
+                            "Новый срок считается от сегодняшнего дня. Сервер выпустит новый сертификат. Apple Relay и Xray продолжат "
+                            "работать. Профиль OpenVPN пользователю нужно получить заново, бот ему напомнит.",
                             [[(label, f"ux:{key}:{days}") for days, label in longer], [("Назад", "u:" + key)]], "user")
                 return None
             if verb == "ux":
@@ -230,7 +230,7 @@ class AdminClients:
             if verb == "ug":
                 guest = not self.admin.card(name)["guest"]
                 self.admin.access(name, guest, actor)
-                self.render(ctx, *self.user_view(ctx, name, "Теперь гость: только интернет." if guest else "Теперь полный доступ."))
+                self.render(ctx, *self.user_view(ctx, name, "Теперь гость." if guest else "Теперь полный доступ."))
                 return None
             if verb == "ul":
                 card = self.admin.card(name)
@@ -248,7 +248,7 @@ class AdminClients:
                 self.send(ctx["chat"], f"Приглашение для {name}. Перешлите это сообщение или ссылку:\n{link}\n\n"
                                        f"Ссылка одноразовая и работает {START_DAYS} дней.",
                           [[{"text": "Скопировать ссылку", "copy_text": {"text": link}}]])
-                self.render(ctx, *self.user_view(ctx, name, "Приглашение отправлено отдельным сообщением ниже."))
+                self.render(ctx, *self.user_view(ctx, name, "Приглашение ниже, отдельным сообщением."))
                 return None
             if verb == "us":
                 return self.press_suspend(ctx, name, key, arg, actor)
@@ -259,15 +259,16 @@ class AdminClients:
             if verb == "um":
                 with self._lock:
                     self._asks[ctx["chat"]] = {"what": "mail", "key": key, "at": time.monotonic()}
-                self.render(ctx, f"Отправить ссылки {name} на почту\n\nПришлите адрес почты. Туда придут одноразовые ссылки "
-                                 "на каждый способ подключения (действуют 3 дня) и приглашение в бота, если человек ещё не писал боту.",
+                self.render(ctx, f"Отправить ссылки {name} на почту\n\nПришлите адрес почты. На него придут одноразовые ссылки "
+                                 "на каждый способ подключения. Ссылки работают 3 дня. Если человек ещё не писал боту, "
+                                 "в письме будет и приглашение в бота.",
                             [[("Отмена", "u:" + key)]], "ask")
                 return None
             if verb == "ur" and arg != "yes":
                 online = sum((self.admin.card(name)["online"] or {}).get(k) or 0 for k in KINDS)
                 self.render(ctx, f"Отозвать доступ {name}? Все устройства отключатся" + (f" (сейчас в сети: {online})" if online else "")
-                            + ", OpenVPN, Apple Relay и Xray перестанут работать, ключи будут удалены. Это нельзя отменить: "
-                              "вернуть доступ можно, только добавив пользователя заново. Чтобы временно закрыть доступ, "
+                            + ". OpenVPN, Apple Relay и Xray перестанут работать, ключи будут удалены. Отменить это нельзя: "
+                              "вернуть доступ можно, только если добавить пользователя заново. Чтобы закрыть доступ на время, "
                               "выберите «Приостановить».",
                             [[("Да, отозвать", f"ur:{key}:yes", "danger"), ("Нет", "u:" + key)]], "user")
                 return "Подтвердите"
@@ -285,13 +286,14 @@ class AdminClients:
         card = self.admin.card(name)
         if card.get("suspended"):
             self.admin.suspend(name, False, actor)
-            self.notify_client(name, "Доступ снова работает: устройства подключатся сами, ничего настраивать не нужно.")
+            self.notify_client(name, "Доступ снова работает. Устройства подключатся сами, настраивать ничего не нужно.")
             self.render(ctx, *self.user_view(ctx, name, "Доступ возобновлён."))
             return "Возобновлено"
         if arg != "y":
             online = sum((card["online"] or {}).get(k) or 0 for k in KINDS)
-            self.render(ctx, f"Приостановить доступ {name}?\n\nВсе устройства сразу отключатся" + (f" (сейчас в сети: {online})" if online else "")
-                        + ": OpenVPN, Apple Relay и Xray. Профили и ключи сохранятся: вернуть доступ можно одной кнопкой.",
+            self.render(ctx, f"Приостановить доступ {name}?\n\nВсе устройства OpenVPN, Apple Relay и Xray сразу отключатся"
+                        + (f" (сейчас в сети: {online})" if online else "")
+                        + ". Профили и ключи сохранятся. Вернуть доступ можно одной кнопкой.",
                         [[("Да, приостановить", f"us:{key}:y", "danger"), ("Отмена", "u:" + key)]], "user")
             return "Подтвердите"
         self.admin.suspend(name, True, actor)
@@ -304,7 +306,7 @@ class AdminClients:
         items = self.configs(name)["items"] if self.configs else []
         if not arg:
             lines = [f"Устройства {name}", ""] + [self.device_line(i) for i in items] + \
-                    ([] if items else ["Устройств Apple Relay и Xray нет."]) + ["", "OpenVPN — один профиль на все устройства, удалить его нельзя."]
+                    ([] if items else ["Устройств Apple Relay и Xray нет."]) + ["", "OpenVPN: один профиль на все устройства. Удалить его нельзя."]
             buttons = [[(f"Удалить «{self.device_name(i)[:32]}»", f"ud:{key}:{i['kind']}:{i['key']}")] for i in items]
             self.render(ctx, "\n".join(lines), buttons + [[("Назад", "u:" + key)]], "user")
             return None
@@ -334,8 +336,8 @@ class AdminClients:
             return "Нельзя"
         if arg not in KINDS:
             kinds = [k for k in ("openvpn", "relay", "xray") if self.offered(info, k)]
-            self.render(ctx, f"Выдать ключ за {name}\n\nБот пришлёт вам одноразовую ссылку отдельным сообщением: перешлите её "
-                             "человеку. Это для тех, кто не пользуется ботом сам.",
+            self.render(ctx, f"Выдать ключ за {name}\n\nБот пришлёт вам одноразовую ссылку отдельным сообщением. Перешлите её "
+                             "человеку. Это для тех, кто сам не пользуется ботом.",
                         [[(KINDS[k], f"uk:{key}:{k}") for k in kinds], [("Назад", "u:" + key)]], "user")
             return None
         if not self.offered(info, arg) or not self.allowed(ctx["sender"]["id"]):
@@ -351,5 +353,5 @@ class AdminClients:
             return "Нет адреса сайта"
         self.send(ctx["chat"], f"Ссылка для {name} ({KINDS[arg]}). Перешлите её человеку:\n{link['url']}\n\n"
                                f"{LINK_STEPS[arg]}{ONCE}", [[{"text": "Скопировать ссылку", "copy_text": {"text": link["url"]}}]])
-        self.render(ctx, *self.user_view(ctx, name, "Ссылка отправлена отдельным сообщением ниже."))
+        self.render(ctx, *self.user_view(ctx, name, "Ссылка ниже, отдельным сообщением."))
         return None

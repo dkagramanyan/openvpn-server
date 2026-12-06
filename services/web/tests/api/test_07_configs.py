@@ -212,7 +212,7 @@ def test_bot_home_shows_each_device_and_help_answers(client, panel, telegram, mo
     bot.handle(tg("/start"))
     text = api.screen["text"]
     assert text.startswith("alice · устройств 2 из 2") and "● Pixel · Xray · в сети" in text
-    assert "○ Apple Relay от" in text and "скачан, ещё не установлен" in text and "● OpenVPN · подключено устройств: 1" in text
+    assert "○ Apple Relay от" in text and "не установлен" in text and "● OpenVPN · в сети: 1" in text
     bot.handle_button(press("help"))
     assert labels(api.screen)[:2] == ["Не подключается", "Не открывается сайт или приложение"]
     bot.handle_button(press("hp:conn"))
@@ -230,7 +230,7 @@ def test_bot_hides_configs_when_nothing_is_counted(client, configured, telegram)
     bot.handle_button(press("home"))
     assert "устройств" not in api.screen["text"].split("\n")[0] and "Apple Relay и Xray" not in api.screen["text"]
     bot.handle(tg("/devices"))
-    assert "OpenVPN · один профиль на все устройства" in api.screen["text"] and labels(api.screen) == ["OpenVPN", "+ Устройство", "Назад"]
+    assert "○ OpenVPN" in api.screen["text"] and labels(api.screen) == ["OpenVPN", "+ Устройство", "Назад"]
 
 
 def test_a_spent_link_gives_the_same_config_without_a_second_slot(client, panel):

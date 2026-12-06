@@ -194,7 +194,7 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
             chat = self.chat_of(update)
             try:
                 if chat and update.get("message"):
-                    self.send(chat, "Не получилось выполнить запрос. Попробуйте ещё раз через минуту.")
+                    self.send(chat, "Не получилось. Попробуйте ещё раз через минуту.")
             except Exception:
                 pass
         finally:
@@ -482,7 +482,7 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
     def admin_add(self, chat: int, args: list[str], scope) -> None:
         """/add <client name> <@telegram username>: a full-access client with the usual validity."""
         if len(args) != 2:
-            self.send(chat, "Как добавить клиента: /add имя @имя_в_telegram\nИли кнопкой «Пользователи» в меню /start.")
+            self.send(chat, "Формат: /add имя @имя_в_telegram\nИли нажмите «+ Пользователь» в меню /start.")
             return
         name, username = args
         try:
@@ -496,7 +496,7 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
             return
         link = self.start_link(name)
         self.send(chat, f"Клиент {name} создан. Пусть он напишет боту с аккаунта @{username} или откроет ссылку:\n"
-                  + (f"{link}\n\nСсылка одноразовая и работает {START_DAYS} дней." if link else "(бот ещё не подключился, ссылки нет)"))
+                  + (f"{link}\n\nСсылка одноразовая и работает {START_DAYS} дней." if link else "Ссылки нет: бот ещё не подключился."))
 
     # -- limits ----------------------------------------------------------------------
     def allowed(self, telegram_id: int) -> bool:
@@ -656,7 +656,7 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
             with self._lock:
                 self._asks[ctx["chat"]] = {"what": "msg", "at": time.monotonic()}
             self.render(ctx, "Написать администратору\n\nОпишите одним сообщением, что случилось и на каком устройстве. "
-                             "Его получит администратор, который вас добавил.", [[("Отмена", "help")]], "ask")
+                             "Сообщение получит администратор, который вас добавил.", [[("Отмена", "help")]], "ask")
             return None
         if verb in ("dv", "rn", "re"):
             return self.press_device(ctx, verb, rest)

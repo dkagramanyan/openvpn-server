@@ -77,7 +77,7 @@ class ClientScreens:
     def device_line(self, item: dict) -> str:
         """● in use now, ○ not: name, kind (when the name does not say it), state."""
         if item["state"] == "waiting":
-            state = "скачан, ещё не установлен"
+            state = "не установлен"
         elif item.get("online"):
             state = "в сети"
         elif item.get("last_seen"):
@@ -90,7 +90,7 @@ class ClientScreens:
     @staticmethod
     def openvpn_line(info: dict) -> str:
         n = (info.get("online") or {}).get("openvpn") or 0
-        return f"● OpenVPN · подключено устройств: {n}" if n else "○ OpenVPN · один профиль на все устройства"
+        return f"● OpenVPN · в сети: {n}" if n else "○ OpenVPN"
 
     def home_view(self, ctx: dict, info: dict) -> tuple:
         name = ctx["name"]
@@ -103,7 +103,7 @@ class ClientScreens:
         if self.has_configs(info):
             lines += [self.device_line(item) for item in self.configs(name)["items"]]
         lines += [self.openvpn_line(info), "",
-                  "Доступ: " + ("гостевой, только интернет" if info["guest"] else "полный, интернет и домашняя сеть"),
+                  "Доступ: " + ("гостевой" if info["guest"] else "полный"),
                   "Действует до: " + (day(info["expires_at"]) if info["expires_at"] else "неизвестно")]
         buttons = admin_row + [[("Мои устройства", "devices"), ("+ Устройство", "connect")],
                                [("Помощь", "help")]]
@@ -114,10 +114,10 @@ class ClientScreens:
         lines = [note, ""] if note else []
         if ctx.get("new"):
             who = ctx["sender"].get("first_name")
-            lines += [f"Привет{', ' + who if who else ''}! Здесь вы сами подключаете VPN на свои устройства и управляете ими."]
+            lines += [f"Привет{', ' + who if who else ''}! Здесь вы подключаете VPN на своих устройствах и управляете ими."]
             if self.has_configs(info):
-                lines.append(f"Apple Relay и Xray — до {info['limit']} устройств, OpenVPN — один профиль на все.")
-            lines += ["", "Начнём: на чём будете пользоваться VPN?"]
+                lines.append(f"Apple Relay и Xray: до {info['limit']} устройств. OpenVPN: один профиль на все устройства.")
+            lines += ["", "На чём будете пользоваться VPN?"]
         else:
             lines += ["Новое устройство", "", "На чём будете пользоваться VPN?"]
         buttons = [[(PLATFORMS["ios"], "pf:ios"), (PLATFORMS["android"], "pf:android")],
@@ -129,7 +129,7 @@ class ClientScreens:
     def alt_view(self, info: dict, platform: str) -> tuple:
         lines = [f"{PLATFORMS.get(platform, 'Устройство')} · способы подключения", ""]
         kinds = self.methods(info, platform)
-        lines += [f"{KINDS[kind]} — {ABOUT[kind]}" for kind in kinds]
+        lines += [f"{KINDS[kind]}: {ABOUT[kind]}" for kind in kinds]
         buttons = [[(KINDS[kind], f"st:{platform}:{kind}:{2 if kind == 'relay' else 1}") for kind in kinds],
                    [("Назад", f"pf:{platform}" if platform in PLATFORMS else "connect")]]
         return "\n".join(lines), buttons, "connect"
@@ -150,10 +150,10 @@ class ClientScreens:
         if step == 1 and kind != "relay":
             app = APPS.get((kind, platform))
             if app:
-                text = f"{title}\n\nУстановите приложение {app[0]}, оно бесплатное.\nУже установлено? Нажмите «Дальше»."
+                text = f"{title}\n\nУстановите бесплатное приложение {app[0]}.\nЕсли оно уже есть, нажмите «Дальше»."
                 buttons = [[{"text": app[1], "url": app[2]}]]
             else:
-                text = (f"{title}\n\nНужен клиент OpenVPN: на компьютере — пакет openvpn или NetworkManager, на роутере — "
+                text = (f"{title}\n\nНужен клиент OpenVPN. На компьютере: пакет openvpn или NetworkManager. На роутере: "
                         "его клиент OpenVPN. На следующем шаге будет файл .ovpn.")
                 buttons = []
             return text, buttons + [[("Дальше", f"st:{platform}:{kind}:2")], [other, ("Назад", "connect")]], "connect"
@@ -187,13 +187,13 @@ class ClientScreens:
     def limit_view(self, ctx: dict, info: dict, platform: str) -> tuple:
         """All places for relay profiles and Xray keys are taken: the way out is to free one."""
         data = self.configs(ctx["name"])
-        other = ("Выбрать другой способ", f"alt:{platform}" if platform in PLATFORMS else "connect")
+        other = ("Другой способ", f"alt:{platform}" if platform in PLATFORMS else "connect")
         if not data["limit"]:
             return ("Apple Relay и Xray вам не выданы. Подключитесь через OpenVPN или попросите администратора.",
                     [[other], [HOME]], "connect")
         lines = [f"Все места заняты: {data['used']} из {data['limit']}", "",
-                 "Apple Relay и Xray работают каждый на одном устройстве. Чтобы добавить новое, удалите то, "
-                 "которым больше не пользуетесь."]
+                 "Каждый профиль Apple Relay и ключ Xray работает на одном устройстве. Чтобы добавить новое "
+                 "устройство, удалите то, которым больше не пользуетесь."]
         buttons = []
         idle = sorted((i for i in data["items"] if not i.get("online")), key=lambda i: i.get("last_seen") or i["since"])
         if idle:
@@ -215,15 +215,15 @@ class ClientScreens:
         if online is None:
             result = "Проверить сейчас нельзя: сервер Xray не отвечает. Попробуйте через несколько минут."
         elif online:
-            result = f"Готово! {KINDS[kind]} в сети, подключено устройств: {online}."
+            result = f"Подключено. {KINDS[kind]} в сети: {online}."
         else:
-            result = ("Пока не видим подключения. Включите VPN в приложении, откройте любой сайт "
-                      "и через полминуты нажмите «Проверить ещё раз».")
+            result = ("Подключения пока нет. Включите VPN в приложении и откройте любой сайт. "
+                      "Через полминуты нажмите «Проверить ещё раз».")
         lines = [title, "", result]
         if kind != "openvpn" and self.has_configs(info):
             lines.append(f"\nУстройств Apple Relay и Xray: {info['used']} из {info['limit']}.")
         buttons = [[("Проверить ещё раз", f"st:{platform}:{kind}:3")], [("Добавить ещё устройство", "connect")],
-                   [("Не получается", "hp:conn"), ("В меню", "home")]]
+                   [("Не получается", "hp:conn"), ("Главное меню", "home")]]
         return "\n".join(lines), buttons, "check"
 
     def press_step(self, ctx: dict, verb: str, rest: str) -> str | None:
@@ -263,8 +263,8 @@ class ClientScreens:
         buffer = io.BytesIO()
         segno.make(url, error="m").save(buffer, kind="png", scale=8, border=2)
         sent = self.call("sendPhoto", chat_id=ctx["chat"], protect_content=True, files={"photo": ("qr.png", buffer.getvalue())},
-                         caption="QR-код ссылки. Отсканируйте его камерой того устройства, где будет VPN. "
-                                 "Сообщение исчезнет через 10 минут.")
+                         caption="Отсканируйте QR-код камерой устройства, на котором будет VPN. "
+                                 "Бот удалит это сообщение через 10 минут.")
         self.delete_later(ctx["chat"], sent["message_id"])
         return "QR-код отправлен"
 
@@ -279,7 +279,7 @@ class ClientScreens:
         buttons.append([("OpenVPN", "dv:openvpn:-")])
         if items:
             lines += ["", "Нажмите на устройство, чтобы переименовать, перевыпустить или удалить его. "
-                          "Apple Relay и Xray работают каждый на одном устройстве."]
+                          "Каждый профиль Apple Relay и ключ Xray работает на одном устройстве."]
         return "\n".join(lines), buttons + [[("+ Устройство", "connect")], [BACK]], "devices"
 
     def find_item(self, name: str, kind: str, key: str) -> dict | None:
@@ -290,18 +290,18 @@ class ClientScreens:
         if kind == "openvpn":
             n = (info.get("online") or {}).get("openvpn") or 0
             return "\n".join(head + ["OpenVPN", "", "Один профиль работает на всех ваших устройствах.",
-                                     f"Подключено сейчас: {n}.", "",
-                                     "Профиль потерялся или нужен на новом устройстве — получите его снова."]), \
+                                     f"В сети сейчас: {n}.", "",
+                                     "Если профиль потерялся или нужен на новом устройстве, получите его снова."]), \
                 [[("Получить профиль", "get:openvpn")], [("Назад", "devices")]], "devices"
         item = self.find_item(ctx["name"], kind, key)
         if item is None:
             return self.devices_view(ctx, info, "Этого устройства уже нет.")
         since = day(item["since"])
         lines = head + [self.device_name(item), "", f"Тип: {KINDS[kind]}",
-                        f"Скачан {since}, ещё не установлен" if item["state"] == "waiting" else
+                        f"Скачан: {since}, не установлен" if item["state"] == "waiting" else
                         ("Установлен: " if kind == "relay" else "Выдан: ") + since]
         if item.get("online"):
-            lines.append("Сейчас в сети")
+            lines.append("В сети")
         elif item.get("last_seen"):
             lines.append("Последнее подключение: " + ago(item["last_seen"]))
         buttons = ([[("Переименовать", f"rn:{kind}:{key}"), ("Перевыпустить", f"re:{kind}:{key}")]] if self.rename else
@@ -332,8 +332,8 @@ class ClientScreens:
                         [[("Отмена", f"dv:{kind}:{key}")]], "ask")
             return None
         if not sure:
-            self.render(ctx, f"Перевыпустить «{self.device_name(item)}»? Старый {WHAT[kind]} сразу перестанет работать, "
-                             "а бот выдаст ссылку на новый для этого же устройства.",
+            self.render(ctx, f"Перевыпустить «{self.device_name(item)}»? Старый {WHAT[kind]} сразу перестанет работать. "
+                             "Бот даст ссылку на новый для этого же устройства.",
                         [[("Да, перевыпустить", f"re:{kind}:{key}:y", "danger"), ("Нет", f"dv:{kind}:{key}")]], "devices")
             return "Подтвердите"
         if not self.allowed(ctx["sender"]["id"]):
@@ -394,18 +394,18 @@ class ClientScreens:
             self.render(ctx, *self.devices_view(ctx, info))
             return "Уже удалено"
         self.db.add_event("config_removed_by_client", name, "telegram", f"{kind} {item['id']}")
-        self.render(ctx, *self.devices_view(ctx, self.info(name), "Удалено. Теперь можно подключить другое устройство."))
+        self.render(ctx, *self.devices_view(ctx, self.info(name), "Удалено. Можно подключить другое устройство."))
         return "Удалено"
 
     def help_view(self, ctx: dict, info: dict) -> tuple:
-        return ("Помощь\n\nЧто случилось? Выберите, и бот подскажет, что сделать.",
+        return ("Помощь\n\nЧто случилось?",
                 [[("Не подключается", "hp:conn")], [("Не открывается сайт или приложение", "hp:site")],
                  [("Медленно", "hp:slow"), ("Как всё устроено", "hp:about")], [("Написать админу", "msg"), BACK]], "help")
 
     def help_topic(self, info: dict, topic: str) -> tuple:
         if topic == "about":
             lines = ["Как всё устроено", "",
-                     "«+ Устройство»: выберите, на чём будет VPN, и бот проведёт по шагам: приложение, ссылка, проверка.",
+                     "«+ Устройство»: выберите, на чём будет VPN. Бот проведёт по шагам: приложение, ссылка, проверка.",
                      "OpenVPN: один профиль работает на всех ваших устройствах."]
             if self.has_configs(info) and info["limit"]:
                 lines.append(f"Apple Relay и Xray: каждый профиль или ключ работает на одном устройстве, всего их у вас до "
@@ -430,13 +430,13 @@ class ClientScreens:
         if sender.get("username"):
             how = f"Напишите администратору ваше имя в Telegram: @{sender['username']}. Когда он вас добавит, нажмите /start."
         else:
-            how = ("Сначала задайте имя пользователя в настройках Telegram (Мой профиль → Имя пользователя), "
-                   "отправьте его администратору и нажмите /start.")
+            how = ("Задайте имя пользователя в настройках Telegram: Мой профиль → Имя пользователя. "
+                   "Отправьте это имя администратору. Когда он вас добавит, нажмите /start.")
         self.send(chat, f"{note}У вас пока нет доступа. {how}\n\nВаш Telegram ID: {sender['id']}")
         if sender["id"] != self.admin_chat:
             who = self.display(sender) or "без имени"
             account = "@" + sender["username"] if sender.get("username") else "аккаунт без имени пользователя"
             add = [[("Добавить", "add:" + sender["username"].lower())]] if sender.get("username") and self.admin else None
-            self.notify_admin(f"Запрос доступа: {account} ({who}, ID {sender['id']}).\n"
-                              + ("Нажмите «Добавить», чтобы выдать доступ." if add else
-                                 "Чтобы дать доступ, впишите имя пользователя на странице клиента, раздел «Telegram»."), add)
+            self.notify_admin(f"Запрос доступа: {account} ({who}, ID {sender['id']})."
+                              + ("" if add else
+                                 "\nЧтобы дать доступ, впишите имя пользователя на странице клиента, раздел «Telegram»."), add)

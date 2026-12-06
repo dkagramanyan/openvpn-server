@@ -34,16 +34,16 @@ class AddUser:
     @staticmethod
     def wizard_ask(note: str) -> tuple:
         return ((note + "\n\n" if note else "") + "Новый пользователь\n\n"
-                "По имени в Telegram: пришлите его, например @ivan_petrov (можно сразу с именем клиента латиницей: "
-                "@ivan_petrov ivan-phone).\n\n"
+                "По имени в Telegram: пришлите его, например @ivan_petrov. Можно сразу добавить имя клиента латиницей: "
+                "@ivan_petrov ivan-phone.\n\n"
                 "По ссылке-приглашению: пришлите только имя клиента латиницей без @, например ivan-phone. Бот даст "
-                "одноразовую ссылку, её можно переслать, и опечатка в имени Telegram не помешает.",
+                "одноразовую ссылку для пересылки. Тогда опечатка в имени Telegram не помешает.",
                 [[("Отмена", "users")]], "wizard")
 
     def wizard_input(self, ctx: dict, w: dict, text: str) -> tuple:
         parts = text.split()
         if not parts or len(parts) > 2:
-            return self.wizard_ask("Не понял. Нужно имя в Telegram и, по желанию, имя клиента — или только имя клиента.")
+            return self.wizard_ask("Не понял. Пришлите имя в Telegram и, если нужно, имя клиента. Или только имя клиента.")
         if len(parts) == 1 and not parts[0].startswith("@"):        # an invite link only
             w.update(step="rights", username=None, name=parts[0], at=time.monotonic())
             return self.wizard_rights(w)
@@ -60,12 +60,11 @@ class AddUser:
             "Новый пользователь", "",
             f"Telegram: @{w['username']}" if w["username"] else "Telegram: по ссылке-приглашению",
             f"Имя клиента: {w['name']}",
-            "Доступ: " + ("гостевой, только интернет" if w["guest"] else "полный, интернет и домашняя сеть"),
+            "Доступ: " + ("гостевой" if w["guest"] else "полный"),
             f"Срок: {dict(DAYS)[w['days']]}",
-            f"Подключений Apple Relay и Xray: {w['limit']}",
-            "", "Выберите права и нажмите «Создать»."])
+            f"Подключений Apple Relay и Xray: {w['limit']}"])
         pick = lambda on, label: f"[{label}]" if on else label
-        buttons = [[(pick(not w["guest"], "Полный доступ"), "wa:g:0"), (pick(w["guest"], "Гость"), "wa:g:1")],
+        buttons = [[(pick(not w["guest"], "Полный"), "wa:g:0"), (pick(w["guest"], "Гость"), "wa:g:1")],
                    [(pick(w["days"] == d, label), f"wa:d:{d}") for d, label in DAYS],
                    [("− подключение", "wa:l:-"), (f"Подключений: {w['limit']}", "noop"), ("+ подключение", "wa:l:+")],
                    [("Создать", "wa:ok", "success"), ("Отмена", "users")]]
@@ -112,10 +111,10 @@ class AddUser:
         if link:        # a separate message, not protected: the admin forwards it to the person
             self.send(ctx["chat"], f"Приглашение для {name}. Перешлите это сообщение или ссылку:\n{link}\n\n"
                                    f"Ссылка одноразовая и работает {START_DAYS} дней."
-                                   + (f" Можно и без неё: пусть напишет боту @{self.username} с аккаунта @{w['username']}."
+                                   + (f" Без ссылки тоже можно: пусть человек напишет боту @{self.username} с аккаунта @{w['username']}."
                                       if w["username"] else ""),
                       [[{"text": "Скопировать ссылку", "copy_text": {"text": link}}]])
-        self.render(ctx, *self.user_view(ctx, name, "Пользователь добавлен. Приглашение — отдельным сообщением ниже."
+        self.render(ctx, *self.user_view(ctx, name, "Пользователь добавлен. Приглашение ниже, отдельным сообщением."
                                          if link else f"Пользователь добавлен. Пусть напишет боту с аккаунта @{w['username']}."
-                                         if w["username"] else "Пользователь добавлен, но бот ещё не подключился: ссылки нет."))
+                                         if w["username"] else "Пользователь добавлен. Ссылки нет: бот ещё не подключился."))
         return "Создано"
