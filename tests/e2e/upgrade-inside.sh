@@ -6,7 +6,7 @@ NET=172.30.0          # clients; the server is reached at its gateway
 say()  { printf '\n== %s\n' "$*"; }
 fail() { printf '\nFAILED: %s\n' "$*" >&2; (cd /srv/openvpn && docker compose logs --tail 40 2>&1 | sed 's/^/    /') >&2; exit 1; }
 has()  { grep "$@" >/dev/null; }
-UI=openvpn-ui         # the web UI container: 3.x name, then 4.0's
+UI=access-web
 api()  { docker exec -i "$UI" python - "$@" < /srv/api.py; }
 up() {
     docker compose up -d --no-build --remove-orphans 2>&1 | sed 's/^/    /'
@@ -16,9 +16,8 @@ up() {
     done
     fail "OpenVPN or the UI did not come up"
 }
-# The images Compose runs: 3.x names (built from the old release), then 4.0's.
-use_old() { for image in openvpn-server openvpn-ui openvpn-apple-relay; do docker tag "$image:old" "$image:local"; done; }
-use_new() { for image in access-openvpn access-web access-relay; do docker tag "$image:e2e" "$image:local"; done; }
+# The images Compose runs: built from the old release, then from HEAD.
+use() { for image in access-openvpn access-web access-relay; do docker tag "$image:$1" "$image:local"; done; }
 
 # Apple relay profiles: the old UI makes them (unsigned, no signer here) and prints each one's
 # Authorization header; relay_check asks the relay policy, as the relay does, what each header gets.
@@ -64,12 +63,10 @@ TARGET=$(git rev-parse HEAD)
 git checkout -q -B main "$FROM"
 cp tests/e2e/api.py /srv/api.py
 
-say "A $FROM server, its state in the checkout root"
-cp server.conf.example server.conf
-cp config/client.conf.example config/client.conf
-printf 'OPENVPN_ADMIN_PASSWORD=e2e-password\nOVPN_PUBLIC_HOST=%s\nAPPLE_RELAY_TLS_DIR=./relay-tls\n' "$NET.1" > .env
-use_old
-docker run --rm -v /srv/openvpn:/etc/openvpn --entrypoint python openvpn-ui:local /etc/openvpn/bin/setup-env.py >/dev/null
+say "A $FROM server"
+printf 'OPENVPN_ADMIN_PASSWORD=e2e-password\nOVPN_PUBLIC_HOST=%s\n' "$NET.1" > .env
+use old
+python3 scripts/setup-env.py >/dev/null
 docker network create --subnet $NET.0/24 e2e >/dev/null
 up
 api create alice
@@ -82,30 +79,24 @@ relay_check > /srv/relay-before
 printf 'alice 200 alice False\nbob 200 bob True\ncarol 403 None None\n' > /srv/relay-expected
 cmp -s /srv/relay-before /srv/relay-expected || { cat /srv/relay-before >&2; fail "the $FROM relay policy does not answer as expected (the test is wrong)"; }
 api summary > /srv/before.json
-(cd pki && sha256sum ca.crt private/ca.key issued/server.crt) > /srv/ca.sum
-echo '# a rule of this server, written in the web UI' >> fw-rules.sh      # a tracked file, changed here
-echo '# a line of this server' >> server.conf
-mkdir -p relay-tls && echo marker > relay-tls/marker && chown 65532:65532 relay-tls/marker && chmod 600 relay-tls/marker
+(cd data/pki && sha256sum ca.crt private/ca.key issued/server.crt) > /srv/ca.sum
+echo '# a rule of this server, written in the web UI' >> data/fw-rules.sh
+echo '# a line of this server' >> data/server.conf
+echo marker > data/relay-tls/marker && chown 65532:65532 data/relay-tls/marker && chmod 600 data/relay-tls/marker
 OLD_PROJECT=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$UI")
-echo "    alice, bob (guest) and carol (suspended) made, with relay profiles; Compose project: $OLD_PROJECT"
+echo "    alice, bob (guest) and carol (suspended) made, with relay profiles"
 
-say "Upgrade as README says"
-docker compose down 2>&1 | sed 's/^/    /'
-git show "$TARGET:scripts/move-to-data.py" > /srv/move-to-data.py        # the helper of the new release
-python3 /srv/move-to-data.py --repo /srv/openvpn | sed 's/^/    /'
-git merge -q --ff-only "$TARGET" || fail "git pull did not go through after the move"
+say "Update as README says"
+git merge -q --ff-only "$TARGET" || fail "git pull did not go through"
 [ -z "$(git status --porcelain)" ] || { git status --short >&2; fail "the checkout is not clean after the pull"; }
-use_new
-UI=access-web
+use e2e
 python3 scripts/setup-env.py >/dev/null
 up
 
 say "The same server"
-for name in pki server.conf clients config fw-rules.sh xui; do [ ! -e "$name" ] || fail "$name is still in the checkout root"; done
 (cd data/pki && sha256sum -c /srv/ca.sum >/dev/null) || fail "the CA or the server certificate changed"
-has -x 'APPLE_RELAY_TLS_DIR=./data/relay-tls' .env || fail ".env still points the relay to ./relay-tls"
 [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$UI")" = "$OLD_PROJECT" ] \
-    || has -x "COMPOSE_PROJECT_NAME=$OLD_PROJECT" .env || fail "the stack moved to another Compose project"
+    || fail "the stack moved to another Compose project"
 has -x '# a rule of this server, written in the web UI' data/fw-rules.sh || fail "the edited fw-rules.sh was lost"
 has -x '# a line of this server' data/server.conf || fail "the edited server.conf was replaced"
 [ "$(stat -c '%u %a' data/relay-tls/marker)" = "65532 600" ] || fail "the relay certificate folder lost its owner or mode"

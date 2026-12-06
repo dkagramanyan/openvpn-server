@@ -1,22 +1,22 @@
 #!/bin/bash
-# 3.x -> 4.0 on a real stack: a server set up with the 3.0.0 layout (its state in the checkout
-# root) keeps its CA, clients, history and edited files through the steps of README, Upgrading
-# to 4.0: docker compose down, scripts/move-to-data.py, git pull, docker compose up.
-# Upgrades to the commit checked out (HEAD); like run.sh, it all runs in Docker-in-Docker.
+# An update on a real stack: a server of an earlier release keeps its CA, clients, history and
+# edited files through the steps of README, Updating (git pull, setup-env.py, docker compose up),
+# and the OpenVPN and Apple relay profiles it made keep working. Updates to the commit checked out
+# (HEAD); like run.sh, it all runs in Docker-in-Docker.
 #
-#   tests/e2e/upgrade.sh                 # from v3.0.0
-#   UPGRADE_FROM=v2.13.3 tests/e2e/upgrade.sh
+#   tests/e2e/upgrade.sh                 # from v4.1.0, the oldest release this one updates
+#   UPGRADE_FROM=v4.2.0 tests/e2e/upgrade.sh
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-FROM=${UPGRADE_FROM:-v3.0.0}
+FROM=${UPGRADE_FROM:-v4.1.0}
 NAME=${E2E_NAME:-ovpn-upgrade}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 git -C "$ROOT" archive "$FROM" | tar -x -C "$WORK"
-docker build -q -t openvpn-server:old "$WORK" >/dev/null
-docker build -q -t openvpn-ui:old -f "$WORK/ui/Dockerfile" "$WORK" >/dev/null
-docker build -q -t openvpn-apple-relay:old -f "$WORK/relay/Dockerfile" "$WORK" >/dev/null
+for image in openvpn web relay; do
+    docker build -q -t "access-$image:old" -f "$WORK/services/$image/Dockerfile" "$WORK" >/dev/null
+done
 docker build -q -t access-openvpn:e2e -f "$ROOT/services/openvpn/Dockerfile" "$ROOT" >/dev/null
 docker build -q -t access-web:e2e -f "$ROOT/services/web/Dockerfile" "$ROOT" >/dev/null
 docker build -q -t access-relay:e2e -f "$ROOT/services/relay/Dockerfile" "$ROOT" >/dev/null
@@ -29,7 +29,7 @@ docker rm -f -v "$NAME" >/dev/null 2>&1 || true
 docker run -d --privileged --name "$NAME" -e DOCKER_TLS_CERTDIR= docker:dind >/dev/null
 [[ -n ${E2E_KEEP:-} ]] || trap 'rm -rf "$WORK"; docker rm -f -v "$NAME" >/dev/null' EXIT
 for _ in $(seq 60); do docker exec "$NAME" docker info >/dev/null 2>&1 && break; sleep 1; done
-docker save openvpn-server:old openvpn-ui:old openvpn-apple-relay:old access-openvpn:e2e access-web:e2e \
+docker save access-openvpn:old access-web:old access-relay:old access-openvpn:e2e access-web:e2e \
     access-relay:e2e postgres:18.7-alpine goacme/lego:v5.6.0 | docker exec -i "$NAME" docker load >/dev/null
 docker cp "$WORK/repo.bundle" "$NAME:/srv/repo.bundle"
 docker exec -i "$NAME" sh -s "$FROM" < "$ROOT/tests/e2e/upgrade-inside.sh"
