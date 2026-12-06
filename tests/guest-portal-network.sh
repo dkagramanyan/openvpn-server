@@ -38,7 +38,7 @@ nsenter -t "$target_pid" -n ip addr add 192.0.2.13/24 dev target0
 nsenter -t "$target_pid" -n ip addr add 198.51.100.4/24 dev target0   # "the internet"
 nsenter -t "$target_pid" -n ip link set target0 up
 ip route add 198.51.100.0/24 via 192.0.2.13
-# No route to the VPN subnet on the Pi: MASQUERADE must supply the return path.
+# No route to the VPN subnet on the LAN router: MASQUERADE must supply the return path.
 sysctl -q -w net.ipv4.ip_forward=1
 iptables -P FORWARD DROP
 iptables -t nat -N OVPN-NAT
