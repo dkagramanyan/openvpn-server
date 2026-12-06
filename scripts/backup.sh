@@ -26,9 +26,10 @@ SERVER_ENV=${2%/}
 BACKUP_DIR=${3%/}
 
 ITEMS=(server.conf config pki clients staticclients guests suspended fw-rules.sh docker-compose.yml .env xui)
-# The state is in <server dir>/data; only the Compose file and .env are in the checkout root.
+# Given the checkout, the state is in its data/ and only the Compose file and .env are in its root;
+# given the state folder itself (/etc/openvpn in the web container), it is that folder.
 # A backup keeps every item at its top level.
-DATA=$SERVER_ENV/data
+if [[ -d $SERVER_ENV/data || -d $SERVER_ENV/services ]]; then DATA=$SERVER_ENV/data; else DATA=$SERVER_ENV; fi
 home() { if [[ $1 == docker-compose.yml || $1 == .env ]]; then echo "$SERVER_ENV"; else echo "$DATA"; fi; }
 
 confirm() {

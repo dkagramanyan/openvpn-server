@@ -61,7 +61,7 @@ def check_browser(api_url, admin_password):
     print("PASS: browser shows relay activity and signing")
 
 
-def check_devices(fixture, folder, network, relay, address):
+def check_devices(db, folder, network, relay, address):
     """A device-bound credential ("device:<id>") with the real policy service: its own client
     certificate passes over the relay's TLS (HTTP/2 and HTTP/3); none, another one or a
     revoked device is refused."""
@@ -77,7 +77,7 @@ def check_devices(fixture, folder, network, relay, address):
         fingerprints[name] = hashlib.sha256(der).hexdigest()
     device = "dev" + secrets.token_hex(6)
     now = int(time.time())
-    with fixture.db.tx() as conn:   # as the ACME finalize leaves an enrolled device
+    with db.tx() as conn:   # as the ACME finalize leaves an enrolled device
         conn.execute("INSERT INTO relay_devices (id, client_name, code_hash, created_at, expires_at, validated_at, enrolled_at, "
                      "serial, fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                      (device, "alice", secrets.token_hex(32), now, now + 3600, now, now, "01", fingerprints["phone"]))
@@ -98,7 +98,7 @@ def check_devices(fixture, folder, network, relay, address):
         assert status == 200 and "Access server" in page, (via, status, page[:200])
         for cert in (None, "other"):
             assert connect(via, cert)[0] == 403, (via, cert)
-    with fixture.db.tx() as conn:
+    with db.tx() as conn:
         conn.execute("UPDATE relay_devices SET revoked_at = ? WHERE id = ?", (int(time.time()), device))
     time.sleep(1.5)   # the relay's policy cache lives one second
     for via in ("h2", "h3"):
@@ -244,7 +244,6 @@ def main():
         page = command(*curl, "http://" + address + ":8080/")
         assert "Access server" in page
         print("PASS: signed profile verified; real HTTP/2 CONNECT to the relay's own TLS reaches LAN")
-        check_devices(fixture, folder, network, relay, address)
         def saved_session(minimum):
             for _ in range(30):
                 rows = json.loads(api('/api/relay/status'))['sessions']
@@ -304,6 +303,8 @@ def main():
         assert 'credential_id' not in json.dumps(restored_session)
         print('PASS: relay session totals persist and reconnects join the same visit across a full stack restart')
         print("PASS: original signed profile works after relay/UI/policy/database restart; credentials and identifiers persist; startup waits for database")
+        # After the session checks: the newest session would be a device's.
+        check_devices(restarted_db, folder, network, relay, address)
         api("/api/clients/alice/access", {"guest": True}, "PUT")
         time.sleep(2)  # The authorization cache expires after one second.
         denied = subprocess.run([*curl, "http://" + address + ":8080/"], capture_output=True)
