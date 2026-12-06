@@ -117,7 +117,7 @@ def test_bot_says_when_the_number_is_used_up(client, panel, telegram):
     client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
     client.post("/api/clients/alice/xray-keys", json={}, headers=H)
     client.post("/api/clients/alice/xray-keys", json={}, headers=H)
-    bot.handle(tg("/xray"))
+    bot.handle_button(press("st:-:xray:2"))
     text = api.screen["text"]
     assert "Все места заняты: 2 из 2" in text and "администратор" not in text and "/p/" not in text
     # The way out is one tap: the device unused the longest.
@@ -145,7 +145,7 @@ def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram,
     assert len(api.sent) == sent
     client.post("/api/clients/alice/xray-keys", json={}, headers=H)
     key = db.one("SELECT email FROM xray_keys WHERE client_name = 'alice'")["email"].partition("~")[2]
-    bot.handle(tg("Мои подключения"))                            # the old keyboard's label
+    bot.handle(tg("/devices"))
     message = api.screen
     assert message["text"].startswith("Мои устройства · 2 из 2") and "○ Apple Relay от" in message["text"] and "○ Xray от" in message["text"]
     assert [label.split(" от ")[0] for label in labels(message)] == ["Apple Relay", "Xray", "OpenVPN", "+ Устройство", "Назад"]
@@ -229,7 +229,7 @@ def test_bot_hides_configs_when_nothing_is_counted(client, configured, telegram)
     bot.handle(tg("/start"))
     bot.handle_button(press("home"))
     assert "устройств" not in api.screen["text"].split("\n")[0] and "Apple Relay и Xray" not in api.screen["text"]
-    bot.handle(tg("/configs"))
+    bot.handle(tg("/devices"))
     assert "OpenVPN · один профиль на все устройства" in api.screen["text"] and labels(api.screen) == ["OpenVPN", "+ Устройство", "Назад"]
 
 

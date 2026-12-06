@@ -25,7 +25,6 @@ from .texts import (
     COMMANDS,
     DELETE_AFTER,
     HELP,
-    HOME,
     KINDS,
     MAX_RETRY_AFTER,
     STALE,
@@ -287,14 +286,6 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
             except ApiError as exc:
                 log.info("Telegram: an old menu was left as it is: %s", exc)
 
-    def clear_keyboard(self, chat: int) -> None:
-        """The keyboard of 2.7-2.13 stays on a phone until a message takes it away; that message goes at once."""
-        try:
-            sent = self.call("sendMessage", chat_id=chat, text="Меню обновлено.", reply_markup={"remove_keyboard": True})
-            self.call("deleteMessage", chat_id=chat, message_id=sent["message_id"])
-        except ApiError as exc:
-            log.info("Telegram: the old keyboard was not removed: %s", exc)
-
     def show(self, chat: int, text: str, buttons: list[list], view: str, message_id: int | None = None, keep: bool = False) -> int:
         """Put a screen in front of the person. message_id: the message whose button was pressed. The
         chat's current screen is edited in place. Any other message (one without protection: a list of
@@ -307,8 +298,6 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
                 self.drop(chat, old["message_id"])
             self.remember(chat, message_id, view)
             return message_id
-        if old is None and message_id is None:
-            self.clear_keyboard(chat)
         sent = self.send(chat, text, buttons, protect=True)
         self.remember(chat, sent["message_id"], view)
         # keep: the pressed message is a notice (a request, a new device): it stays as a record.
@@ -340,12 +329,11 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
             log.warning("Telegram: a notice to %s was not sent: %s", client_name, exc)
             return False
 
-    def delete_later(self, chat_id: int, message_id: int, scrub: bool = False) -> None:
-        """In DELETE_AFTER seconds: delete this message, or (scrub) take a password of earlier releases
-        off the screen if it still shows one. Kept in the database: a restart does not forget it."""
+    def delete_later(self, chat_id: int, message_id: int) -> None:
+        """In DELETE_AFTER seconds: delete this message. Kept in the database: a restart does not forget it."""
         with self._deleting:
             pending = json.loads(self.db.get_setting("telegram_delete", "[]"))
-            pending.append([self.bot_id(), chat_id, message_id, int(time.time()) + DELETE_AFTER] + (["scrub"] if scrub else []))
+            pending.append([self.bot_id(), chat_id, message_id, int(time.time()) + DELETE_AFTER])
             self.db.set_setting("telegram_delete", json.dumps(pending))
 
     def delete_due(self, now: float | None = None) -> None:
@@ -356,14 +344,8 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
             due = [p for p in pending if p[3] <= now]
             if due:
                 self.db.set_setting("telegram_delete", json.dumps([p for p in pending if p[3] > now]))
-        for bot_id, chat_id, message_id, _, *what in due:
+        for bot_id, chat_id, message_id, *_ in due:
             if bot_id != bot:       # sent by an earlier token: this bot cannot touch it
-                continue
-            if what == ["scrub"]:
-                shown = self.screen(chat_id)
-                if shown and shown["message_id"] == message_id and shown["view"] == "password":
-                    self.edit(chat_id, message_id, "Пароль убран с экрана: прошло 10 минут.", [[HOME]])
-                    self.remember(chat_id, message_id, "home-note")
                 continue
             try:
                 self.call("deleteMessage", chat_id=chat_id, message_id=message_id)
@@ -664,7 +646,7 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
             return self.press_admin(ctx, verb, rest)
         if name is None and verb not in ("home", "help"):
             return "У вас нет доступа"
-        if verb in ("get", "pf", "alt", "st"):
+        if verb in ("pf", "alt", "st"):
             return self.press_step(ctx, verb, rest)
         if verb == "qr":
             return self.press_qr(ctx)
@@ -683,8 +665,6 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
                 return "Кнопка устарела"
             self.render(ctx, *self.help_topic(self.info(name), rest))
             return None
-        if verb == "password":      # a button of earlier releases (the website password): the menu
-            verb = "home"
         if verb not in ("home", "connect", "devices", "help"):
             return "Кнопка устарела"
         self.render(ctx, *self.view(ctx, verb))

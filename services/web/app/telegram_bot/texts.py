@@ -16,15 +16,9 @@ MAX_RETRY_AFTER = 60        # a 429 asking to wait longer than this is not waite
 WORKERS = 4
 UNKNOWN_LIMIT = 10000       # unknown accounts remembered for an hour; beyond this they get no answer
 
-# Typed commands, and the labels of the keyboards of 2.7-2.13 (persistent ones stay on phones).
-ALIASES = {"openvpn": "openvpn", "/openvpn": "openvpn", "🔐 openvpn": "openvpn",
-           "apple relay": "relay", "/relay": "relay", "🍏 apple relay": "relay",
-           "xray": "xray", "/xray": "xray", "🚀 xray": "xray",
-           "пароль от сайта": "home", "portal password": "home", "🔑 пароль от портала": "home", "/password": "home",
-           "мой доступ": "home", "status": "home", "ℹ️ мой доступ": "home", "/status": "home",
-           "мои подключения": "devices", "/configs": "devices", "/devices": "devices",
-           "помощь": "help", "❓ помощь": "help", "/help": "help", "/start": "home", "/menu": "home",
-           "/connect": "connect", "/users": "users"}
+# Typed commands.
+ALIASES = {"/start": "home", "/menu": "home", "/connect": "connect", "/devices": "devices", "/help": "help",
+           "/users": "users"}
 COMMANDS = [{"command": "start", "description": "Меню"},
             {"command": "connect", "description": "Подключить устройство"},
             {"command": "devices", "description": "Мои устройства"},
@@ -35,7 +29,7 @@ PAGE = 10                   # clients per page in the admin's list (two a row)
 WIZARD_TTL = 900            # seconds an unfinished "add a user" waits for the admin
 DAYS = ((30, "30 дн."), (90, "90 дн."), (365, "1 год"))
 
-# The steps after a link, when the bot does not know the device (a typed /openvpn, a button of 2.14).
+# The steps after a link, when the bot does not know the device.
 LINK_STEPS = {
     "openvpn": ("1. Поставьте приложение OpenVPN Connect.\n"
                 "2. Откройте ссылку на этом же устройстве и нажмите «Открыть в OpenVPN Connect».\n"

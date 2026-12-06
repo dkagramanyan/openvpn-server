@@ -167,13 +167,12 @@ class FakeTelegram:
 
     @property
     def screen(self):
-        """The menu shown last: a new screen or an edit of one (not the message that drops the old keyboard)."""
-        return next(p for m, p in reversed(self.log) if m in ("sendMessage", "editMessageText")
-                    and "remove_keyboard" not in (p.get("reply_markup") or {}))
+        """The menu shown last: a new screen or an edit of one."""
+        return next(p for m, p in reversed(self.log) if m in ("sendMessage", "editMessageText"))
 
     def screens(self):
         """First lines of the menus sent (not edits), in order."""
-        return [p["text"].split("\n")[0] for p in self.sent if "remove_keyboard" not in (p.get("reply_markup") or {})]
+        return [p["text"].split("\n")[0] for p in self.sent]
 
 
 def labels(message):

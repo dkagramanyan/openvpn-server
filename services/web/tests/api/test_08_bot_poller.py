@@ -51,15 +51,15 @@ def run_bot(bot):
 def test_bot_poller_keeps_its_place_across_a_restart_and_drops_old_messages(client, telegram):
     client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H)
     db.execute("DELETE FROM settings WHERE key = 'telegram_offset'")
-    first = PolledTelegram([[tg_update(10, "OpenVPN")]])
+    first = PolledTelegram([[tg_update(10, "/start")]])
     run_bot(new_bot(first))
     assert first.calls[:2] == ["getMe", "setMyCommands"]
     assert first.polls[0]["timeout"] == 0 and "offset" not in first.polls[0] and first.polls[1]["timeout"] == 50
-    assert "/p/" in first.screen["text"] and first.screen["protect_content"] is True
+    assert "Alice" in first.screen["text"] and first.screen["protect_content"] is True
     assert json.loads(db.get_setting("telegram_offset")) == {"bot": 1, "offset": 11}
     # A restart: no update handed out again, and a press made while the bot was down is dropped.
     old_press = {"update_id": 13, "callback_query": press("home", date=int(time.time()) - 600) | {"id": "old-press"}}
-    again = PolledTelegram([[tg_update(10, "OpenVPN"), tg_update(11, "OpenVPN", age=600), tg_update(12, "Мой доступ"), old_press]])
+    again = PolledTelegram([[tg_update(10, "/start"), tg_update(11, "/start", age=600), tg_update(12, "/menu"), old_press]])
     run_bot(new_bot(again))
     assert again.polls[0]["offset"] == 11
     assert again.screens() == ["alice"]

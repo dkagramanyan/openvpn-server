@@ -20,8 +20,7 @@ def test_telegram_bot_binds_a_username_once_then_trusts_the_id(client, configure
     assert r.json()["bot_username"] == "access_bot"
     db.execute("DELETE FROM telegram_screens WHERE chat_id = 1001")
     bot.handle({**tg("/start"), "message_id": 55})               # usernames match without regard to case
-    # The first menu takes the old reply keyboard away, then the person's own message goes.
-    assert api.sent[-2]["reply_markup"] == {"remove_keyboard": True} and (1001, len(api.sent) - 1) in api.deleted
+    # The person's own message goes.
     assert (1001, 55) in api.deleted
     # Someone new starts with setting up a device: the first question is what it is.
     screen = api.screen
@@ -37,18 +36,17 @@ def test_telegram_bot_binds_a_username_once_then_trusts_the_id(client, configure
     # Someone who takes the username later is not the bound account.
     bot.handle(tg("/start", sender=2002))
     assert "нет доступа" in api.text
-    # The bound account keeps working after it changes its username; the labels of the old keyboard still work.
-    bot.handle(tg("OpenVPN", username="renamed"))
+    # The bound account keeps working after it changes its username.
+    bot.handle(tg("/start", username="renamed"))
+    bot.handle_button(press("st:-:openvpn:2", username="renamed"))
     url = re.search(r"https://vpn\.example\.test(/p/\S+)", api.screen["text"])
     assert url and "OpenVPN Connect" in api.screen["text"] and "одноразовая" in api.screen["text"]
     assert "<cert>" in client.get(url.group(1) + "/download").text
-    bot.handle(tg("🍏 Apple Relay"))                             # a button of 2.9.2 still works
+    bot.handle_button(press("st:-:relay:2"))
     assert "Safari" in api.screen["text"]
     url = re.search(r"https://vpn\.example\.test(/p/\S+)", api.screen["text"])
     assert plistlib.loads(client.get(url.group(1) + "/download").content)["PayloadContent"][0]["Relays"]
-    bot.handle(tg("Portal password"))                   # the website password of earlier releases: the menu
-    assert api.screen["text"].startswith("alice") and "Пароль" not in api.screen["text"]
-    bot.handle(tg("ℹ️ Мой доступ"))
+    bot.handle(tg("/start"))
     assert api.screen["text"].startswith("alice") and "Действует до: 01.01.2036" in api.screen["text"]
     calls = len(api.calls)
     bot.handle(tg("Status", kind="group"))                       # groups are ignored
@@ -66,11 +64,12 @@ def test_telegram_bot_refuses_ended_access_and_limits_requests(client, telegram,
     r = client.put("/api/clients/old/telegram", json={"username": "ALICE_TG"}, headers=H)
     assert r.status_code == 400 and "already set for alice" in r.json()["detail"]
     monkeypatch.setattr(telegram_bot.bot, "ACTIONS_PER_HOUR", 2)
+    bot.handle(tg("/start"))
     for _ in range(2):
-        bot.handle(tg("OpenVPN"))
-        assert "/p/" in api.text
-    bot.handle(tg("OpenVPN"))
-    assert "Слишком много запросов" in api.text
+        bot.handle_button(press("st:-:openvpn:2"))
+        assert "/p/" in api.screen["text"]
+    bot.handle_button(press("st:-:openvpn:2"))
+    assert "Слишком много запросов" in api.screen["text"]
     monkeypatch.setattr(relay, "eligible", lambda name: None)
     bot.handle(tg("Status"))
     assert "закончился или отозван" in api.text
@@ -107,8 +106,9 @@ def test_telegram_bot_makes_no_link_without_a_public_address(client, telegram, m
     monkeypatch.setattr(network, "get_settings", lambda db=None: {"gateway": {"openvpn_host": ""}})
     assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
     before = db.one("SELECT count(*) AS n FROM share_tokens")["n"]
-    bot.handle(tg("OpenVPN"))
-    assert "адрес сайта" in api.text and db.one("SELECT count(*) AS n FROM share_tokens")["n"] == before
+    bot.handle(tg("/start"))
+    bot.handle_button(press("st:-:openvpn:2"))
+    assert "адрес сайта" in api.screen["text"] and db.one("SELECT count(*) AS n FROM share_tokens")["n"] == before
 
 
 def test_xray_share_link_shows_the_key_once(client, xray_on):
@@ -174,9 +174,9 @@ def test_telegram_bot_offers_xray_when_on(client, telegram, xray_on, monkeypatch
     monkeypatch.setattr(xray, "online", lambda: {})
     bot.handle_button(press("st:android:xray:3"))
     assert "Пока не видим подключения" in api.screen["text"] and api.notes[-1] == "Пока не видно"
-    bot.handle(tg("🚀 Xray"))                                   # the old keyboard's label opens a link at once
+    bot.handle_button(press("st:-:xray:2"))
     assert "/p/" in api.screen["text"]
-    bot.handle_button(press("get:relay"))                       # a button of 2.14 for a way that is off
+    bot.handle_button(press("st:-:relay:2"))                    # a way that is off
     assert "Этот способ сейчас не работает" in api.screen["text"]
 
 

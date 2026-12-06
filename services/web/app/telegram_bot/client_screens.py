@@ -35,15 +35,13 @@ class ClientScreens:
     """What a client sees: its devices, links and setup steps. A part of Bot."""
 
     def view(self, ctx: dict, action: str) -> tuple:
-        """(text, buttons, view[, after]) of a screen. A typed /openvpn and the like open the link at once."""
+        """(text, buttons, view[, after]) of a screen."""
         name = ctx["name"]
         if action == "users" and ctx["scope"] is not None:
             return self.users_view(ctx, 0)
         if name is None:            # a bot admin who is no client
             return self.admin_home(ctx)
         info = self.info(name)
-        if action in KINDS:
-            return self.step_view(ctx, info, "-", action, 2)
         if not usable(info) and action not in ("home", "help"):
             action = "home"
         if action == "connect" or (action == "home" and ctx.get("new") and usable(info)):
@@ -229,9 +227,7 @@ class ClientScreens:
         return "\n".join(lines), buttons, "check"
 
     def press_step(self, ctx: dict, verb: str, rest: str) -> str | None:
-        """pf:<platform>, alt:<platform>, st:<platform>:<kind>:<step>, get:<kind> (a button of 2.14)."""
-        if verb == "get":
-            rest = f"-:{rest}:2"
+        """pf:<platform>, alt:<platform>, st:<platform>:<kind>:<step>."""
         if verb in ("pf", "alt"):
             platform, kind, step = rest, None, None
             if platform not in PLATFORMS:
