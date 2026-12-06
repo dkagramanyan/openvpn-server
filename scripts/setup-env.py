@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Prepare a checkout: the data/ folder Compose mounts, and missing local PostgreSQL secrets.
+"""Prepare a checkout: the data/ folder Compose mounts, and missing local secrets (PostgreSQL, the
+profile signer's token).
 Existing settings are never replaced."""
 from pathlib import Path
 import os
@@ -23,7 +24,7 @@ for name in ("server.conf", "config/client.conf"):
 path = root / ".env"
 previous = path.read_text() if path.exists() else ""
 text = previous
-for key in ("POSTGRES_PASSWORD", "OPENVPN_DB_PASSWORD", "RELAY_POLICY_DB_PASSWORD"):
+for key in ("POSTGRES_PASSWORD", "OPENVPN_DB_PASSWORD", "RELAY_POLICY_DB_PASSWORD", "RELAY_PROFILE_SIGNING_TOKEN"):
     match = re.search(r"(?m)^\s*" + key + r"\s*=([^\n]*)$", text)
     if match and match.group(1).strip() not in ("", "''", '\"\"'):
         continue
@@ -36,4 +37,4 @@ try:
     Path(name).replace(path)
 finally:
     Path(name).unlink(missing_ok=True)
-print("PostgreSQL credentials prepared in .env; values were not printed.")
+print("Secrets prepared in .env; values were not printed.")

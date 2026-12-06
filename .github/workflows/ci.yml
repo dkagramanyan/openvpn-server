@@ -18,13 +18,6 @@ jobs:
         with:
           go-version-file: services/relay/go.mod
           cache-dependency-path: services/relay/go.sum
-      - name: Install Traefik for TLS termination tests
-        run: |
-          mkdir -p "$RUNNER_TEMP/relay-traefik"
-          curl -fsSL --retry 3 https://github.com/traefik/traefik/releases/download/v3.7.19/traefik_v3.7.19_linux_amd64.tar.gz -o "$RUNNER_TEMP/relay-traefik/traefik.tar.gz"
-          printf '%s  %s\n' 97534a68335a087137d0f2adecefe37c8216ac10114dc7e5b510f2a8a12f89be "$RUNNER_TEMP/relay-traefik/traefik.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/relay-traefik/traefik.tar.gz" -C "$RUNNER_TEMP/relay-traefik" traefik
-          echo "TRAEFIK_BIN=$RUNNER_TEMP/relay-traefik/traefik" >> "$GITHUB_ENV"
       - run: go test -race ./...
       - run: go vet ./...
       - run: docker build -f Dockerfile -t access-relay:ci ../..
@@ -53,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          fetch-depth: 0        # the release to upgrade from (tag v3.0.0)
+          fetch-depth: 0        # the release to upgrade from (tag v4.1.0)
       - run: tests/e2e/upgrade.sh
 
   parity:

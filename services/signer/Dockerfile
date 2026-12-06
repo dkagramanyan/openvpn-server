@@ -4,6 +4,7 @@ WORKDIR /app
 COPY services/signer/service.py ./service.py
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 EXPOSE 8085
+# Up = listening. Whether it can sign (the certificate is there and valid) is on the Relay page.
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
-    CMD python -c 'import os,urllib.request as u; r=u.Request("http://127.0.0.1:"+os.environ.get("PROFILE_SIGNER_LISTEN","0.0.0.0:8085").rpartition(":")[2]+"/internal/relay-sign",headers={"Authorization":"Bearer "+os.environ["PROFILE_SIGNER_TOKEN"]}); u.build_opener(u.ProxyHandler({})).open(r,timeout=8).read()'
+    CMD python -c 'import os,socket; socket.create_connection(("127.0.0.1", int(os.environ.get("PROFILE_SIGNER_LISTEN","0.0.0.0:8085").rpartition(":")[2])), 5).close()'
 CMD ["python", "service.py"]

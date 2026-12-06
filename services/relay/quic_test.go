@@ -218,7 +218,7 @@ func TestQUICToLiteralByServerName(t *testing.T) {
 	fx := newRelayFixture(t, func(s *relayServer) { s.proxied = []netip.Prefix{netip.MustParsePrefix(ip + "/32")} })
 	fx.allow(false, "full")
 	literal := net.JoinHostPort("192.0.2.1", literalPort)
-	for _, path := range []string{"gateway", "h2", "h3"} {
+	for _, path := range []string{"h2", "h3"} {
 		t.Run(path+"/proxied name", func(t *testing.T) {
 			started := time.Now()
 			flow := fx.connect(path, literal, true, "Bearer full:secret", nil)
@@ -267,7 +267,7 @@ func TestQUICToLiteralByServerName(t *testing.T) {
 	fx.allow(false, "full")
 	direct := echo.LocalAddr().String()
 	last := uint64(0)
-	for _, path := range []string{"gateway", "h2", "h3"} {
+	for _, path := range []string{"h2", "h3"} {
 		for _, c := range []struct {
 			name      string
 			datagrams [][]byte

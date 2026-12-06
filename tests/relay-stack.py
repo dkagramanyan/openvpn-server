@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise built UI, relay, signer and real Traefik containers in an isolated network.
+"""Exercise built UI, policy, relay and signer containers in an isolated network.
 
 Run with UI test dependencies installed after building the three :relay-test images and
 openvpn-relay-client:relay-test (docker build -t openvpn-relay-client:relay-test tests/relay-client).
@@ -24,7 +24,7 @@ from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler, Requ
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "services/web/tests"))
-from test_profile_signing import make_identity, write_store
+from test_profile_signing import install, make_identity
 
 
 def command(*args, data=None, env=None):
@@ -61,28 +61,12 @@ def check_browser(api_url, admin_password):
     print("PASS: browser shows relay activity and signing")
 
 
-def check_devices(fixture, folder, prefix, network, relay, address, origin, containers):
+def check_devices(fixture, folder, network, relay, address):
     """A device-bound credential ("device:<id>") with the real policy service: its own client
-    certificate passes over the relay's own TLS (HTTP/2 and HTTP/3); none, another one or a
-    revoked device is refused; through the gateway no certificate reaches the relay (README,
-    One device per profile), so it is refused there too."""
-    tls_dir, device_dir = folder / "relay-tls", folder / "device"
-    tls_dir.mkdir(); device_dir.mkdir()
-    for source, name in (("fullchain.pem", "fullchain.pem"), ("key.pem", "privkey.pem")):
-        shutil.copy(folder / "identity" / source, tls_dir / name)
-        (tls_dir / name).chmod(0o644)   # test certificate, read by the relay's UID
-    # A second relay in the first one's network namespace, on its own ports, with its own
-    # TLS; it shares the policy service on 127.0.0.1:8447.
-    direct = prefix + "-relay-direct"
-    command("docker", "run", "-d", "--name", direct, "--network", "container:" + relay, "-v", f"{tls_dir}:/tls:ro",
-            "-e", "RELAY_TRANSPORT=http2+http3", "-e", "RELAY_BIND=:8453", "-e", "RELAY_HTTP2_TLS_BIND=:8453",
-            "-e", "RELAY_HTTP2_BIND=127.0.0.1:8454", "-e", "RELAY_ADMIN_BIND=127.0.0.1:8456", "access-relay:relay-test")
-    containers.append(direct)
-    for _ in range(30):
-        ready = subprocess.run(["docker", "exec", relay, "wget", "-qO-", "http://127.0.0.1:8456/readyz"], capture_output=True)
-        if ready.returncode == 0: break
-        time.sleep(1)
-    else: raise RuntimeError("Direct TLS relay did not become ready")
+    certificate passes over the relay's TLS (HTTP/2 and HTTP/3); none, another one or a
+    revoked device is refused."""
+    device_dir = folder / "device"
+    device_dir.mkdir()
     fingerprints = {}
     for name in ("phone", "other"):
         command("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "1",
@@ -98,11 +82,10 @@ def check_devices(fixture, folder, prefix, network, relay, address, origin, cont
                      "serial, fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                      (device, "alice", secrets.token_hex(32), now, now + 3600, now, now, "01", fingerprints["phone"]))
 
-    def connect(via, cert=None, gateway=False):
-        dial = "traefik:8443" if gateway else address + ":8453"
+    def connect(via, cert=None):
         args = ["docker", "run", "--rm", "--network", network, "-v", f"{folder}:/fixture:ro", "openvpn-relay-client:relay-test",
-                "connect", "-via", via, "-proxy", "https://localhost:" + (origin.rsplit(":", 1)[1] if gateway else "8453"),
-                "-dial", dial, "-servername", "localhost", "-ca", "/fixture/identity/ca.pem", "-target", address + ":8080",
+                "connect", "-via", via, "-proxy", "https://localhost:8443",
+                "-dial", address + ":8443", "-servername", "localhost", "-ca", "/fixture/identity/ca.pem", "-target", address + ":8080",
                 "-token", "Bearer device:" + device, "-get"]
         if cert:
             args += ["-cert", f"/fixture/device/{cert}.pem", "-key", f"/fixture/device/{cert}.key"]
@@ -115,19 +98,16 @@ def check_devices(fixture, folder, prefix, network, relay, address, origin, cont
         assert status == 200 and "Access server" in page, (via, status, page[:200])
         for cert in (None, "other"):
             assert connect(via, cert)[0] == 403, (via, cert)
-    assert connect("h2", "phone", gateway=True)[0] == 403   # TLS ends at Traefik: no device
     with fixture.db.tx() as conn:
         conn.execute("UPDATE relay_devices SET revoked_at = ? WHERE id = ?", (int(time.time()), device))
     time.sleep(1.5)   # the relay's policy cache lives one second
     for via in ("h2", "h3"):
         assert connect(via, "phone")[0] == 403, via
-    state = json.loads(command("docker", "exec", relay, "wget", "-qO-", "http://127.0.0.1:8456/status"))
-    assert state["transports"] == {"http2": True, "http2_direct": True, "http3": True}, state["transports"]
+    state = json.loads(command("docker", "exec", relay, "wget", "-qO-", "http://127.0.0.1:8446/status"))
+    assert state["transports"] == {"http2": True, "http3": True}, state["transports"]
     assert {e["transport"] for e in state["events"] if e["reason"] == "authorization_denied"} == {"http2", "http3"}
-    command("docker", "rm", "-f", direct)
-    containers.remove(direct)
-    print("PASS: a device-bound credential works with its own certificate over HTTP/2 and HTTP/3 (relay TLS), "
-          "not without it, with another one, after revocation, or through the gateway")
+    print("PASS: a device-bound credential works with its own certificate over HTTP/2 and HTTP/3, "
+          "not without it, with another one, or after revocation")
 
 
 def main():
@@ -151,8 +131,10 @@ def main():
         return result.splitlines()[0].rsplit(":", 1)[1]
 
     try:
-        entry = make_identity(folder / "identity")
-        write_store(folder / "acme.json", entry)
+        tls = folder / "relay-tls"
+        install(make_identity(folder / "identity"), tls)   # as relay-cert leaves it
+        for name in ("fullchain.pem", "privkey.pem"):
+            (tls / name).chmod(0o644)   # test certificate, read by the relay's and the signer's UID
         command("docker", "network", "create", network)
         # Production uses stable host/LAN addresses. Keep fixture addresses
         # stable too when Docker releases and reattaches bridge endpoints.
@@ -179,50 +161,17 @@ def main():
         from api import env as fixture      # the API tests' throwaway PKI, environment and database
         container_dsn = "postgresql://openvpn:" + app_password + "@postgres/openvpn"
         policy_dsn = "postgresql://relay_policy:" + policy_password + "@postgres/openvpn"
-        relay = run("relay", "-p", "127.0.0.1::8080", "-e", "RELAY_TRUSTED_PROXIES=" + subnet,
-                    "access-relay:relay-test")
-        (folder / "dynamic.yml").write_text('''tcp:
-  routers:
-    relay:
-      entryPoints: [relay]
-      rule: "HostSNI(`localhost`)"
-      service: relay
-      tls:
-        options: relay-h2
-  services:
-    relay:
-      loadBalancer:
-        servers:
-          - address: "relay:8444"
-http:
-  routers:
-    signer:
-      entryPoints: [websecure]
-      rule: "Host(`traefik`) && Path(`/internal/relay-sign`)"
-      service: signer
-      tls: {}
-  services:
-    signer:
-      loadBalancer:
-        servers:
-          - url: "http://signer:8085"
-tls:
-  options:
-    relay-h2:
-      alpnProtocols: [h2]
-  certificates:
-    - certFile: /fixture/identity/fullchain.pem
-      keyFile: /fixture/identity/key.pem
-''')
-        proxy = run("traefik", "-p", "127.0.0.1::8443", "-v", f"{folder}:/fixture:ro", "traefik:v3.7.19",
-                    "--entrypoints.relay.address=:8443", "--entrypoints.websecure.address=:443",
-                    "--providers.file.filename=/fixture/dynamic.yml", "--log.level=ERROR")
-        origin = "https://localhost:" + published(proxy, 8443)
-        run("signer", "-v", f"{folder}:/fixture:ro", "-e", "PROFILE_SIGNER_ACME=/fixture/acme.json",
-            "-e", "SSL_CERT_FILE=/fixture/identity/ca.pem", "-e", "PROFILE_SIGNER_HOSTNAME=localhost",
-            "-e", "PROFILE_SIGNER_RELAY_URL=" + origin, "-e", "PROFILE_SIGNER_TOKEN=" + signing_token,
-            "access-signer:relay-test")
-        # UI and relay share a network namespace, matching production host networking.
+        relay = run("relay", "-p", "127.0.0.1::8080", "-p", "127.0.0.1::8443", "-v", f"{tls}:/tls:ro",
+                    "-e", "RELAY_TRANSPORT=http2+http3", "access-relay:relay-test")
+        origin = "https://localhost:" + published(relay, 8443)
+        # UI, policy, relay and signer share a network namespace, matching production host networking.
+        signer_name = prefix + "-signer"
+        command("docker", "run", "-d", "--name", signer_name, "--network", "container:" + relay,
+                "-v", f"{tls}:/tls:ro", "-v", f"{folder}:/fixture:ro", "-e", "PROFILE_SIGNER_LISTEN=0.0.0.0:8085",
+                "-e", "SSL_CERT_FILE=/fixture/identity/ca.pem", "-e", "PROFILE_SIGNER_HOSTNAME=localhost",
+                "-e", "PROFILE_SIGNER_RELAY_URL=" + origin, "-e", "PROFILE_SIGNER_TOKEN=" + signing_token,
+                "access-signer:relay-test")
+        containers.append(signer_name)
         ui_name = prefix + "-ui"
         command("docker", "run", "-d", "--name", ui_name, "--restart", "unless-stopped", "--network", "container:" + relay,
                 "-v", f"{fixture.TMP}:/etc/openvpn", "-v", f"{folder}:/fixture:ro",
@@ -277,7 +226,7 @@ tls:
         except HTTPError as exc:
             assert exc.code == 503 and not exc.read().startswith(b"<?xml")
         else: raise AssertionError("Unconfigured signer returned an unsigned download")
-        status = json.loads(api("/api/relay/signing", {"url":"https://traefik/internal/relay-sign", "token":signing_token, "required":True}, "PUT"))
+        status = json.loads(api("/api/relay/signing", {"url":"http://127.0.0.1:8085/internal/relay-sign", "token":signing_token, "required":True}, "PUT"))
         assert status["ready"] and status["token_configured"], status
         assert signing_token not in json.dumps(status)
         signed = api("/api/clients/alice/relay.mobileconfig", {}, "POST")
@@ -294,8 +243,8 @@ tls:
                 "--proxy-http2", "--proxy-cacert", str(folder / "identity/ca.pem"), "--proxy-header", "@" + str(headers)]
         page = command(*curl, "http://" + address + ":8080/")
         assert "Access server" in page
-        print("PASS: signed profile verified; real HTTP/2 CONNECT through Docker Traefik reaches LAN")
-        check_devices(fixture, folder, prefix, network, relay, address, origin, containers)
+        print("PASS: signed profile verified; real HTTP/2 CONNECT to the relay's own TLS reaches LAN")
+        check_devices(fixture, folder, network, relay, address)
         def saved_session(minimum):
             for _ in range(30):
                 rows = json.loads(api('/api/relay/status'))['sessions']
@@ -308,8 +257,8 @@ tls:
         # The united pages read what the real relay reports: listeners, the event
         # log position, and per-client relay traffic and connections.
         relay_state = json.loads(api("/api/relay/status"))
-        assert relay_state["transports"] == {"http2": True, "http2_direct": False, "http3": False}, relay_state.get("transports")
-        assert all(e["seq"] and e["transport"] == "http2" for e in relay_state["events"]), relay_state["events"][:2]
+        assert relay_state["transports"] == {"http2": True, "http3": True}, relay_state.get("transports")
+        assert all(e["seq"] and e["transport"] in ("http2", "http3") for e in relay_state["events"]), relay_state["events"][:2]
         for _ in range(30):
             saved = json.loads(api("/api/clients/alice/relay-flows"))
             if saved["total"]: break
@@ -374,10 +323,9 @@ tls:
         assert user_stats["accepted"] >= 2 and user_stats["denied"] >= 1 and user_stats["bytes_down"] > 0
         assert any(e["client"] == "alice" and e["kind"] == "closed" for e in runtime["events"])
         assert token not in json.dumps(runtime)
-        # UI maintenance must not interrupt relay authorization. Use the private
-        # signer HTTP backend as a destination while the UI is stopped.
-        signer_address = json.loads(command("docker", "inspect", prefix + "-signer"))[0]["NetworkSettings"]["Networks"][network]["IPAddress"]
-        destination = "http://" + signer_address + ":8085/"
+        # UI maintenance must not interrupt relay authorization. Use the signer's
+        # HTTP listener as a destination while the UI is stopped.
+        destination = "http://" + address + ":8085/"
         (folder / "stream.py").write_text('''from http.server import BaseHTTPRequestHandler, HTTPServer
 import time
 class Handler(BaseHTTPRequestHandler):

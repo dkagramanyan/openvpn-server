@@ -292,7 +292,6 @@ def test_network_api_is_admin_only_and_private(client):
     client.cookies.clear()
     try:
         assert client.get("/api/network/settings").status_code == 401
-        assert client.get("/api/network/traefik.json").status_code == 401
     finally:
         client.cookies.update(cookies)
 

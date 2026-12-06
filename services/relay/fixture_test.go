@@ -32,18 +32,15 @@ import (
 	"golang.org/x/net/http2"
 )
 
-// relayFixture runs one relay with the three ways a phone reaches it in
-// production: HTTP/2 from the trusted gateway (cleartext here, as Traefik hands
-// it over: no client certificate visible), HTTP/2 over the relay's own TLS, and
-// HTTP/3 on the same port number. Destinations are TCP and UDP echo servers on
-// the host's LAN address.
+// relayFixture runs one relay with the two ways a phone reaches it in
+// production: HTTP/2 over the relay's own TLS and HTTP/3 on the same port
+// number. Destinations are TCP and UDP echo servers on the host's LAN address.
 type relayFixture struct {
 	t         *testing.T
 	s         *relayServer
 	ip        string
 	port      string
 	origin    string // https://127.0.0.1:<port>: TCP for HTTP/2 TLS, UDP for HTTP/3
-	gateway   string // the trusted-proxy HTTP/2 listener
 	tcp, udp  string // echo destinations
 	files     *certificateFiles
 	certDir   string
@@ -115,7 +112,7 @@ func newRelayFixture(t *testing.T, configure func(*relayServer)) *relayFixture {
 
 func (fx *relayFixture) setPolicy(f func(*http.Request) (int, policy)) { fx.policy.Store(&f) }
 
-// start opens the three listeners (again, after shutdown: a restart on the same ports).
+// start opens the two listeners (again, after shutdown: a restart on the same ports).
 func (fx *relayFixture) start() {
 	t := fx.t
 	t.Helper()
@@ -125,28 +122,17 @@ func (fx *relayFixture) start() {
 	if fx.port != "" {
 		address = "127.0.0.1:" + fx.port
 	}
-	direct, err := net.Listen("tcp", address)
+	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, fx.port, _ = net.SplitHostPort(direct.Addr().String())
+	_, fx.port, _ = net.SplitHostPort(listener.Addr().String())
 	fx.origin = "https://127.0.0.1:" + fx.port
-	gatewayAddress := "127.0.0.1:0"
-	if fx.gateway != "" {
-		gatewayAddress = fx.gateway
-	}
-	gateway, err := net.Listen("tcp", gatewayAddress)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fx.gateway = gateway.Addr().String()
-	trusted, _ := parseTrustedProxies("127.0.0.1/32")
 	var up atomic.Bool
-	fx.served.Add(3)
-	go func() { defer fx.served.Done(); serveHTTP2Context(ctx, gateway, fx.s, trusted) }()
+	fx.served.Add(2)
 	go func() {
 		defer fx.served.Done()
-		serveHTTP2Context(ctx, tls.NewListener(direct, fx.files.tlsConfig("h2")), fx.s, nil)
+		serveHTTP2Context(ctx, tls.NewListener(listener, fx.files.tlsConfig("h2")), fx.s)
 	}()
 	go func() { defer fx.served.Done(); fx.s.serveHTTP3(ctx, "127.0.0.1:"+fx.port, fx.files, up.Store) }()
 	for range 300 {
@@ -246,8 +232,8 @@ func (tu *tunnel) endsWithin(within time.Duration) bool {
 	return false
 }
 
-// connect opens a flow over "gateway" (HTTP/2 through the trusted proxy), "h2"
-// (HTTP/2, the relay's TLS) or "h3", with an optional client certificate.
+// connect opens a flow over "h2" (HTTP/2, the relay's TLS) or "h3", with an
+// optional client certificate.
 func (fx *relayFixture) connect(path, target string, udp bool, token string, cert *tls.Certificate) *tunnel {
 	t := fx.t
 	t.Helper()
@@ -313,17 +299,9 @@ func (fx *relayFixture) connect(path, target string, udp bool, token string, cer
 		}
 		return tu
 	}
-	var tr *http2.Transport
 	url := fx.origin
-	if path == "gateway" {
-		url = "http://127.0.0.1:" + fx.port
-		tr = &http2.Transport{AllowHTTP: true, DialTLSContext: func(ctx context.Context, network, _ string, _ *tls.Config) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, fx.gateway)
-		}}
-	} else {
-		clientTLS.NextProtos = []string{"h2"}
-		tr = &http2.Transport{TLSClientConfig: clientTLS}
-	}
+	clientTLS.NextProtos = []string{"h2"}
+	tr := &http2.Transport{TLSClientConfig: clientTLS}
 	if udp {
 		host, port, _ := net.SplitHostPort(target)
 		url += "/.well-known/masque/udp/" + strings.ReplaceAll(host, ":", "%3A") + "/" + port + "/"

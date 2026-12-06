@@ -21,9 +21,7 @@ def config(tmp_path, monkeypatch):
     monkeypatch.setattr(pki, "static_ips", lambda: {})
     body = network.get_settings()
     body["proxy_cidrs"] = ["192.0.2.10/32"]
-    body["gateway"] = {"domain": "example.test", "openvpn_host": "vpn.example.test", "openvpn_backend": "http://192.0.2.20:8080",
-        "relay_host": "relay.example.test", "relay_backend": "192.0.2.20:8444",
-        "trusted_cidrs": ["192.0.2.0/24"], "services": [{"name": "example", "host": "app.example.test", "url": "http://192.0.2.30:8000"}]}
+    body["gateway"] = {"domain": "example.test", "openvpn_host": "vpn.example.test", "trusted_cidrs": ["192.0.2.0/24"]}
     return body
 
 
@@ -35,24 +33,13 @@ class SavedSettings:
         return self.values.get(key, default)
 
 
-def test_network_saved_privately_and_exported(config):
+def test_network_saved_privately(config):
     result = network.save_settings(network.NetworkSettings(**config))
     assert result["restart_required"]
     assert stat.S_IMODE(settings.network_file.stat().st_mode) == 0o600
     assert "portal_listener" not in network.get_settings()["gateway"]
     assert settings.guest_sub == "10.8.0.128/25"
     assert "GUEST_PORTAL_TARGET" not in settings.network_file.read_text()
-    exported = network.export_gateway()
-    assert exported["version"] == 2
-    assert exported["portal_listener"] == "" and exported["guest_links"] == []   # the gateway's import still expects them
-    assert exported["services"][0]["name"] == "example"
-    assert "password" not in json.dumps(exported).lower()
-
-
-def test_export_keeps_gateway_services_unless_managed_here(config):
-    config["gateway"]["services"] = []
-    network.save_settings(network.NetworkSettings(**config))
-    assert network.export_gateway()["services"] is None
 
 
 @pytest.mark.parametrize("change", [
@@ -84,26 +71,6 @@ def test_saved_settings_reach_firewall_and_unprivileged_relay(config):
                "OPENVPN_DIR": str(settings.openvpn_dir), "SERVER_CONF": str(settings.server_conf)},
         check=True, capture_output=True, text=True)
     assert result.stdout.splitlines() == ["10.8.0.0/24", "10.8.0.128/25"]
-    proxy_file = settings.network_file.with_name("proxies.conf")
-    assert stat.S_IMODE(proxy_file.stat().st_mode) == 0o600
-    assert "NETWORK_JSON" not in proxy_file.read_text()
-    if os.geteuid() == 0:
-        # The relay's real container UID can read proxy trust, but not the
-        # full network/service inventory. Make only the pytest parents traversable.
-        for parent in settings.network_file.parents:
-            if parent == Path("/tmp"):
-                break
-            parent.chmod(parent.stat().st_mode | 0o111)
-        result = subprocess.run(["sh", "-c", 'test -r "$1" && test ! -r "$2"', "sh",
-                                 str(proxy_file), str(settings.network_file)],
-                                user=65532, group=65532, extra_groups=[], check=False)
-        assert result.returncode == 0
-
-
-def test_custom_services_cannot_take_the_website_hostname(config):
-    config["gateway"]["services"][0].update(host="vpn.example.test", public=True)
-    with pytest.raises(pki.PkiError, match="cannot use the OpenVPN website"):
-        network.save_settings(network.NetworkSettings(**config))
 
 
 def test_guest_relay_policy_is_internet_without_lan(config, monkeypatch):
@@ -135,30 +102,23 @@ def test_unreadable_network_settings_fail_closed_for_guests(config, monkeypatch)
         relay.authorize(db, "Bearer alice:token", strict_state=True)
 
 
-def test_settings_from_older_builds_drop_the_portal(config):
-    old = {k: v for k, v in config.items() if k != "gateway"}
-    old.update(lan_cidrs=["192.0.2.0/24"], blocked_cidrs=[], portal={"enabled": True, "host": "vpn.example.test",
-               "target": "192.0.2.10:9443", "destinations": ["192.0.2.10"]},
-               gateway={"domain": "example.test", "openvpn_host": "vpn.example.test", "portal_listener": "192.0.2.10:9443",
-                        "guest_links": [{"name": "wiki", "url": "http://192.0.2.30"}], "portal_cidrs": ["10.8.0.0/24"]})
-    upgraded = network.NetworkSettings(**old).model_dump()
-    assert "lan_cidrs" not in upgraded and "portal" not in upgraded
-    assert "portal_listener" not in upgraded["gateway"] and "guest_links" not in upgraded["gateway"]
-    assert upgraded["gateway"]["openvpn_host"] == "vpn.example.test"
+def test_settings_saved_by_4_1_drop_the_gateway_file_fields(config):
+    config["gateway"].update(openvpn_backend="http://192.0.2.20:8080", relay_host="example.test", relay_backend="192.0.2.20:8444",
+                             relay_public_url="https://example.test:8443", replace_services=True, services=[])
+    upgraded = network.NetworkSettings(**config).model_dump()
+    assert upgraded["gateway"] == {"domain": "example.test", "openvpn_host": "vpn.example.test", "trusted_cidrs": ["192.0.2.0/24"]}
 
 
 def test_existing_urls_prefill_gateway_without_exposing_signing_token(config, monkeypatch):
     monkeypatch.setattr(settings, "profile_base_url", "")
     monkeypatch.setattr(settings, "relay_signer_url", "")
-    config["gateway"] = network.Gateway(openvpn_backend="http://192.0.2.20:8080").model_dump()
+    config["gateway"] = network.Gateway().model_dump()
     network.save_settings(network.NetworkSettings(**config))
     db = SavedSettings(apple_relay={"url": "https://example.test:8443"},
                        relay_signing={"url": "https://vpn.example.test/internal/relay-sign", "token": "private-token"})
     saved = network.get_settings(db)
     assert saved["gateway"]["domain"] == "example.test"
-    assert saved["gateway"]["openvpn_host"] == "vpn.example.test"
-    assert saved["gateway"]["relay_host"] == "example.test"
-    assert saved["gateway"]["relay_backend"] == "192.0.2.20:8444"
+    assert saved["gateway"]["openvpn_host"] == "openvpn.example.test"
     assert saved["gateway"]["trusted_cidrs"] == []
     assert "private-token" not in json.dumps(saved)
 
@@ -167,8 +127,7 @@ def test_defaults_keep_custom_gateway_addresses(config, monkeypatch):
     network.save_settings(network.NetworkSettings(**config))
     monkeypatch.setattr(settings, "profile_base_url", "https://other.example.test")
     db = SavedSettings(apple_relay={"url": "https://another.example.test:8443"})
-    expected = config["gateway"] | {"replace_services": True, "relay_public_url": "https://another.example.test:8443"}
-    assert network.get_settings(db)["gateway"] == network.Gateway(**expected).model_dump()
+    assert network.get_settings(db)["gateway"] == config["gateway"]
 
 
 def test_relay_needs_only_its_url():
@@ -177,23 +136,6 @@ def test_relay_needs_only_its_url():
     with pytest.raises(pki.PkiError, match="public HTTPS URL"):
         relay.validate_settings(relay.RelaySettings(enabled=True, url=""))
     assert relay.validate_settings(relay.RelaySettings(enabled=False, url=""))["enabled"] is False
-
-
-def test_export_names_missing_fields(config):
-    config["gateway"]["openvpn_backend"] = ""
-    network.save_settings(network.NetworkSettings(**config))
-    with pytest.raises(pki.PkiError, match="VPN server web address"):
-        network.export_gateway()
-
-
-@pytest.mark.parametrize("key,value,label", [
-    ("openvpn_backend", "ftp://192.0.2.20", "VPN server web address"),
-    ("relay_backend", "192.0.2.20", "Relay backend"),
-])
-def test_errors_name_the_input(config, key, value, label):
-    config["gateway"][key] = value
-    with pytest.raises(pki.PkiError, match=label):
-        network.save_settings(network.NetworkSettings(**config))
 
 
 @pytest.mark.parametrize("host,domain", [("vpn.example.test", "example.test"), ("example.test", "example.test"), ("192.0.2.20", "")])

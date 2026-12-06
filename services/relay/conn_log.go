@@ -32,7 +32,6 @@ type connEvent struct {
 	Conn      string  `json:"conn"`
 	Time      int64   `json:"ts"`
 	Transport string  `json:"transport"`
-	Via       string  `json:"via,omitempty"` // gateway: remote is the trusted proxy, not the client
 	Remote    string  `json:"remote"`
 	Was       string  `json:"was,omitempty"` // path: the address before
 	Client    string  `json:"client,omitempty"`
@@ -74,7 +73,6 @@ type connLog struct {
 	log       *activityLog
 	id        string
 	transport string
-	via       string
 	start     time.Time
 	server    context.Context // done: this relay is stopping
 	mu        sync.Mutex
@@ -114,7 +112,7 @@ func connFrom(ctx context.Context) *connLog {
 	return c
 }
 
-func (a *activityLog) newConn(server context.Context, transport, via, remote string) *connLog {
+func (a *activityLog) newConn(server context.Context, transport, remote string) *connLog {
 	if a == nil {
 		return nil
 	}
@@ -125,7 +123,7 @@ func (a *activityLog) newConn(server context.Context, transport, via, remote str
 		id = fmt.Sprintf("q%d", a.connSequence)
 	}
 	a.mu.Unlock()
-	return &connLog{log: a, id: id, transport: transport, via: via, start: time.Now(), server: server, remote: remote}
+	return &connLog{log: a, id: id, transport: transport, start: time.Now(), server: server, remote: remote}
 }
 
 func (c *connLog) stopping() bool { return c != nil && c.server.Err() != nil }
@@ -134,7 +132,7 @@ func (c *connLog) stopping() bool { return c != nil && c.server.Err() != nil }
 // connection keep their order).
 func (c *connLog) write(e connEvent) {
 	a := c.log
-	e.Conn, e.Transport, e.Via, e.Time = c.id, c.transport, c.via, time.Now().Unix()
+	e.Conn, e.Transport, e.Time = c.id, c.transport, time.Now().Unix()
 	if e.Remote == "" {
 		e.Remote = c.remote
 	}
@@ -227,7 +225,7 @@ func percent(part, whole uint64) float64 {
 // HTTP/3. quic-go makes the connection's context from quicConn's, so the
 // log entry reaches the event trace, the HTTP/3 server and every request.
 func (a *activityLog) quicConn(server, ctx context.Context, remote string, packet int) context.Context {
-	c := a.newConn(server, "http3", "", remote)
+	c := a.newConn(server, "http3", remote)
 	if c == nil {
 		return ctx
 	}

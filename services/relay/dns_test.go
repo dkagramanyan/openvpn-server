@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
@@ -159,7 +158,7 @@ func TestDNSGoesToHostResolver(t *testing.T) {
 		return guestPolicy(r)
 	})
 	id, last := uint16(0), uint64(0)
-	for _, path := range []string{"gateway", "h2", "h3"} {
+	for _, path := range []string{"h2", "h3"} {
 		for _, role := range []string{"full", "guest"} {
 			for _, target := range []string{"8.8.8.8:53", "[2001:4860:4860::8888]:53", "dns.google:53"} {
 				for _, udp := range []bool{true, false} {
@@ -233,7 +232,7 @@ func TestIdleDNSOverTCPCloses(t *testing.T) {
 	dnsIdle = 200 * time.Millisecond
 	fx := newRelayFixture(t, nil)
 	fx.allow(false, "full")
-	for _, path := range []string{"gateway", "h3"} {
+	for _, path := range []string{"h2", "h3"} {
 		flow := fx.connect(path, "8.8.8.8:53", false, "Bearer full:secret", nil)
 		if flow.status != 200 || !flow.endsWithin(time.Second) {
 			t.Fatalf("%s: status %d, or the idle flow stays open", path, flow.status)
@@ -242,7 +241,7 @@ func TestIdleDNSOverTCPCloses(t *testing.T) {
 	}
 }
 
-// doh asks the relay's DNS over HTTPS endpoint over "gateway", "h2" or "h3".
+// doh asks the relay's DNS over HTTPS endpoint over "h2" or "h3".
 func (fx *relayFixture) doh(path, method, credential string, query []byte, cert *tls.Certificate) (int, []byte) {
 	t := fx.t
 	t.Helper()
@@ -257,13 +256,6 @@ func (fx *relayFixture) doh(path, method, credential string, query []byte, cert 
 		clientTLS.NextProtos = []string{http3.NextProtoH3}
 		tr := &http3.Transport{TLSClientConfig: clientTLS}
 		defer tr.Close()
-		rt = tr
-	case "gateway":
-		address = "http" + strings.TrimPrefix(address, "https")
-		tr := &http2.Transport{AllowHTTP: true, DialTLSContext: func(ctx context.Context, network, _ string, _ *tls.Config) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, fx.gateway)
-		}}
-		defer tr.CloseIdleConnections()
 		rt = tr
 	default:
 		clientTLS.NextProtos = []string{"h2"}
@@ -303,7 +295,7 @@ func TestDNSOverHTTPS(t *testing.T) {
 	fx := newRelayFixture(t, func(s *relayServer) { s.activity.debug = true })
 	fx.allow(false, "full")
 	id := uint16(0)
-	for _, path := range []string{"gateway", "h2", "h3"} {
+	for _, path := range []string{"h2", "h3"} {
 		for _, method := range []string{"POST", "GET"} {
 			id++
 			status, answer := fx.doh(path, method, "full:secret", dnsQuery(t, id, "i.instagram.com."), nil)
@@ -341,7 +333,7 @@ func TestDNSOverHTTPS(t *testing.T) {
 		t.Fatalf("no resolver: status %d", status)
 	}
 	counts := fx.s.metrics.snapshot()
-	if counts["doh_queries_total"] != uint64(7) || counts["doh_denied_total"] != uint64(3) || counts["doh_failures_total"] != uint64(9) {
+	if counts["doh_queries_total"] != uint64(5) || counts["doh_denied_total"] != uint64(2) || counts["doh_failures_total"] != uint64(7) {
 		t.Fatalf("metrics %v", counts)
 	}
 	if events := readActivity(t, fx.s.activity, "/status").Events; len(events) != 0 {
@@ -379,9 +371,5 @@ func TestDNSOverHTTPSDeviceBound(t *testing.T) {
 		if status, _ := fx.doh(path, "POST", "device:abcdefgh12", query, &other); status != 403 {
 			t.Fatalf("%s with another certificate: status %d", path, status)
 		}
-	}
-	// Through the gateway no certificate is visible.
-	if status, _ := fx.doh("gateway", "POST", "device:abcdefgh12", query, nil); status != 403 {
-		t.Fatalf("gateway: status %d", status)
 	}
 }

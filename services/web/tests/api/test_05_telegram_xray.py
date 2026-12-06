@@ -269,18 +269,16 @@ def test_unknown_telegram_accounts_learn_their_id_and_the_admin_hears_once(clien
     assert any(m["chat_id"] == 4242 and "привязан к клиенту alice" in m["text"] for m in api.sent[-3:])
 
 
-def test_the_3x_ui_panel_goes_into_the_gateway_file_and_the_sidebar(client, monkeypatch):
+def test_the_3x_ui_panel_is_linked_on_the_website_hostname(client, monkeypatch):
     from app import network, xray
-    gateway = {"openvpn_host": "openvpn.example.test", "openvpn_backend": "http://192.0.2.20:8080"}
+    gateway = {"openvpn_host": "openvpn.example.test"}
     state = TMP / "xui" / "openvpn-ui.json"
-    assert xray.panel(gateway) is None                # 3x-ui has not started: no route, no link
-    monkeypatch.setattr(network, "export_gateway", lambda db=None: {"version": 2})
+    assert xray.panel(gateway) is None                # 3x-ui has not started: no link
     monkeypatch.setattr(network, "get_settings", lambda db=None: {"gateway": gateway})
-    assert "xui_panel" not in client.get("/api/network/traefik.json").json()
     state.parent.mkdir(exist_ok=True)
     state.write_text(json.dumps({"base_path": "/AbC123xyz/", "token": "t"}))
     try:
-        assert client.get("/api/network/traefik.json").json()["xui_panel"] == {"path": "/AbC123xyz/", "backend": "http://192.0.2.20:2053"}
+        assert xray.panel(gateway) == {"path": "/AbC123xyz/", "url": "https://openvpn.example.test/AbC123xyz/"}
         assert client.get("/api/me").json()["xui_url"] == "https://openvpn.example.test/AbC123xyz/"
         assert client.get("/api/xray/settings").json()["panel_url"] == "https://openvpn.example.test/AbC123xyz/"
     finally:

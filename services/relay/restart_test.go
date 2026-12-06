@@ -21,7 +21,6 @@ func TestPlannedHTTP2RestartSendsGoAwayAndKeepsCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	address := listener.Addr().String()
-	trusted, _ := parseTrustedProxies("127.0.0.1/32")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -36,7 +35,7 @@ func TestPlannedHTTP2RestartSendsGoAwayAndKeepsCredential(t *testing.T) {
 			<-r.Context().Done()
 		}
 	})
-	go func() { done <- serveHTTP2Context(ctx, listener, handler, trusted) }()
+	go func() { done <- serveHTTP2Context(ctx, listener, handler) }()
 	conn, err := net.Dial("tcp", address)
 	if err != nil {
 		t.Fatal(err)
@@ -98,8 +97,8 @@ func TestPlannedHTTP2RestartSendsGoAwayAndKeepsCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer replacement.Close()
-	go serveHTTP2(replacement, handler, trusted)
-	url, transport := h2Frontend(t, address, false)
+	go serveHTTP2(replacement, handler)
+	url, transport := h2Frontend(t, address)
 	defer transport.CloseIdleConnections()
 	request, _ := http.NewRequest(http.MethodConnect, url, nil)
 	request.Host = "destination.example:443"

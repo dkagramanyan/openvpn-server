@@ -14,7 +14,7 @@ docker tag access-web:e2e access-web:local
 docker tag access-relay:e2e access-relay:local
 docker network create --subnet $NET.0/24 e2e >/dev/null
 
-# No relay TLS files: the default HTTP/2 backend must start without them.
+# No relay TLS files: the relay waits for them and everything else starts.
 
 printf 'OPENVPN_ADMIN_PASSWORD=e2e-password\nOVPN_PUBLIC_HOST=%s\n' "$NET.1" > .env
 setup_env() { docker run --rm -v /srv/openvpn:/etc/openvpn --entrypoint python access-web:local /etc/openvpn/scripts/setup-env.py; }

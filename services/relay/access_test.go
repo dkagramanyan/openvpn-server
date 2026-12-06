@@ -50,8 +50,7 @@ func devicePolicy(fx *relayFixture, fingerprints map[string]string, revoked *syn
 
 // A device-bound credential works with its own certificate over the relay's TLS
 // (HTTP/2 and HTTP/3), TCP and UDP, and not without it, with another device's
-// certificate, after revocation, or through the gateway, where TLS ends before
-// the relay and no certificate is visible (README, One device per profile).
+// certificate or after revocation (README, One device per profile).
 func TestDeviceCredentialOnEachTransport(t *testing.T) {
 	fx := newRelayFixture(t, nil)
 	phone, phoneID := deviceIdentity(t, "phone")
@@ -59,7 +58,7 @@ func TestDeviceCredentialOnEachTransport(t *testing.T) {
 	var revoked, seen sync.Map
 	devicePolicy(fx, map[string]string{"d1": phoneID, "d2": otherID, "d3": otherID}, &revoked, &seen)
 	revoked.Store("d3", true)
-	for _, path := range []string{"gateway", "h2", "h3"} {
+	for _, path := range []string{"h2", "h3"} {
 		for _, udp := range []bool{false, true} {
 			target := fx.tcp
 			if udp {
@@ -75,20 +74,13 @@ func TestDeviceCredentialOnEachTransport(t *testing.T) {
 				{"another device's certificate", "Bearer device:d1", &other, 403},
 				{"revoked device", "Bearer device:d3", &other, 403},
 			} {
-				want := c.want
-				if path == "gateway" {
-					want = 403 // no client certificate reaches the relay behind Traefik
-					if c.cert != nil {
-						continue // cleartext from the gateway: nothing to present
-					}
-				}
 				t.Run(fmt.Sprintf("%s/udp=%v/%s", path, udp, c.name), func(t *testing.T) {
 					flow := fx.connect(path, target, udp, c.token, c.cert)
 					defer flow.close()
-					if flow.status != want {
-						t.Fatalf("status %d, want %d", flow.status, want)
+					if flow.status != c.want {
+						t.Fatalf("status %d, want %d", flow.status, c.want)
 					}
-					if want == 200 {
+					if c.want == 200 {
 						if err := flow.echo([]byte("device-echo"), 2*time.Second); err != nil {
 							t.Fatal(err)
 						}
@@ -97,7 +89,7 @@ func TestDeviceCredentialOnEachTransport(t *testing.T) {
 			}
 		}
 	}
-	// The gateway's requests never carried a device; direct ones carried exactly the presented one.
+	// Requests carried exactly the presented device, or none.
 	seen.Range(func(key, _ any) bool {
 		line := key.(string)
 		if _, device, _ := strings.Cut(line, "|"); device != "" && device != phoneID && device != otherID {
@@ -122,8 +114,10 @@ func TestDeviceCannotBeSmuggledInTheAuthorizationHeader(t *testing.T) {
 	// Raw frames: Go's clients refuse to send such a header. The same request
 	// without NUL is answered (403: no certificate), so a reset means the NUL.
 	values := []string{"Bearer device:d1", "Bearer device:d1\x00" + phoneID}
-	// HTTP/2 from the gateway.
-	conn, err := net.Dial("tcp", fx.gateway)
+	// HTTP/2 on the relay's own TLS, without a certificate.
+	h2TLS := fx.serverTLS.Clone()
+	h2TLS.NextProtos = []string{"h2"}
+	conn, err := tls.Dial("tcp", "127.0.0.1:"+fx.port, h2TLS)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +295,7 @@ func TestDestinationsPerRole(t *testing.T) {
 		name, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		return 200, policy{Client: name, URL: fx.origin, Guest: name == "guest:secret", CIDRs: []string{"0.0.0.0/0"}}
 	})
-	for _, path := range []string{"gateway", "h2", "h3"} {
+	for _, path := range []string{"h2", "h3"} {
 		for _, role := range []string{"full", "guest"} {
 			for _, c := range []struct {
 				target string
@@ -365,7 +359,7 @@ func TestCertificateReloadAndRestartWithOpenFlows(t *testing.T) {
 	fx.allow(false, "alice")
 	open := func() map[string]*tunnel {
 		flows := map[string]*tunnel{}
-		for _, path := range []string{"gateway", "h2", "h3"} {
+		for _, path := range []string{"h2", "h3"} {
 			for _, udp := range []bool{false, true} {
 				target := fx.tcp
 				if udp {

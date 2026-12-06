@@ -1,7 +1,5 @@
 """Real CMS signatures, HTTPS authentication and ACME renewal, without production keys."""
-import base64
 import importlib.util
-import json
 import plistlib
 import ssl
 import subprocess
@@ -30,17 +28,18 @@ def make_identity(root, ca=None):
                 "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-keyout", str(ca / "ca.key"), "-out", str(ca / "ca.pem"))
     command("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
             "-subj", "/CN=relay.example.com", "-keyout", str(root / "key.pem"), "-out", str(root / "req.pem"))
-    (root / "ext.cnf").write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:relay.example.com,DNS:localhost,DNS:traefik\n")
+    (root / "ext.cnf").write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:relay.example.com,DNS:localhost\n")
     command("x509", "-req", "-in", str(root / "req.pem"), "-CA", str(ca / "ca.pem"), "-CAkey", str(ca / "ca.key"),
             "-CAcreateserial", "-days", "1", "-extfile", str(root / "ext.cnf"), "-out", str(root / "cert.pem"))
-    chain = (root / "cert.pem").read_bytes() + (ca / "ca.pem").read_bytes()
-    (root / "fullchain.pem").write_bytes(chain)
-    return {"domain": {"main": "relay.example.com", "sans": ["localhost", "traefik"]}, "certificate": base64.b64encode(chain).decode(),
-            "key": base64.b64encode((root / "key.pem").read_bytes()).decode()}
+    (root / "fullchain.pem").write_bytes((root / "cert.pem").read_bytes() + (ca / "ca.pem").read_bytes())
+    return root
 
 
-def write_store(path, entry):
-    path.write_text(json.dumps({"letsencrypt": {"Certificates": [entry]}}))
+def install(identity, tls):
+    """The pair as relay-cert leaves it in data/relay-tls/."""
+    tls.mkdir(exist_ok=True)
+    (tls / "fullchain.pem").write_bytes((identity / "fullchain.pem").read_bytes())
+    (tls / "privkey.pem").write_bytes((identity / "key.pem").read_bytes())
 
 
 def profile():
@@ -53,12 +52,12 @@ def profile():
 
 @pytest.fixture
 def signing(tmp_path, monkeypatch):
-    entry = make_identity(tmp_path / "initial")
+    tls = tmp_path / "tls"
+    install(make_identity(tmp_path / "initial"), tls)
     monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "initial/ca.pem"))
-    acme = tmp_path / "acme.json"
-    write_store(acme, entry)
-    signer = service.Signer(acme, "relay.example.com", "https://relay.example.com:8443", "t" * 64)
-    return signer, acme, tmp_path
+    signer = service.Signer("relay.example.com", "https://relay.example.com:8443", "t" * 64,
+                            cert=str(tls / "fullchain.pem"), key=str(tls / "privkey.pem"))
+    return signer, tls, tmp_path
 
 
 def test_sign_and_verify_through_real_https_service(signing, monkeypatch):
@@ -88,28 +87,29 @@ def test_sign_and_verify_through_real_https_service(signing, monkeypatch):
 
 
 def test_signer_reloads_renewed_certificate_without_restart(signing):
-    signer, acme, root = signing
+    signer, tls, root = signing
     first = signer.identity()[2]["fingerprint"]
-    replacement = make_identity(root / "renewed", root / "initial")
-    write_store(acme, replacement)
+    install(make_identity(root / "renewed", root / "initial"), tls)
     assert signer.identity()[2]["fingerprint"] != first
     assert signer.sign(profile())
-    # Malformed ACME replacement cannot reuse stale keys or return an unsigned file.
-    acme.write_text("{}")
+    # A broken replacement cannot reuse stale keys or return an unsigned file.
+    (tls / "fullchain.pem").write_bytes((root / "initial/fullchain.pem").read_bytes())   # key of the other pair
     with pytest.raises(ValueError, match="No valid"):
+        signer.sign(profile())
+    (tls / "fullchain.pem").unlink()
+    with pytest.raises(ValueError, match="No certificate yet"):
         signer.sign(profile())
 
 
 def test_signer_rejects_untrusted_certificates_and_unrelated_payloads(signing, monkeypatch):
-    signer, acme, root = signing
+    signer, tls, root = signing
     for edits in [{"PayloadContent": []}, {"PayloadType": "NotAProfile"},
                   {"PayloadContent": [{"PayloadType": "com.apple.mdm"}]},
                   {"PayloadContent": [{"PayloadType": "com.apple.relay.managed", "Relays": [{"HTTP2RelayURL": "https://attacker.example/"}]}]}]:
         document = plistlib.loads(profile()); document.update(edits)
         with pytest.raises(ValueError):
             signer.sign(plistlib.dumps(document))
-    other = make_identity(root / "untrusted")
-    write_store(acme, other)
+    install(make_identity(root / "untrusted"), tls)
     with pytest.raises(ValueError, match="No valid"):
         signer.sign(profile())
 
@@ -209,27 +209,6 @@ def test_signer_signs_dns_settings_for_the_relay_and_its_credential_only(signing
     for payloads in (document["PayloadContent"][1:], document["PayloadContent"][::-1], document["PayloadContent"] + document["PayloadContent"][1:]):
         with pytest.raises(ValueError):
             signer.sign(plistlib.dumps({**document, "PayloadContent": payloads}, sort_keys=False))
-
-
-def test_signer_reads_a_pem_pair_and_reloads_it(tmp_path, monkeypatch):
-    """The relay's certificate files from relay-cert (full chain + key) instead of an ACME store."""
-    make_identity(tmp_path / "initial")
-    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "initial/ca.pem"))
-    tls = tmp_path / "tls"
-    tls.mkdir()
-    (tls / "fullchain.pem").write_bytes((tmp_path / "initial/fullchain.pem").read_bytes())
-    (tls / "privkey.pem").write_bytes((tmp_path / "initial/key.pem").read_bytes())
-    signer = service.Signer(tmp_path / "missing.json", "relay.example.com", "https://relay.example.com:8443", "t" * 64,
-                            cert=str(tls / "fullchain.pem"), key=str(tls / "privkey.pem"))
-    first = signer.identity()[2]["fingerprint"]
-    assert signer.sign(profile())
-    make_identity(tmp_path / "renewed", tmp_path / "initial")
-    (tls / "privkey.pem").write_bytes((tmp_path / "renewed/key.pem").read_bytes())
-    (tls / "fullchain.pem").write_bytes((tmp_path / "renewed/fullchain.pem").read_bytes())
-    assert signer.identity()[2]["fingerprint"] != first
-    (tls / "fullchain.pem").write_bytes((tmp_path / "initial/fullchain.pem").read_bytes())   # key of the other pair
-    with pytest.raises(ValueError, match="No valid"):
-        signer.sign(profile())
 
 
 def test_signer_url_allows_plain_http_only_on_loopback():

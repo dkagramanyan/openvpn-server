@@ -16,7 +16,7 @@ import (
 // rest of a pipelined handshake) reach the destination complete and in order,
 // and its answer comes back, on every way a TCP flow can start: a name, an
 // IPv4 address carried by the hello's name or as asked, an IPv6 address
-// carried by name; over the gateway, direct HTTP/2 and HTTP/3; in one write,
+// carried by name; over HTTP/2 and HTTP/3; in one write,
 // in two, split inside the hello, and with the client's end of data right
 // after them.
 func TestBytesAfterTheClientHelloArrive(t *testing.T) {
@@ -58,7 +58,7 @@ func TestBytesAfterTheClientHelloArrive(t *testing.T) {
 		{"IPv6 by name", net.JoinHostPort("2001:db8::1", port), "echo.test", "sni=echo.test", byName},
 	} {
 		hello := helloBytes(t, c.sni)
-		for _, path := range []string{"gateway", "h2", "h3"} {
+		for _, path := range []string{"h2", "h3"} {
 			for _, w := range []struct {
 				name   string
 				pieces [][]byte
@@ -128,7 +128,7 @@ func TestBytesAfterTheClientHelloArrive(t *testing.T) {
 	// the client) is not read: the flow goes to the address as asked, where the
 	// router would have carried it by name. The log shows it: the whole wait in
 	// hello_ms, the hello's name in tls.sni, and no sni= in upstream_error.
-	for _, path := range []string{"gateway", "h3"} {
+	for _, path := range []string{"h2", "h3"} {
 		t.Run("late hello/"+path, func(t *testing.T) {
 			hello := helloBytes(t, "proxied.test")
 			started := time.Now()

@@ -213,18 +213,17 @@ def profile(db, name: str, label: str | None = None) -> bytes:
 
 
 def device_self_test(db, config: dict) -> None:
-    """Before device binding is switched on: the gateway signs a bound profile and routes /acme/
-    here. Raises PkiError with what to fix."""
+    """Before device binding is switched on: the signer signs a bound profile and the reverse proxy
+    routes /acme/ here. Raises PkiError with what to fix."""
     base = acme_base(db)
     if not base:
-        raise PkiError("Device binding needs the website hostname (Settings → Network → Gateway)")
+        raise PkiError("Device binding needs the website hostname (Settings → Network → Public addresses)")
     sample = bound_profile(db, "selftest", {**config, "transport": settings.relay_transport},
                            device="selftest-device", code="selftest")
     try:
         sign_profile(sample, urlsplit(config["url"]).hostname, db=db)
     except PkiError as exc:
-        raise PkiError("The profile signer does not accept device-bound profiles yet (update the gateway's "
-                       "Traefik to 1.4.0 or later): " + str(exc)) from exc
+        raise PkiError("The profile signer does not sign device-bound profiles: " + str(exc)) from exc
     try:
         opener = build_opener(ProxyHandler({}), HTTPSHandler(context=ssl.create_default_context()))
         with opener.open(base + "/acme/directory", timeout=6) as response:
@@ -232,8 +231,8 @@ def device_self_test(db, config: dict) -> None:
         if directory.get("newOrder") != base + "/acme/new-order":
             raise ValueError
     except (OSError, ValueError, URLError):
-        raise PkiError(f"Phones cannot reach {base}/acme/directory: the gateway must route /acme/ to this "
-                       "server from anywhere (Traefik 1.4.0 or later)") from None
+        raise PkiError(f"Phones cannot reach {base}/acme/directory: the reverse proxy must route /acme/ to "
+                       "this server from anywhere") from None
 
 
 def instance_id(db) -> str:

@@ -15,10 +15,9 @@ def discovered(monkeypatch):
 def test_detects_this_server_and_the_actual_proxy(discovered):
     result = discovery.discover(discovered, peer='192.0.2.10', proxied=True)
     suggestions = result['suggestions']
-    assert suggestions['gateway.openvpn_backend']['value'] == 'http://192.0.2.20:8080'
-    assert suggestions['proxy_cidrs']['value'] == ['192.0.2.10/32']
-    assert set(suggestions) == {'gateway.openvpn_backend', 'proxy_cidrs'}
-    assert discovered['gateway']['openvpn_backend'] == ''  # Detection does not save or mutate settings.
+    assert suggestions == {'proxy_cidrs': {'value': ['192.0.2.10/32'], 'source': suggestions['proxy_cidrs']['source']}}
+    assert result['server_ipv4'] == '192.0.2.20'
+    assert discovered['proxy_cidrs'] == ['127.0.0.1/32', '::1/128']  # Detection does not save or mutate settings.
 
 
 def test_does_not_guess_gateway_from_remote_browser_or_public_dns(discovered):

@@ -84,7 +84,7 @@ func TestIPv6LiteralGoesByServerName(t *testing.T) {
 	if len(hello) < 1300 {
 		t.Fatalf("ClientHello of %d bytes: expected one larger than a packet", len(hello))
 	}
-	for _, path := range []string{"gateway", "h2", "h3"} {
+	for _, path := range []string{"h2", "h3"} {
 		for _, c := range []struct {
 			name, role string
 			pieces     [][]byte
@@ -207,7 +207,7 @@ func TestIPv4LiteralGoesByProxiedName(t *testing.T) {
 	byName(t, fx)
 	literal := net.JoinHostPort("192.0.2.1", echoPort)
 	hello := helloBytes(t, "proxied.test")
-	for _, path := range []string{"gateway", "h2", "h3"} {
+	for _, path := range []string{"h2", "h3"} {
 		t.Run(path+"/proxied name", func(t *testing.T) {
 			flow := fx.connect(path, literal, false, "Bearer full:secret", nil)
 			defer flow.close()
@@ -254,7 +254,7 @@ func TestIPv4LiteralGoesByProxiedName(t *testing.T) {
 	}
 	fx = elsewhere(echoPort)
 	direct := echo.Addr().String()
-	for _, path := range []string{"gateway", "h2", "h3"} {
+	for _, path := range []string{"h2", "h3"} {
 		for _, c := range []struct {
 			name    string
 			payload []byte
@@ -295,7 +295,7 @@ func TestIPv4LiteralGoesByProxiedName(t *testing.T) {
 	}()
 	_, port, _ := net.SplitHostPort(banner.Addr().String())
 	fx = elsewhere(port)
-	for _, path := range []string{"gateway", "h2", "h3"} {
+	for _, path := range []string{"h2", "h3"} {
 		t.Run(path+"/server speaks first", func(t *testing.T) {
 			started := time.Now()
 			flow := fx.connect(path, banner.Addr().String(), false, "Bearer full:secret", nil)

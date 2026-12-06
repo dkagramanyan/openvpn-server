@@ -72,8 +72,7 @@ func TestHTTP2AndHTTP3TogetherWithOneCredential(t *testing.T) {
 	defer auth.Close()
 	s := &relayServer{api: auth.URL, client: auth.Client(), slots: make(chan struct{}, 32), recheck: time.Second,
 		policyTTL: time.Second, activity: newActivity("http2+http3"), quota: &flowQuota{maximum: 32}}
-	trusted, _ := parseTrustedProxies("127.0.0.1/32")
-	go serveHTTP2(listener, s, trusted)
+	go serveHTTP2(listener, s)
 
 	dir := t.TempDir()
 	files := &certificateFiles{chain: filepath.Join(dir, "fullchain.pem"), key: filepath.Join(dir, "privkey.pem")}
@@ -349,8 +348,8 @@ func TestLookupsAreSharedAndExpire(t *testing.T) {
 	}
 }
 
-// The relay's own TLS listener: devices reach HTTP/2 without a proxy in front,
-// from any address, with the certificate HTTP/3 uses; anything but h2 is closed.
+// The relay's own TLS listener: devices reach HTTP/2 from any address, with the
+// certificate HTTP/3 uses; anything but h2 is closed.
 func TestHTTP2OverTheRelaysOwnTLS(t *testing.T) {
 	ip := localIP(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -378,8 +377,7 @@ func TestHTTP2OverTheRelaysOwnTLS(t *testing.T) {
 	defer auth.Close()
 	s := &relayServer{api: auth.URL, client: auth.Client(), slots: make(chan struct{}, 32), recheck: time.Second,
 		policyTTL: time.Second, activity: newActivity("http2+http3"), quota: &flowQuota{maximum: 32}}
-	// No trusted proxies: 127.0.0.1 is accepted because the listener is direct, not because it is trusted.
-	go serveHTTP2Context(ctx, tls.NewListener(raw, files.tlsConfig("h2")), s, nil)
+	go serveHTTP2Context(ctx, tls.NewListener(raw, files.tlsConfig("h2")), s)
 
 	tcp, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
 	if err != nil {

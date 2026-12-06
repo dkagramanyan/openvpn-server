@@ -19,14 +19,10 @@ services:
     depends_on:
       relay-policy: {condition: service_healthy}
     environment:
-      # HTTP/2 always serves (through the gateway); HTTP/3 starts by itself
-      # once data/relay-tls/ holds the certificate. Old values http2 / http3 still work.
+      # HTTP/3 (UDP) and HTTP/2 over TLS (TCP) on the same port number, both with the
+      # certificate in data/relay-tls/; each starts serving once the certificate is there.
       RELAY_TRANSPORT: ${APPLE_RELAY_TRANSPORT:-http2+http3}
-      RELAY_HTTP2_BIND: ${APPLE_RELAY_HTTP2_BIND:-:8444}
-      RELAY_TRUSTED_PROXIES: ${APPLE_RELAY_TRUSTED_PROXIES:-127.0.0.1/32 ::1/128}
       RELAY_BIND: ${APPLE_RELAY_BIND:-:8443}
-      # HTTP/2 straight from the devices over TLS (TCP of the same port as HTTP/3's
-      # UDP), with the certificate in data/relay-tls/. "off": HTTP/2 only through the gateway.
       RELAY_HTTP2_TLS_BIND: ${APPLE_RELAY_HTTP2_TLS_BIND:-:8443}
       RELAY_MAX_FLOWS: ${APPLE_RELAY_MAX_FLOWS:-2048}
       RELAY_MAX_FLOWS_PER_CLIENT: ${APPLE_RELAY_MAX_FLOWS_PER_CLIENT:-512}
@@ -38,7 +34,6 @@ services:
       # Networks that take TCP but drop UDP (the router's FakeIP range): UDP to them is
       # refused at once so apps use TCP. "off" refuses none.
       RELAY_UDP_REFUSED: ${APPLE_RELAY_UDP_REFUSED:-198.18.0.0/15}
-      RELAY_NETWORK_CONFIG: /etc/relay-network/proxies.conf
       RELAY_AUTH_URL: ${APPLE_RELAY_AUTH_URL:-http://127.0.0.1:8447/api/relay/authorize}
       # Ask every direct TLS connection for a client certificate (device-bound profiles); "off" never asks.
       RELAY_CLIENT_CERTS: ${APPLE_RELAY_CLIENT_CERTS:-request}
@@ -49,10 +44,9 @@ services:
       # "1": every flow and connection line is logged (no cap per second), plus a
       # progress line per open HTTP/3 connection every 10 s. For a capture; off by default.
       RELAY_DEBUG: ${APPLE_RELAY_DEBUG:-}
-    # The certificate for HTTP/3 and direct HTTP/2 (relay-cert keeps it renewed).
+    # The certificate for HTTP/3 and HTTP/2 (relay-cert keeps it renewed).
     volumes:
       - { type: bind, source: "${APPLE_RELAY_TLS_DIR:-./data/relay-tls}", target: /tls, read_only: true, bind: { create_host_path: false } }
-      - { type: bind, source: ./data/config/network, target: /etc/relay-network, read_only: true, bind: { create_host_path: false } }
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     read_only: true
@@ -61,8 +55,8 @@ services:
     restart: unless-stopped
 
   # The relay's certificate from Let's Encrypt, DNS challenge with the provider's
-  # service account (as the gateway's Traefik does), renewed when due. Idle until
-  # RELAY_CERT_DOMAIN and ACME_EMAIL are set in .env.
+  # service account, renewed when due. Idle until RELAY_CERT_DOMAIN and ACME_EMAIL
+  # are set in .env.
   relay-cert:
     image: goacme/lego:v5.6.0
     entrypoint: [/bin/sh, /app/relay-cert.sh]
@@ -93,12 +87,11 @@ services:
 
   # Signs Apple relay profiles with the relay's Let's Encrypt certificate (data/relay-tls/, kept
   # renewed by relay-cert), so iPhones show them as verified. Listens on loopback only; the UI
-  # calls it at http://127.0.0.1:8085/internal/relay-sign with RELAY_PROFILE_SIGNING_TOKEN.
-  # Start it with: docker compose --profile profile-signing up -d
+  # calls it at http://127.0.0.1:8085/internal/relay-sign with RELAY_PROFILE_SIGNING_TOKEN
+  # (scripts/setup-env.py makes it). Until relay-cert has the certificate it signs nothing.
   profile-signer:
     image: access-signer:local
     build: { context: ., dockerfile: services/signer/Dockerfile }
-    profiles: [profile-signing]
     network_mode: host
     user: "65532:65532"           # the owner of data/relay-tls/ (mode 0600)
     environment:
@@ -201,7 +194,7 @@ services:
       OVPN_RELAY_TRANSPORT: ${APPLE_RELAY_TRANSPORT:-http2+http3}
       OVPN_RELAY_DNS: ${APPLE_RELAY_DNS:-}                  # "1": new relay profiles carry DNS settings (DNS over HTTPS at the relay)
       OVPN_RELAY_REQUIRE_SIGNED: ${OVPN_RELAY_REQUIRE_SIGNED:-true}
-      OVPN_RELAY_SIGNER_URL: ${OVPN_RELAY_SIGNER_URL:-}
+      OVPN_RELAY_SIGNER_URL: ${OVPN_RELAY_SIGNER_URL:-http://127.0.0.1:8085/internal/relay-sign}
       RELAY_PROFILE_SIGNING_TOKEN: ${RELAY_PROFILE_SIGNING_TOKEN:-}
       # OVPN_BACKUP_KEEP: "14"      # daily backup archives to keep in ./backups; 0 = no backups
     volumes:

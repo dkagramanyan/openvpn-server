@@ -35,10 +35,9 @@ up)
         --security-opt no-new-privileges:true --no-healthcheck \
         -e RELAY_CLIENT_CERTS=log -e RELAY_TRANSPORT=http2+http3 -e RELAY_TEST_ORIGIN="https://$HOST:8463" \
         -e RELAY_BIND=:8463 -e RELAY_HTTP2_TLS_BIND=:8463 \
-        -e RELAY_HTTP2_BIND=127.0.0.1:8465 -e RELAY_ADMIN_BIND=127.0.0.1:8466 \
+        -e RELAY_ADMIN_BIND=127.0.0.1:8466 \
         -e RELAY_AUTH_URL=http://127.0.0.1:8447/api/relay/authorize \
-        -e RELAY_NETWORK_CONFIG=/etc/relay-network/proxies.conf \
-        -v "$TLS_DIR:/tls:ro" -v "$PWD/data/config/network:/etc/relay-network:ro" \
+        -v "$TLS_DIR:/tls:ro" \
         access-relay:device-test >/dev/null
     docker run -d --name "$ACME" --network host --read-only --tmpfs /tmp --cap-drop ALL \
         --security-opt no-new-privileges:true \

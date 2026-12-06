@@ -32,7 +32,7 @@ type activityLog struct {
 	limits          map[string]int
 	readiness       func(context.Context) error
 	listening       func() map[string]bool // which client listeners are open
-	addresses       map[string]string      // the address each client listener binds (http3, http2, http2_tls)
+	addresses       map[string]string      // the address each client listener binds (http3, http2)
 	certificate     func() map[string]any  // the TLS certificate in use, or nil
 	clients         map[string]*clientActivity
 	sequence        uint64

@@ -1,4 +1,4 @@
-"""Network settings edited in Settings → Network, and the gateway export.
+"""Network settings edited in Settings → Network.
 
 The settings are private deployment data. They are saved, mode 0600, in
 config/network/settings.conf (ignored by Git), which the OpenVPN entrypoint
@@ -19,33 +19,14 @@ from . import pki
 from .pki import PkiError
 from .settings import settings
 
-EXPORT_VERSION = 2
-RELAY_BACKEND_PORT = 8444
 HOSTNAME = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-UNSAFE = re.compile(r"[\s`{}\\]")   # whitespace and template characters, for values used in Traefik templates
-
-
-class Service(BaseModel):
-    """An additional website routed by the gateway."""
-    name: str
-    host: str
-    url: str
-    public: bool = False
-    paths: list[str] = Field(default_factory=list, max_length=100)
-    insecure_tls: bool = False
 
 
 class Gateway(BaseModel):
-    """What the Traefik gateway needs to know; exported as network.private.json."""
+    """The public website as the reverse proxy serves it."""
     domain: str = ""
-    openvpn_host: str = ""        # the website, e.g. openvpn.example.com: one-time links and enrolment
-    openvpn_backend: str = ""     # this server's web UI as the gateway reaches it, e.g. http://192.0.2.20:8080
-    relay_host: str = ""
-    relay_backend: str = ""       # this server's relay listener, e.g. 192.0.2.20:8444
-    relay_public_url: str = ""
+    openvpn_host: str = ""        # the website, e.g. access.example.com: one-time links and enrolment
     trusted_cidrs: list[str] = Field(default_factory=list, max_length=100)   # admin pages + 3x-ui through the proxy; empty: links only
-    replace_services: bool = False
-    services: list[Service] = Field(default_factory=list, max_length=100)
 
 
 class NetworkSettings(BaseModel):
@@ -77,24 +58,6 @@ def cidrs(values: list[str], *, ipv4: bool = False) -> list[str]:
     return list(dict.fromkeys(str(net) for net in networks))
 
 
-def host_port(value: str) -> str:
-    host, _, port = value.rpartition(":")
-    if not host or not port.isdigit() or not 1 <= int(port) <= 65535 or re.search(r"[\s`{}\\/@?#]", host):
-        raise PkiError("Enter an address and port, such as 192.0.2.20:8444")
-    return f"{host}:{int(port)}"
-
-
-def backend_url(value: str) -> str:
-    try:
-        url = urlsplit(value)
-        if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password or UNSAFE.search(value):
-            raise ValueError
-        _ = url.port
-    except ValueError:
-        raise PkiError("Enter an HTTP(S) address without credentials, such as http://192.0.2.20:8080") from None
-    return value
-
-
 def is_ip(value: str) -> bool:
     try:
         ipaddress.ip_address(value)
@@ -115,19 +78,15 @@ def url_host(url: str) -> str:
 # -- reading -----------------------------------------------------------------------
 def with_defaults(data: dict, db=None) -> dict:
     """Fill empty gateway fields from what is already configured elsewhere."""
-    from . import relay, relay_services
+    from . import relay
 
     gateway = data["gateway"]
-    relay_url = relay.get_settings(db)["url"] if db is not None else ""
-    if relay_url:
-        gateway["relay_public_url"] = relay_url
-    gateway["relay_host"] = gateway["relay_host"] or url_host(relay_url)
-    gateway["openvpn_host"] = (gateway["openvpn_host"] or url_host(settings.profile_base_url)
-                               or url_host(relay_services.signing_config(db)["url"]))
+    relay_host = url_host(relay.get_settings(db)["url"]) if db is not None else ""
+    gateway["openvpn_host"] = gateway["openvpn_host"] or url_host(settings.profile_base_url)
     if not gateway["domain"]:
         # Only drop a familiar service prefix; never guess a registrable domain.
-        if gateway["relay_host"]:
-            gateway["domain"] = gateway["relay_host"].removeprefix("relay.")
+        if relay_host:
+            gateway["domain"] = relay_host.removeprefix("relay.")
         elif gateway["openvpn_host"].startswith(("openvpn.", "vpn.")):
             gateway["domain"] = gateway["openvpn_host"].split(".", 1)[1]
         else:
@@ -139,10 +98,6 @@ def with_defaults(data: dict, db=None) -> dict:
                 pass
     if not gateway["openvpn_host"] and gateway["domain"]:
         gateway["openvpn_host"] = "openvpn." + gateway["domain"]
-    if not gateway["relay_backend"] and gateway["openvpn_backend"]:
-        backend = urlsplit(gateway["openvpn_backend"]).hostname
-        if backend:
-            gateway["relay_backend"] = (f"[{backend}]" if ":" in backend else backend) + f":{RELAY_BACKEND_PORT}"
     return data
 
 
@@ -226,38 +181,10 @@ def validate_addressing(data: dict) -> None:
 
 
 def validate_gateway(gateway: dict) -> None:
-    for key in ("domain", "openvpn_host", "relay_host"):
+    for key in ("domain", "openvpn_host"):
         if gateway[key]:
             gateway[key] = hostname(gateway[key])
-    if gateway["openvpn_backend"]:
-        try:
-            gateway["openvpn_backend"] = backend_url(gateway["openvpn_backend"])
-        except PkiError:
-            raise PkiError("VPN server web address: enter an HTTP(S) URL with the web UI port, "
-                           "such as http://192.0.2.20:8080") from None
-    if gateway["relay_backend"]:
-        try:
-            gateway["relay_backend"] = host_port(gateway["relay_backend"])
-        except PkiError:
-            raise PkiError("Relay backend: enter this server's address and relay port, such as 192.0.2.20:8444") from None
-    if gateway["relay_public_url"]:
-        from . import relay
-        gateway["relay_public_url"] = relay.validate_url(gateway["relay_public_url"])
     gateway["trusted_cidrs"] = cidrs(gateway["trusted_cidrs"])
-    reserved = {gateway["openvpn_host"], "dashboard." + gateway["domain"]}
-    names = set()
-    for service in gateway["services"]:
-        if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", service["name"]) or service["name"] in names:
-            raise PkiError("Give each service a unique lowercase name")
-        names.add(service["name"])
-        service["host"] = hostname(service["host"])
-        service["url"] = backend_url(service["url"])
-        if service["host"] in reserved:
-            raise PkiError("Additional services cannot use the OpenVPN website or dashboard hostname")
-        if any(not path.startswith("/") or UNSAFE.search(path) for path in service["paths"]):
-            raise PkiError("Service paths must start with / and contain no whitespace or template characters")
-    if gateway["services"]:
-        gateway["replace_services"] = True
 
 
 def validate(body: NetworkSettings) -> dict:
@@ -289,12 +216,10 @@ def server_conf_lines(data: dict) -> list[str]:
     return lines
 
 
-def write_private(path, text: str, owner: int | None = None) -> None:
+def write_private(path, text: str) -> None:
     temp = path.with_suffix(".tmp")
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     os.fchmod(fd, 0o600)
-    if owner is not None and os.geteuid() == 0:
-        os.fchown(fd, owner, owner)
     with os.fdopen(fd, "w") as stream:
         stream.write(text)
     temp.replace(path)
@@ -312,26 +237,7 @@ def save_settings(body: NetworkSettings) -> dict:
         pki.write_config("server", "\n".join(server_conf_lines(data)) + "\n")
         settings.server_conf.chmod(0o600)
         write_private(path, "".join(f"{key}={value}\n" for key, value in fields.items()))
-        # The relay runs as UID 65532 and gets only the proxy trust, not the service inventory.
-        write_private(path.with_name("proxies.conf"), "PROXY_CIDRS=" + " ".join(data["proxy_cidrs"]) + "\n", owner=65532)
     return {"settings": data, "restart_required": True}
-
-
-# -- gateway export -----------------------------------------------------------------
-def export_gateway(db=None) -> dict:
-    """network.private.json for `./manage setup --network-file` on the Traefik gateway."""
-    gateway = get_settings(db)["gateway"]
-    required = {"domain": "Domain", "openvpn_host": "Website hostname", "openvpn_backend": "VPN server web address"}
-    missing = [label for key, label in required.items() if not gateway[key]]
-    if missing:
-        raise PkiError("Complete these settings before downloading the gateway file: " + ", ".join(missing))
-    return {"version": EXPORT_VERSION,
-            **{key: gateway[key] for key in ("domain", "openvpn_host", "openvpn_backend", "relay_host",
-                                             "relay_backend", "relay_public_url", "trusted_cidrs")},
-            # No guest portal any more: the gateway's import still expects these keys.
-            "portal_listener": "", "guest_links": [],
-            # None keeps the gateway's existing additional services.
-            "services": gateway["services"] if gateway["replace_services"] else None}
 
 
 class NetworkProxyHeaders:

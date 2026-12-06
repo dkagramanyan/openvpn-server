@@ -11,7 +11,7 @@ import (
 	"sync"
 )
 
-// The relay asks every direct TLS connection for a client certificate and never
+// The relay asks every TLS connection for a client certificate and never
 // checks it in the handshake: a device-bound profile presents the identity the
 // phone made over ACME, an older profile presents none. TLS still proves that the
 // device holds the key (CertificateVerify); which certificate belongs to which
@@ -47,7 +47,7 @@ func withConnectionDevice(ctx context.Context, state *tls.ConnectionState) conte
 }
 
 // requestDevice: the device of the TLS connection a request arrived on, from the
-// handshake only, never from a header. Behind the trusted proxy there is none.
+// handshake only, never from a header.
 func requestDevice(r *http.Request) string {
 	if device, ok := r.Context().Value(deviceKey{}).(string); ok {
 		return device

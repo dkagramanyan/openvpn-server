@@ -1,7 +1,7 @@
 #!/bin/sh
 # relay-cert.sh: the Apple relay's certificate, from Let's Encrypt with a DNS-01
-# challenge at the DNS provider (the same service account the gateway's Traefik
-# uses), renewed when due. Runs in the relay-cert container (lego's image).
+# challenge at the DNS provider, renewed when due. The relay and the profile
+# signer read the files it leaves. Runs in the relay-cert container (lego's image).
 #
 #   relay-cert.sh   check twice a day; get or renew the certificate
 #   As lego's deploy hook (LEGO_HOOK_CERT_PATH set): keep the new files.

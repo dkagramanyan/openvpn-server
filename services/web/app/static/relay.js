@@ -123,9 +123,8 @@ function relayPorts(status) {
   const state = up => up ? 'open' : 'closed';
   return [
     `HTTP/3: UDP ${port(at.http3) || '?'} ${state(open.http3)}`,
-    port(at.http2_tls) ? `HTTP/2 with TLS: TCP ${port(at.http2_tls)} ${state(open.http2_direct)}` : null,
-    port(at.http2) ? `HTTP/2 without TLS, for a proxy: TCP ${port(at.http2)}` : null,
-  ].filter(Boolean);
+    `HTTP/2: TCP ${port(at.http2) || '?'} ${state(open.http2)}`,
+  ];
 }
 function relayButton(c, small = false, onError = null) {
   return h('button', { class: 'btn' + (small ? ' sm' : ''), disabled: !c.relay_available,

@@ -48,7 +48,6 @@ type relayServer struct {
 	h3Idle           time.Duration // tests: QUIC's idle timeout
 	quicPacket       int           // QUIC packet size at the start; 0: quic-go's 1280 (http3.go)
 	quicFixed        bool          // no path MTU discovery: packets stay at that size
-	proxyConfig      string
 	udpRefused       []netip.Prefix
 	proxied          []netip.Prefix // the LAN router's proxy range (FakeIP): sni.go
 }
@@ -462,10 +461,9 @@ func main() {
 		}
 	}
 	handler := &relayServer{
-		udpRefused:  udpRefused,
-		proxied:     udpRefused, // the range that takes TCP only is the one the router proxies
-		proxyConfig: os.Getenv("RELAY_NETWORK_CONFIG"),
-		api:         env("RELAY_AUTH_URL", "http://127.0.0.1:8447/api/relay/authorize"),
+		udpRefused: udpRefused,
+		proxied:    udpRefused, // the range that takes TCP only is the one the router proxies
+		api:        env("RELAY_AUTH_URL", "http://127.0.0.1:8447/api/relay/authorize"),
 		client: &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		slots: make(chan struct{}, maximum), recheck: 5 * time.Second, policyTTL: time.Second, policyGrace: time.Minute,
@@ -483,6 +481,15 @@ func main() {
 		log.Fatal("RELAY_TRANSPORT must be http2, http3 or http2+http3")
 	}
 	useHTTP2, useHTTP3 := mode != "http3", mode != "http2"
+	// HTTP/2 over TLS with the relay's own certificate, on the same port number
+	// as HTTP/3's UDP one. "off" serves HTTP/3 only.
+	http2Bind := env("RELAY_HTTP2_TLS_BIND", ":8443")
+	if http2Bind == "off" {
+		if !useHTTP3 {
+			log.Fatal("RELAY_TRANSPORT=http2 needs RELAY_HTTP2_TLS_BIND (it is off)")
+		}
+		useHTTP2 = false
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	handler.activity = newActivity(mode)
@@ -498,18 +505,17 @@ func main() {
 	// opens before the listeners, and waitForPolicy polls only once a second,
 	// so without the second condition a check could pass before the relay
 	// accepts connections.
-	var http2Up, http2Direct, http3Up atomic.Bool
+	var http2Up, http3Up atomic.Bool
 	handler.activity.listening = func() map[string]bool {
-		return map[string]bool{"http2": http2Up.Load() || http2Direct.Load(), "http2_direct": http2Direct.Load(), "http3": http3Up.Load()}
+		return map[string]bool{"http2": http2Up.Load(), "http3": http3Up.Load()}
 	}
 	// For the status page: where each client listener binds (UDP for HTTP/3, TCP for HTTP/2).
-	handler.activity.addresses = map[string]string{"http3": env("RELAY_BIND", ":8443"), "http2": env("RELAY_HTTP2_BIND", ":8444"),
-		"http2_tls": env("RELAY_HTTP2_TLS_BIND", "off")}
-	// One certificate for HTTP/3 and the direct HTTP/2 listener, reloaded within 30 s when renewed.
+	handler.activity.addresses = map[string]string{"http3": env("RELAY_BIND", ":8443"), "http2": http2Bind}
+	// One certificate for HTTP/3 and HTTP/2, reloaded within 30 s when renewed.
 	files := &certificateFiles{chain: "/tls/fullchain.pem", key: "/tls/privkey.pem"}
 	handler.activity.certificate = files.details
 	handler.activity.readiness = func(ctx context.Context) error {
-		if !http2Up.Load() && !http2Direct.Load() && !http3Up.Load() {
+		if !http2Up.Load() && !http3Up.Load() {
 			return errAuthUnavailable
 		}
 		return handler.checkReadiness(ctx)
@@ -528,7 +534,7 @@ func main() {
 	failed := make(chan error, 2)
 	var listeners sync.WaitGroup
 	if useHTTP3 {
-		if mode == "http3" {
+		if !useHTTP2 {
 			if _, err := files.get(); err != nil {
 				log.Fatalf("HTTP/3 TLS setup required: put fullchain.pem and privkey.pem in APPLE_RELAY_TLS_DIR, readable by UID 65532: %v", err)
 			}
@@ -560,54 +566,33 @@ func main() {
 		if !strings.Contains(os.Getenv("GODEBUG"), "http2xconnect=1") {
 			log.Fatal("HTTP/2 relay requires GODEBUG=http2xconnect=1 (set by the Docker image)")
 		}
-		trusted, err := parseTrustedProxies(env("RELAY_TRUSTED_PROXIES", "127.0.0.1/32 ::1/128"))
-		if err != nil {
-			log.Fatal(err)
+		if _, err := files.get(); err != nil {
+			log.Printf("HTTP/2 over TLS on %s is waiting for /tls/fullchain.pem and /tls/privkey.pem (readable by UID 65532): %v", http2Bind, err)
 		}
-		listener, err := net.Listen("tcp", env("RELAY_HTTP2_BIND", ":8444"))
-		if err != nil {
-			log.Fatal(err)
-		}
-		http2Up.Store(true)
-		log.Printf("Apple Network Relay HTTP/2 backend listening on %s; TLS terminates at the trusted proxy", listener.Addr())
 		listeners.Add(1)
 		go func() {
 			defer listeners.Done()
-			if err := serveHTTP2Context(ctx, listener, handler, trusted); err != nil && ctx.Err() == nil {
-				failed <- err
+			// Like HTTP/3, a fault here (the port taken by another process, for
+			// example) never stops the relay: retry every 30 s.
+			for {
+				listener, err := net.Listen("tcp", http2Bind)
+				if err == nil {
+					http2Up.Store(true)
+					log.Printf("Apple Network Relay HTTP/2 listening on %s (TLS, the relay's own certificate)", listener.Addr())
+					err = serveHTTP2Context(ctx, tls.NewListener(listener, files.tlsConfig("h2")), handler)
+					http2Up.Store(false)
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				log.Printf("HTTP/2 over TLS on %s stopped, retrying in 30 s: %v", http2Bind, err)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(30 * time.Second):
+				}
 			}
 		}()
-		// HTTP/2 straight from the devices, over TLS with the relay's own certificate
-		// (the same TCP port number as HTTP/3's UDP one). "off" leaves it to the proxy.
-		if bind := env("RELAY_HTTP2_TLS_BIND", "off"); bind != "off" {
-			if _, err := files.get(); err != nil {
-				log.Printf("HTTP/2 over TLS on %s is waiting for /tls/fullchain.pem and /tls/privkey.pem (readable by UID 65532): %v", bind, err)
-			}
-			listeners.Add(1)
-			go func() {
-				defer listeners.Done()
-				// Like HTTP/3, a fault here (the port taken by a proxy on the same host,
-				// for example) never stops the gateway's backend: retry every 30 s.
-				for {
-					direct, err := net.Listen("tcp", bind)
-					if err == nil {
-						http2Direct.Store(true)
-						log.Printf("Apple Network Relay HTTP/2 listening on %s (TLS, the relay's own certificate)", direct.Addr())
-						err = serveHTTP2Context(ctx, tls.NewListener(direct, files.tlsConfig("h2")), handler, nil)
-						http2Direct.Store(false)
-					}
-					if ctx.Err() != nil {
-						return
-					}
-					log.Printf("HTTP/2 over TLS on %s stopped, retrying in 30 s: %v", bind, err)
-					select {
-					case <-ctx.Done():
-						return
-					case <-time.After(30 * time.Second):
-					}
-				}
-			}()
-		}
 	}
 	select {
 	case err := <-failed:

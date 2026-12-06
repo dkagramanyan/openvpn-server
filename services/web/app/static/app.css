@@ -497,9 +497,6 @@ dialog.modal .m-f { padding: 0 18px 16px; display: flex; gap: 8px; justify-conte
 .settings-section > p { margin: 0; }
 .notice, .detection-status { border-radius: 8px; padding: 12px 14px; background: var(--surface-2); border: 1px solid var(--border); overflow-wrap: anywhere; }
 .notice p:last-child, .detection-status p:last-child { margin-bottom: 0; }
-.setup-steps { display: flex; flex-direction: column; gap: 12px; margin: 0; padding-left: 24px; }
-.setup-steps li { padding-left: 4px; }
-.service-editor { display: flex; flex-direction: column; gap: 14px; padding: 14px; border: 1px solid var(--border); border-radius: 8px; }
 .download-help { max-width: 640px; margin: 40px auto; padding: 20px; }
 @media (max-width: 600px) {
   .settings-section { padding: 14px; }

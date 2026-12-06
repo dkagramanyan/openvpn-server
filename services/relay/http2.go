@@ -3,14 +3,11 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
 	"net/netip"
-	"os"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,41 +17,14 @@ import (
 	"golang.org/x/net/http2"
 )
 
-func parseTrustedProxies(value string) ([]netip.Prefix, error) {
-	var prefixes []netip.Prefix
-	for _, cidr := range strings.Fields(strings.ReplaceAll(value, ",", " ")) {
-		prefix, err := netip.ParsePrefix(cidr)
-		if err != nil || prefix.Bits() == 0 {
-			return nil, fmt.Errorf("invalid trusted proxy CIDR %q; use specific proxy addresses", cidr)
-		}
-		prefixes = append(prefixes, prefix.Masked())
-	}
-	if len(prefixes) == 0 {
-		return nil, fmt.Errorf("at least one trusted proxy CIDR is required")
-	}
-	return prefixes, nil
+// The relay serves HTTP/2 over its own TLS: callers wrap the listener with
+// tls.NewListener, and every TCP peer is accepted. A plain listener (tests)
+// serves cleartext HTTP/2.
+func serveHTTP2(listener net.Listener, handler http.Handler) error {
+	return serveHTTP2Context(context.Background(), listener, handler)
 }
 
-func trustedProxy(remote string, prefixes []netip.Prefix) bool {
-	address, err := netip.ParseAddrPort(remote)
-	if err != nil {
-		return false
-	}
-	for _, prefix := range prefixes {
-		if prefix.Contains(address.Addr().Unmap()) {
-			return true
-		}
-	}
-	return false
-}
-
-// Traefik terminates TLS and forwards HTTP/2 bytes unchanged. Check the actual
-// TCP peer before accepting bytes; forwarded headers never grant proxy trust.
-func serveHTTP2(listener net.Listener, handler http.Handler, trusted []netip.Prefix) error {
-	return serveHTTP2Context(context.Background(), listener, handler, trusted)
-}
-
-func serveHTTP2Context(ctx context.Context, listener net.Listener, handler http.Handler, trusted []netip.Prefix) error {
+func serveHTTP2Context(ctx context.Context, listener net.Listener, handler http.Handler) error {
 	server := &http2.Server{MaxConcurrentStreams: 256, IdleTimeout: 90 * time.Second,
 		ReadIdleTimeout: 10 * time.Second, PingTimeout: 5 * time.Second, WriteByteTimeout: 15 * time.Second,
 		// An upload cannot go faster than its stream window per round trip:
@@ -65,10 +35,6 @@ func serveHTTP2Context(ctx context.Context, listener net.Listener, handler http.
 	protocolLogs := &transportLog{}
 	maxConnections := 128
 	var activity *activityLog
-	via := "gateway" // the peer is the trusted proxy
-	if trusted == nil {
-		via = ""
-	}
 	if relay, ok := handler.(*relayServer); ok {
 		protocolLogs.metrics = relay.metrics
 		activity = relay.activity
@@ -86,8 +52,8 @@ func serveHTTP2Context(ctx context.Context, listener net.Listener, handler http.
 		}
 	}
 	base := &http.Server{ErrorLog: log.New(protocolLogs, "", 0), MaxHeaderBytes: 8192, ReadHeaderTimeout: 10 * time.Second}
-	// Register HTTP/2's shutdown hook even though Traefik supplies plain TCP
-	// connections. It sends GOAWAY so clients know to open a new connection.
+	// Register HTTP/2's shutdown hook even though ServeConn takes the connections
+	// directly. It sends GOAWAY so clients know to open a new connection.
 	if err := http2.ConfigureServer(base, server); err != nil {
 		return err
 	}
@@ -130,18 +96,6 @@ func serveHTTP2Context(ctx context.Context, listener net.Listener, handler http.
 		if err != nil {
 			return err
 		}
-		// trusted == nil: devices connect directly over TLS (the relay's own
-		// listener), so every source is accepted; behind a proxy only the proxy is.
-		if trusted != nil {
-			currentTrust := trusted
-			if relay, ok := handler.(*relayServer); ok && relay.proxyConfig != "" {
-				currentTrust = networkProxyTrust(relay.proxyConfig, trusted)
-			}
-			if !trustedProxy(conn.RemoteAddr().String(), currentTrust) {
-				conn.Close()
-				continue
-			}
-		}
 		select {
 		case connections <- struct{}{}:
 			mu.Lock()
@@ -151,7 +105,7 @@ func serveHTTP2Context(ctx context.Context, listener net.Listener, handler http.
 			go func() {
 				defer workers.Done()
 				opts := &http2.ServeConnOpts{Handler: handler, BaseConfig: base}
-				entry := activity.newConn(ctx, "http2", via, conn.RemoteAddr().String())
+				entry := activity.newConn(ctx, "http2", conn.RemoteAddr().String())
 				opts.Context = context.WithValue(context.Background(), connKey{}, entry)
 				defer func() {
 					conn.Close()
@@ -383,25 +337,4 @@ relay:
 	for range datagrams {
 	}
 	<-done
-}
-
-// Reload private UI settings for new connections; malformed saved data denies access.
-func networkProxyTrust(path string, fallback []netip.Prefix) []netip.Prefix {
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return fallback
-	}
-	if err != nil {
-		return nil
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		if value, ok := strings.CutPrefix(line, "PROXY_CIDRS="); ok {
-			prefixes, err := parseTrustedProxies(value)
-			if err == nil {
-				return prefixes
-			}
-			return nil
-		}
-	}
-	return nil
 }

@@ -1,8 +1,7 @@
-"""Private CMS signer for Apple relay profiles, with a Let's Encrypt identity: a PEM pair
-(the relay's certificate from relay-cert) or Traefik's ACME store."""
+"""Private CMS signer for Apple relay profiles, with the relay's Let's Encrypt certificate:
+the PEM pair (full chain, key) that relay-cert keeps renewed in data/relay-tls/."""
 from __future__ import annotations
 
-import base64
 import hashlib
 import hmac
 import json
@@ -28,13 +27,11 @@ def openssl(*args, data=None):
 
 
 class Signer:
-    def __init__(self, acme, hostname, relay_url, token, acme_directory="", cert="", key=""):
+    def __init__(self, hostname, relay_url, token, acme_directory="", cert="/tls/fullchain.pem", key="/tls/privkey.pem"):
         if len(token) < 32:
             raise ValueError("PROFILE_SIGNER_TOKEN must contain at least 32 characters")
-        self.acme, self.hostname, self.relay_url, self.token = Path(acme), hostname, relay_url.rstrip("/"), token
-        # A PEM pair (full chain, key), e.g. the relay's certificate from relay-cert, instead of
-        # Traefik's ACME store.
-        self.pem = (Path(cert), Path(key)) if cert and key else None
+        self.hostname, self.relay_url, self.token = hostname, relay_url.rstrip("/"), token
+        self.pem = (Path(cert), Path(key))
         # Device-bound profiles (OpenVPN server 2.10) fetch their identity here; empty = not signed.
         self.acme_directory = acme_directory
         self.lock = threading.Lock()
@@ -43,8 +40,10 @@ class Signer:
 
     def identity(self):
         with self.lock:
-            files = self.pem or (self.acme,)
-            signature = tuple((st.st_ino, st.st_mtime_ns, st.st_size) for st in (f.stat() for f in files))
+            try:
+                signature = tuple((st.st_ino, st.st_mtime_ns, st.st_size) for st in (f.stat() for f in self.pem))
+            except FileNotFoundError:
+                raise ValueError("No certificate yet: relay-cert has not written data/relay-tls/") from None
             if (self.cached and self.cached[0] == signature and time.monotonic() < self.cached[1]
                     and self.cached[4]["expires_at"] > time.time()):
                 return self.cached[2:]
@@ -80,22 +79,7 @@ class Signer:
 
     def pairs(self):
         """(full chain, key) PEM pairs that may hold the signing identity."""
-        if self.pem:
-            return [(self.pem[0].read_bytes(), self.pem[1].read_bytes())]
-        pairs = []
-        for resolver in json.loads(self.acme.read_text()).values():
-            if not isinstance(resolver, dict):
-                continue
-            for entry in resolver.get("Certificates") or []:
-                domain = entry.get("domain") or {}
-                names = [domain.get("main", ""), *(domain.get("sans") or [])]
-                if not any(n == self.hostname or n.startswith("*.") and self.hostname.partition(".")[2] == n[2:] for n in names):
-                    continue
-                try:
-                    pairs.append((base64.b64decode(entry["certificate"], validate=True), base64.b64decode(entry["key"], validate=True)))
-                except (KeyError, ValueError):
-                    continue
-        return pairs
+        return [(self.pem[0].read_bytes(), self.pem[1].read_bytes())]
 
     def sign(self, content):
         if len(content) > MAX_PROFILE:
@@ -232,13 +216,12 @@ class SigningServer(ThreadingHTTPServer):
 
 
 def main():
-    signer = Signer(os.environ.get("PROFILE_SIGNER_ACME", "/letsencrypt/acme.json"),
-                    os.environ.get("PROFILE_SIGNER_HOSTNAME", ""),
+    signer = Signer(os.environ.get("PROFILE_SIGNER_HOSTNAME", ""),
                     os.environ.get("PROFILE_SIGNER_RELAY_URL", ""),
                     os.environ.get("PROFILE_SIGNER_TOKEN", ""),
                     os.environ.get("PROFILE_SIGNER_ACME_DIRECTORY", ""),
-                    os.environ.get("PROFILE_SIGNER_CERT", ""),
-                    os.environ.get("PROFILE_SIGNER_KEY", ""))
+                    os.environ.get("PROFILE_SIGNER_CERT", "/tls/fullchain.pem"),
+                    os.environ.get("PROFILE_SIGNER_KEY", "/tls/privkey.pem"))
     host, _, port = os.environ.get("PROFILE_SIGNER_LISTEN", "0.0.0.0:8085").rpartition(":")
     server = SigningServer((host.strip("[]"), int(port)), handler(signer))
     print(f"Relay profile signer listening on {host}:{port}; certificate keys stay on this host", flush=True)

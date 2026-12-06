@@ -62,7 +62,7 @@ func TestClientCertificatesAreLogged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go serveHTTP2Context(ctx, tls.NewListener(raw, files.tlsConfig("h2")), s, nil)
+	go serveHTTP2Context(ctx, tls.NewListener(raw, files.tlsConfig("h2")), s)
 	free, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +158,7 @@ func TestDeviceComesFromTheHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go serveHTTP2Context(ctx, tls.NewListener(raw, files.tlsConfig("h2")), s, nil)
+	go serveHTTP2Context(ctx, tls.NewListener(raw, files.tlsConfig("h2")), s)
 	free, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

@@ -49,7 +49,8 @@ class Settings:
             raise ValueError("OVPN_RELAY_TRANSPORT must be http2, http3 or http2+http3")
         # Relay profiles also carry DNS settings: the phone's own lookups go to the relay (DNS over HTTPS).
         self.relay_dns = _env("OVPN_RELAY_DNS", "").strip().lower() in ("1", "true")
-        self.relay_signer_url = _env("OVPN_RELAY_SIGNER_URL", "").strip()
+        # The profile signer of this server (docker-compose.yml, profile-signer).
+        self.relay_signer_url = _env("OVPN_RELAY_SIGNER_URL", "http://127.0.0.1:8085/internal/relay-sign").strip()
         self.relay_signing_required = _env("OVPN_RELAY_REQUIRE_SIGNED", "true").lower() not in ("0", "false")
         self.relay_signer_token = _env("RELAY_PROFILE_SIGNING_TOKEN", "").strip()
         # Daily backup archives (PKI, profiles, configuration, database); keep 0 turns them off.

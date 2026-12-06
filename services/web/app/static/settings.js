@@ -3,17 +3,16 @@
    action bar with what is unsaved and what applying it takes, password, appearance. */
 
 /* --------------------------------------------------------------- network */
-// One form behind four panes (addresses, relay, VPN network, gateway): everything the
-// clients and the gateway (the reverse proxy in front of this server) need to know, saved with one request. `saved` is
+// One form behind four panes (addresses, relay, VPN network, reverse proxy): everything the
+// clients and the reverse proxy in front of this server need, saved with one request. `saved` is
 // GET /api/network/settings, `relay` GET /api/relay/settings and `general` GET /api/settings.
 // The form keeps what was last saved, so it can tell which panes have unsaved changes and
-// what applying them takes: a VPN restart, the gateway file, or nothing more.
+// what applying them takes: a VPN restart, or nothing more.
 function networkForm(saved, relay, general) {
   const gw = saved.gateway;
   const listText = list => (list || []).join(', ');
   const parseList = value => value.split(/[\s,]+/).filter(Boolean);
   const text = (value, attrs = {}) => h('input', { class: 'input', value: value || '', autocomplete: 'off', spellcheck: 'false', ...attrs });
-  const hostOf = url => { try { return new URL(url).hostname; } catch (_) { return ''; } };
   const group = (title, help, ...children) =>
     h('section', { class: 'settings-section' }, title ? h('h3', null, title) : null, help ? h('p', { class: 'small muted' }, help) : null, ...children);
   const more = (summary, ...children) => h('details', { class: 'settings-details' }, h('summary', null, summary), h('div', { class: 'form' }, ...children));
@@ -30,9 +29,7 @@ function networkForm(saved, relay, general) {
   const relayDevices = h('input', { type: 'checkbox', checked: !!relay.devices });
   const relayLimit = text(relay.device_limit || 2, { type: 'number', min: 1, max: 100 });
   const relayInactive = text(String(relay.inactive_days ?? 30), { type: 'number', min: 0, max: 365 });
-  const relayURL = text(relay.url || gw.relay_public_url);
-  const backend = text(gw.openvpn_backend, { placeholder: 'http://192.0.2.20:8080' });
-  const relayBackend = text(gw.relay_backend);
+  const relayURL = text(relay.url);
   const proxies = text(listText(saved.proxy_cidrs));
   const trusted = text(listText(gw.trusted_cidrs), { placeholder: 'e.g. 192.168.1.0/24, 10.8.0.0/24' });
   const vpn = {
@@ -40,15 +37,11 @@ function networkForm(saved, relay, general) {
     pool_first: text(saved.pool_first), pool_last: text(saved.pool_last),
     dns_servers: text(listText(saved.dns_servers)), routes: text(listText(saved.routes)),
   };
-  const services = serviceEditor(gw);
 
   // An empty field means "the usual value", shown as its placeholder.
   const defaults = () => {
-    const d = domain.value.trim(), backendHost = hostOf(backend.value.trim());
-    return {
-      website: d ? 'openvpn.' + d : '', vpnHost: d, relayURL: d ? `https://${d}:8443` : '',
-      relayBackend: backendHost ? `${backendHost.includes(':') ? `[${backendHost}]` : backendHost}:8444` : '',
-    };
+    const d = domain.value.trim();
+    return { website: d ? 'openvpn.' + d : '', vpnHost: d, relayURL: d ? `https://${d}:8443` : '' };
   };
   const value = (input, fallback) => input.value.trim() || fallback || '';
   const refresh = () => {
@@ -56,16 +49,14 @@ function networkForm(saved, relay, general) {
     website.placeholder = d.website || 'openvpn.example.com';
     vpnHost.placeholder = d.vpnHost || 'vpn.example.com';
     relayURL.placeholder = d.relayURL || 'https://example.com:8443';
-    relayBackend.placeholder = d.relayBackend || '192.0.2.20:8444';
   };
-  [domain, website, backend].forEach(input => input.addEventListener('input', refresh));
+  [domain, website].forEach(input => input.addEventListener('input', refresh));
 
   /* -- the relay's listeners and certificate --------------------------------- */
   const relayStatus = h('div', { class: 'status-list', role: 'status' }, h('div', { class: 'small muted' }, 'Asking the relay…'));
   const statusRow = (ok, label, detail) => h('div', { class: 'status-row ' + (ok === null ? 'unknown' : ok ? 'ok' : 'bad') },
     h('span', { class: 'status-dot' + (ok ? ' on' : '') }), h('strong', null, label), detail ? h('span', { class: 'small muted' }, detail) : null);
   api('/api/relay/status').then(status => {
-    // Older relays report one "transport" and no "transports".
     const open = status.transports || {};
     const rows = [];
     if (!status.ready) rows.push(statusRow(false, 'Relay not reachable', 'its listeners cannot be checked now'));
@@ -73,8 +64,8 @@ function networkForm(saved, relay, general) {
       const at = status.addresses || {};
       const port = bind => bind && bind !== 'off' ? bind.replace(/^.*:/, '') : '?';
       rows.push(statusRow(!!open.http3, `HTTP/3 (UDP ${port(at.http3)})`, open.http3 ? 'open: devices use it first' : 'closed: devices use HTTP/2'));
-      rows.push(statusRow(!!open.http2, `HTTP/2 (TCP ${open.http2_direct ? port(at.http2_tls) : port(at.http2)})`, !open.http2 ? 'closed' : open.http2_direct ? 'open on this server (TLS here): the fallback' : 'open without TLS, behind a proxy: the fallback'));
-      rows.push(statusRow(null, 'Router', `forward UDP ${port(at.http3)}` + (open.http2_direct ? ` and TCP ${port(at.http2_tls)}` : '') + ' to this server'));
+      rows.push(statusRow(!!open.http2, `HTTP/2 (TCP ${port(at.http2)})`, open.http2 ? 'open: the fallback' : 'closed'));
+      rows.push(statusRow(null, 'Router', `forward UDP ${port(at.http3)} and TCP ${port(at.http2)} to this server`));
     }
     const tls = status.tls;
     if (tls && tls.not_after) {
@@ -97,12 +88,7 @@ function networkForm(saved, relay, general) {
       pool_first: vpn.pool_first.value.trim(), pool_last: vpn.pool_last.value.trim(),
       dns_servers: parseList(vpn.dns_servers.value), routes: parseList(vpn.routes.value),
       proxy_cidrs: parseList(proxies.value),
-      gateway: {
-        domain: domain.value.trim(), openvpn_host: websiteHost, openvpn_backend: backend.value.trim(),
-        relay_host: hostOf(relayOrigin), relay_backend: value(relayBackend, d.relayBackend), relay_public_url: relayOrigin,
-        trusted_cidrs: parseList(trusted.value),
-        ...services.collect(),
-      },
+      gateway: { domain: domain.value.trim(), openvpn_host: websiteHost, trusted_cidrs: parseList(trusted.value) },
       relay: { enabled: relayEnabled.checked, url: relayOrigin, devices: relayDevices.checked, device_limit: Number(relayLimit.value) || 2,
                inactive_days: relayInactive.value.trim() === '' ? 30 : Number(relayInactive.value) },
       remote: profileHost ? { host: profileHost, ports: Object.fromEntries(vpnPorts.map(p => [p.proto, Number(p.input.value)])) } : null,
@@ -110,26 +96,22 @@ function networkForm(saved, relay, general) {
   };
 
   /* -- what is unsaved, and what it takes ------------------------------------ */
-  // Each pane's share of the request body, and the parts the gateway file and the VPN restart carry.
+  // Each pane's share of the request body, and the part the VPN restart carries.
   const PARTS = {
     addresses: b => [b.gateway.domain, b.gateway.openvpn_host, b.remote],
-    relay: b => [b.relay, b.gateway.relay_public_url],
+    relay: b => [b.relay],
     vpn: b => [b.vpn_subnet, b.guest_subnet, b.pool_first, b.pool_last, b.dns_servers, b.routes],
-    gateway: b => [b.gateway.openvpn_backend, b.gateway.relay_backend, b.proxy_cidrs, b.gateway.trusted_cidrs,
-                   b.gateway.replace_services, b.gateway.services],
+    gateway: b => [b.proxy_cidrs, b.gateway.trusted_cidrs],
   };
-  const GATEWAY_FILE = b => ['domain', 'openvpn_host', 'openvpn_backend', 'relay_host', 'relay_backend', 'relay_public_url',
-    'trusted_cidrs', 'replace_services', 'services'].map(k => b.gateway[k]);
   const snapshot = () => {
     const b = collect();
     return { parts: Object.fromEntries(Object.entries(PARTS).map(([k, f]) => [k, JSON.stringify(f(b))])),
-             gateway: JSON.stringify(GATEWAY_FILE(b)), restart: JSON.stringify(PARTS.vpn(b)) };
+             restart: JSON.stringify(PARTS.vpn(b)) };
   };
   let baseline = null;
   const changes = () => {
     const now = snapshot();
-    return { panes: Object.keys(PARTS).filter(k => now.parts[k] !== baseline.parts[k]),
-             gateway: now.gateway !== baseline.gateway, restart: now.restart !== baseline.restart };
+    return { panes: Object.keys(PARTS).filter(k => now.parts[k] !== baseline.parts[k]), restart: now.restart !== baseline.restart };
   };
   const listeners = [];
   let pending = false;
@@ -141,8 +123,8 @@ function networkForm(saved, relay, general) {
   const markSaved = () => { baseline = snapshot(); changed(); };
 
   /* -- address detection ---------------------------------------------------- */
-  const detection = h('div', { class: 'detection-status', role: 'status' }, 'Looking up this server’s and the gateway’s addresses…');
-  const suggestionTargets = { 'gateway.openvpn_backend': backend, proxy_cidrs: proxies };
+  const detection = h('div', { class: 'detection-status', role: 'status' }, 'Looking up this server’s and the reverse proxy’s addresses…');
+  const suggestionTargets = { proxy_cidrs: proxies };
   const loopbackOnly = input => parseList(input.value).every(v => ['127.0.0.1/32', '::1/128', '127.0.0.1'].includes(v));
   const detect = async () => {
     try {
@@ -158,7 +140,7 @@ function networkForm(saved, relay, general) {
       refresh();
       changed();
       detection.replaceChildren(
-        h('strong', null, `Gateway: ${found.gateway_ipv4 || 'not found'} · This server: ${found.server_ipv4 || 'not found'}`),
+        h('strong', null, `Reverse proxy: ${found.gateway_ipv4 || 'not found'} · This server: ${found.server_ipv4 || 'not found'}`),
         h('p', { class: 'small muted' }, filled.length
           ? `Filled in: ${filled.join(', ')}. Check them, then save.`
           : 'Nothing was changed; fields that already have a value are kept.'));
@@ -177,16 +159,6 @@ function networkForm(saved, relay, general) {
     await api('/api/server/restart', { method: 'POST' });
     return 'Saved. The VPN is restarting; connected clients reconnect by themselves.';
   };
-  const downloadGatewayFile = async () => {
-    await save();
-    const response = await fetch('/api/network/traefik.json');
-    if (!response.ok) throw await responseError(response, 'Could not download the gateway file.');
-    const url = URL.createObjectURL(await response.blob());
-    const link = h('a', { href: url, download: 'network.private.json' });
-    document.body.append(link); link.click(); link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-    return 'Saved. Copy network.private.json to the gateway and apply it there (Gateway → Applying the gateway file).';
-  };
 
   /* -- panes ---------------------------------------------------------------- */
   const portField = p => field(`Public ${p.proto.toUpperCase()} port`, p.input);
@@ -201,7 +173,7 @@ function networkForm(saved, relay, general) {
     relay: h('div', { class: 'stack' },
       group('Listeners', null, relayStatus,
         more('How devices use HTTP/3 and HTTP/2',
-          h('p', { class: 'small', style: 'margin:0' }, 'Every relay profile carries the relay address twice: HTTP/3 (UDP, straight to this server) first and HTTP/2 (TCP) as the fallback, with one credential. HTTP/3 needs the relay’s UDP port forwarded from the router to this server and the relay hostname’s certificate here. Profiles installed before 2.4.1 keep working over HTTP/2; download them again for HTTP/3.'))),
+          h('p', { class: 'small', style: 'margin:0' }, 'Every relay profile carries the relay address twice: HTTP/3 (UDP) first and HTTP/2 (TCP) as the fallback, with one credential, both straight to this server. Both need the relay’s UDP and TCP port forwarded from the router to this server and the relay hostname’s certificate here (relay-cert). Profiles installed before 2.4.1 keep working over HTTP/2; download them again for HTTP/3.'))),
       group('Profiles', null,
         h('div', { class: 'form' },
           field('Apple relay URL', relayURL, 'The HTTPS address in relay profiles, e.g. https://example.com:8443.'),
@@ -219,77 +191,29 @@ function networkForm(saved, relay, general) {
           field('DNS servers', vpn.dns_servers, 'Guests can reach these for name lookups.'),
           field('Pushed routes', vpn.routes, 'Networks full-access clients reach through the VPN.')))),
     gateway: h('div', { class: 'stack' },
-      group('This server, as the gateway sees it', null,
+      group(null, 'Zoraxy, nginx or another proxy in front of the website (port 8080 of this server).',
         h('div', { class: 'form cols' },
-          field('This server’s web address', backend, 'How the gateway reaches the web UI, with the port.'),
-          field('This server’s relay address', relayBackend, 'Where the gateway forwards Apple relay connections.'),
-          field('Gateway addresses', proxies, 'Its source addresses here. Only they may set a request’s client address.')),
+          field('Proxy addresses', proxies, 'Its source addresses here. Only they may set a request’s client address.'),
+          field('Trusted networks', trusted,
+            'Through the reverse proxy, the admin pages and the 3x-ui panel answer only these (your LAN, the VPN subnet); one-time links answer everyone. Empty: links only.')),
         detection,
-        h('div', null, h('button', { class: 'btn', type: 'button', onClick: detect }, 'Detect addresses'))),
-      more('Trusted networks and additional websites',
-        field('Trusted networks', trusted,
-          'Through the reverse proxy, the admin pages and the 3x-ui panel answer only these (your LAN, the VPN subnet); one-time links answer everyone. Empty: links only. A Traefik gateway gets this list too.'),
-        services.element),
-      more('Applying the gateway file',
-        h('ol', { class: 'setup-steps' },
-          h('li', null, 'Save and download the gateway file (the button below).'),
-          h('li', null, 'Copy network.private.json into the Traefik folder on the gateway and run ',
-            h('code', null, './manage setup --network-file ./network.private.json'), ', then ',
-            h('code', null, 'sudo docker compose up -d'), '.'),
-          h('li', null, 'If the VPN network changed too, use Save and restart VPN here.')))),
+        h('div', null, h('button', { class: 'btn', type: 'button', onClick: detect }, 'Detect addresses')))),
   };
   Object.values(panes).forEach(pane => ['input', 'change', 'click'].forEach(type => pane.addEventListener(type, changed)));
   refresh();
   baseline = snapshot();      // before detection: what it fills in counts as unsaved
   detect();
-  return { panes, save, restartVPN, downloadGatewayFile, changes: () => changes(), onChange: fn => listeners.push(fn), markSaved };
+  return { panes, save, restartVPN, changes: () => changes(), onChange: fn => listeners.push(fn), markSaved };
 }
 
-
-// Additional websites on the gateway. Off: the gateway keeps its own list.
-function serviceEditor(gw) {
-  const manage = h('input', { type: 'checkbox', checked: gw.replace_services || gw.services.length > 0 });
-  const list = h('div', { class: 'stack' });
-  const rows = [];
-  const add = (service = {}) => {
-    const input = key => h('input', { class: 'input', autocomplete: 'off', spellcheck: 'false',
-      value: Array.isArray(service[key]) ? service[key].join(', ') : service[key] || '' });
-    const row = { name: input('name'), host: input('host'), url: input('url'), paths: input('paths'),
-                  public: h('input', { type: 'checkbox', checked: !!service.public }),
-                  insecure_tls: h('input', { type: 'checkbox', checked: !!service.insecure_tls }) };
-    row.element = h('div', { class: 'service-editor' },
-      h('div', { class: 'form cols' }, field('Name', row.name), field('Hostname', row.host),
-        field('Backend URL', row.url), field('Paths', row.paths, 'Optional; a trailing / includes everything below it.')),
-      h('label', { class: 'check' }, row.public, 'Open to the internet (otherwise trusted networks only)'),
-      h('label', { class: 'check' }, row.insecure_tls, 'Accept an unverified backend certificate'),
-      h('div', null, h('button', { class: 'btn', onClick: () => { rows.splice(rows.indexOf(row), 1); row.element.remove(); } }, 'Remove')));
-    rows.push(row);
-    list.append(row.element);
-  };
-  gw.services.forEach(add);
-  const editor = h('div', { class: 'form', hidden: !manage.checked },
-    h('p', { class: 'notice' }, 'This list replaces the gateway’s additional websites. Include every website to keep.'),
-    list, h('div', null, h('button', { class: 'btn', onClick: () => add() }, 'Add website')));
-  manage.addEventListener('change', () => { editor.hidden = !manage.checked; });
-  return {
-    element: h('div', { class: 'form' }, h('label', { class: 'check' }, manage, 'Manage the gateway’s additional websites here'), editor),
-    collect: () => ({
-      replace_services: manage.checked,
-      services: manage.checked ? rows.map(row => ({
-        name: row.name.value.trim(), host: row.host.value.trim(), url: row.url.value.trim(),
-        paths: row.paths.value.split(/[\s,]+/).filter(Boolean), public: row.public.checked, insecure_tls: row.insecure_tls.checked,
-      })) : [],
-    }),
-  };
-}
 
 /* ------------------------------------------------------------------ page */
 // What each pane is for, and what saving it takes ("needs"): shown in the sub-navigation and the pane header.
 const SETTINGS_PANES = [
-  { id: 'addresses', title: 'Public addresses', hint: 'Domain and what profiles connect to', form: true, needs: ['gateway', 'profiles'] },
-  { id: 'relay', title: 'Apple relay', hint: 'Listeners, certificate, relay URL', form: true, needs: ['gateway', 'profiles'] },
+  { id: 'addresses', title: 'Public addresses', hint: 'Domain and what profiles connect to', form: true, needs: ['profiles'] },
+  { id: 'relay', title: 'Apple relay', hint: 'Listeners, certificate, relay URL', form: true, needs: ['profiles'] },
   { id: 'vpn', title: 'VPN network', hint: 'Subnets, pool, DNS, routes', form: true, needs: ['restart'] },
-  { id: 'gateway', title: 'Gateway', hint: 'How Traefik reaches this server', form: true, needs: ['gateway'] },
+  { id: 'gateway', title: 'Reverse proxy', hint: 'Its addresses and the trusted networks', form: true, needs: [] },
   { id: 'telegram', title: 'Telegram', hint: 'Bot token and your chat', needs: ['own'] },
   { id: 'email', title: 'Email', hint: 'Mail server for sending links', needs: ['own'] },
   { id: 'xray', title: 'Xray', hint: '3x-ui inbound for client keys', needs: ['own'] },
@@ -298,14 +222,13 @@ const SETTINGS_PANES = [
 ];
 const SETTINGS_NEEDS = {
   restart: ['Applies after a VPN restart', 'restart'],
-  gateway: ['Apply the gateway file on the gateway', 'gateway'],
   profiles: ['New downloads of profiles carry it', 'profiles'],
   own: ['Saved by its own buttons', 'own'],
 };
 
 function settingsView(el) {
   const body = h('div', { class: 'settings-layout' }, h('div', { class: 'small muted' }, 'Loading…'));
-  el.append(topbar('Settings', 'Network, relay, gateway, Telegram, email, router and your account'), body);
+  el.append(topbar('Settings', 'Network, relay, reverse proxy, Telegram, email, router and your account'), body);
   (async () => {
     let general, relay, network;
     try {
@@ -354,12 +277,11 @@ function settingsView(el) {
     let lastSaid = '';
     const saveBtn = h('button', { class: 'btn', type: 'button', onClick: busy(async () => { await form.save(); return 'Saved.'; }) }, 'Save');
     const restartBtn = h('button', { class: 'btn', type: 'button', onClick: busy(form.restartVPN) }, 'Save and restart VPN');
-    const gatewayBtn = h('button', { class: 'btn', type: 'button', onClick: busy(form.downloadGatewayFile) }, 'Save and download gateway file');
     const discardBtn = h('button', { class: 'btn ghost', type: 'button', onClick: async () => {
       if (!await confirmDialog('Discard changes', 'Unsaved changes in ' + paneTitles(form.changes().panes) + ' are dropped and the saved settings shown again.', 'Discard', true)) return;
       form.markSaved(); renderView();
     } }, 'Discard');
-    const bar = h('div', { class: 'settings-bar' }, status, h('div', { class: 'settings-bar-actions' }, discardBtn, saveBtn, restartBtn, gatewayBtn));
+    const bar = h('div', { class: 'settings-bar' }, status, h('div', { class: 'settings-bar-actions' }, discardBtn, saveBtn, restartBtn));
     const paneTitles = ids => ids.map(id => SETTINGS_PANES.find(p => p.id === id).title).join(', ');
     const update = c => {
       const dirty = c.panes.length > 0;
@@ -369,9 +291,8 @@ function settingsView(el) {
       discardBtn.hidden = !dirty;
       saveBtn.disabled = !dirty;
       // The button that does what the changes need is the primary one.
-      saveBtn.classList.toggle('primary', dirty && !c.restart && !c.gateway);
+      saveBtn.classList.toggle('primary', dirty && !c.restart);
       restartBtn.classList.toggle('primary', c.restart);
-      gatewayBtn.classList.toggle('primary', c.gateway && !c.restart);
       if (!dirty) {
         status.replaceChildren(h('strong', null, 'All changes saved'), lastSaid ? h('span', { class: 'small muted' }, lastSaid) : null);
         return;
@@ -379,7 +300,6 @@ function settingsView(el) {
       lastSaid = '';
       const needs = [];
       if (c.restart) needs.push(h('span', { class: 'need-chip restart' }, 'Needs a VPN restart'));
-      if (c.gateway) needs.push(h('span', { class: 'need-chip gateway' }, 'Needs the gateway file'));
       if (!needs.length) needs.push(h('span', { class: 'need-chip' }, 'Saving is enough'));
       status.replaceChildren(h('strong', null, 'Unsaved: ' + paneTitles(c.panes)), h('div', { class: 'row needs' }, needs));
     };
@@ -463,7 +383,7 @@ function xrayCard() {
     setChildren(body,
       info.error ? h('div', { class: 'notice', role: 'alert' }, info.error) : null,
       info.panel_url ? h('p', { style: 'margin:0' }, h('a', { href: info.panel_url, target: '_blank', rel: 'noopener' }, 'Open the 3x-ui panel ↗'),
-        h('span', { class: 'small muted' }, ' — through the gateway, from trusted networks (download the gateway file and apply it once).')) : null,
+        h('span', { class: 'small muted' }, ' — on the website hostname, from trusted networks.')) : null,
       h('p', { class: 'small muted', style: 'margin:0' }, 'Create the inbound in the 3x-ui panel (VLESS + REALITY over TCP works best), forward its port on the router, then choose it here. ',
         'Clients get a key from Share link or the Telegram bot; it stops working when their certificate ends. Xray gives internet only: private ranges and this server’s networks are blocked for everyone.'),
       h('label', { class: 'check' }, on, 'Offer Xray keys to clients'),

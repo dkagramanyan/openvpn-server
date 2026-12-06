@@ -71,8 +71,7 @@ func TestLostMobilePathReleasesCapacityAndReconnects(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	trusted, _ := parseTrustedProxies("127.0.0.1/32")
-	go serveHTTP2(listener, s, trusted)
+	go serveHTTP2(listener, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var oldPath *lostPath

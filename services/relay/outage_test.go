@@ -105,7 +105,7 @@ func TestOpenFlowSurvivesShortPolicyOutage(t *testing.T) {
 		defer mu.Unlock()
 		return answer, policy{Client: "alice", URL: fx.origin, CIDRs: []string{"0.0.0.0/0"}}
 	})
-	for _, path := range []string{"gateway", "h2", "h3"} {
+	for _, path := range []string{"h2", "h3"} {
 		for _, udp := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/udp=%v", path, udp), func(t *testing.T) {
 				target := fx.tcp

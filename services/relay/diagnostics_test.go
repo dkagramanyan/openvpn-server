@@ -52,7 +52,7 @@ func destination(t *testing.T, handle func(net.Conn)) string {
 
 var destinations sync.Map
 
-var transportOf = map[string]string{"gateway": "http2", "h2": "http2", "h3": "http3"}
+var transportOf = map[string]string{"h2": "http2", "h3": "http3"}
 
 // closedFlow is the final event of the flow to a destination used once.
 func closedFlow(fx *relayFixture, target string) flowEvent {
@@ -71,7 +71,7 @@ func TestFlowLineSaysWhoEndedTheFlow(t *testing.T) {
 	fx := newRelayFixture(t, nil)
 	fx.allow(false, "full", "leaving")
 	echo := func(c net.Conn) { io.Copy(c, c) }
-	for _, path := range []string{"gateway", "h2", "h3"} {
+	for _, path := range []string{"h2", "h3"} {
 		t.Run(path+"/client", func(t *testing.T) {
 			target := destination(t, echo)
 			flow := fx.connect(path, target, false, "Bearer full:secret", nil)
@@ -220,7 +220,7 @@ func TestFlowLineSaysWhoEndedTheFlow(t *testing.T) {
 func TestStalledClientIsVisible(t *testing.T) {
 	fx := newRelayFixture(t, nil)
 	fx.allow(false, "full")
-	for _, path := range []string{"gateway", "h2", "h3"} {
+	for _, path := range []string{"h2", "h3"} {
 		t.Run(path, func(t *testing.T) {
 			target := destination(t, func(c net.Conn) {
 				c.Write(make([]byte, 32<<20))
@@ -345,7 +345,7 @@ func TestClientHelloInTheFlowLine(t *testing.T) {
 	// Through the relay, with what the destination answers first.
 	fx := newRelayFixture(t, nil)
 	fx.allow(false, "full")
-	for _, path := range []string{"gateway", "h3"} {
+	for _, path := range []string{"h2", "h3"} {
 		for _, c := range []struct {
 			name   string
 			answer []byte
@@ -598,26 +598,23 @@ func TestConnectionLines(t *testing.T) {
 			t.Errorf("failed: %+v", failed)
 		}
 	})
-	for _, path := range []string{"h2", "gateway"} {
-		t.Run(path, func(t *testing.T) {
-			target := destination(t, func(c net.Conn) { io.Copy(c, c) })
-			flow := fx.connect(path, target, false, "Bearer full:secret", nil)
-			if flow.status != 200 || flow.echo(make([]byte, 5000), 2*time.Second) != nil {
-				t.Fatalf("status %d", flow.status)
-			}
-			flow.close()
-			e := closedFlow(fx, target)
-			opened := connLines(t, &logs, func(c connEvent) bool { return c.Conn == e.Conn && c.Event == "open" })
-			closed := connLines(t, &logs, func(c connEvent) bool { return c.Conn == e.Conn && c.Event == "close" })
-			if opened.Transport != "http2" || (opened.Via == "gateway") != (path == "gateway") || (opened.ALPN == "h2") != (path == "h2") ||
-				(opened.Resumed != nil) != (path == "h2") || opened.Remote != e.Remote {
-				t.Errorf("open: %+v", opened)
-			}
-			if closed.Close != "peer_closed" || closed.Flows != 1 || closed.BytesDown != 5000 || closed.Sent == 0 || closed.MTU == 0 || closed.MSS == 0 || closed.Client != "full" {
-				t.Errorf("close: %+v", closed)
-			}
-		})
-	}
+	t.Run("h2", func(t *testing.T) {
+		target := destination(t, func(c net.Conn) { io.Copy(c, c) })
+		flow := fx.connect("h2", target, false, "Bearer full:secret", nil)
+		if flow.status != 200 || flow.echo(make([]byte, 5000), 2*time.Second) != nil {
+			t.Fatalf("status %d", flow.status)
+		}
+		flow.close()
+		e := closedFlow(fx, target)
+		opened := connLines(t, &logs, func(c connEvent) bool { return c.Conn == e.Conn && c.Event == "open" })
+		closed := connLines(t, &logs, func(c connEvent) bool { return c.Conn == e.Conn && c.Event == "close" })
+		if opened.Transport != "http2" || opened.ALPN != "h2" || opened.Resumed == nil || opened.Remote != e.Remote {
+			t.Errorf("open: %+v", opened)
+		}
+		if closed.Close != "peer_closed" || closed.Flows != 1 || closed.BytesDown != 5000 || closed.Sent == 0 || closed.MTU == 0 || closed.MSS == 0 || closed.Client != "full" {
+			t.Errorf("close: %+v", closed)
+		}
+	})
 	t.Run("h2, failed handshake", func(t *testing.T) {
 		conn, err := net.Dial("tcp", "127.0.0.1:"+fx.port)
 		if err != nil {
@@ -664,7 +661,7 @@ func TestDebugLiftsTheLogCaps(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 400 {
 			a.record(flowEvent{Kind: "closed", Reason: "connection_closed"})
-			c := a.newConn(context.Background(), "http2", "", "192.0.2.1:1")
+			c := a.newConn(context.Background(), "http2", "192.0.2.1:1")
 			c.opening(nil, false)
 			c.closing("peer_closed", nil, nil)
 		}

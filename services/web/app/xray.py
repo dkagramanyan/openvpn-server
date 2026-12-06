@@ -64,17 +64,13 @@ def _state() -> dict:
 
 
 def panel(gateway: dict) -> dict | None:
-    """{"path", "backend", "url"} of the 3x-ui panel, or None before 3x-ui has started. The UI serves
-    it at its base path on the website hostname (xui_proxy.py, trusted networks only)."""
+    """{"path", "url"} of the 3x-ui panel, or None before 3x-ui has started. The UI serves it at
+    its base path on the website hostname (xui_proxy.py, trusted networks only)."""
     try:
         base = _state()["base_path"]
     except PkiError:
         return None
-    host = urllib.parse.urlsplit(gateway.get("openvpn_backend") or "").hostname
-    if not host:
-        return None
-    return {"path": base, "backend": f"http://{host}:{settings.xui_port}",
-            "url": f"https://{gateway['openvpn_host']}{base}" if gateway.get("openvpn_host") else None}
+    return {"path": base, "url": f"https://{gateway['openvpn_host']}{base}" if gateway.get("openvpn_host") else None}
 
 
 def call(method: str, path: str, body: dict | None = None, form: dict | None = None, host: str | None = None):

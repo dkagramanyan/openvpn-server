@@ -7,7 +7,6 @@ import socket
 import struct
 
 SIOCGIFADDR, SIOCGIFNETMASK = 0x8915, 0x891B
-UI_PORT = 8080
 
 
 def usable_ipv4(value) -> str | None:
@@ -77,9 +76,6 @@ def discover(data: dict, *, peer: str | None = None, proxied: bool = False) -> d
         server_ip = local[0]["address"]
 
     suggestions = {}
-    if server_ip:
-        suggestions["gateway.openvpn_backend"] = {"value": f"http://{server_ip}:{UI_PORT}",
-                                                  "source": "This server's address on the route to the gateway"}
     if gateway_ip and gateway_ip != server_ip:
         suggestions["proxy_cidrs"] = {"value": [gateway_ip + "/32"], "source": "The gateway's connection address"}
     return {"interfaces": local, "website_ipv4s": website, "gateway_ipv4": gateway_ip,

@@ -35,7 +35,7 @@ run() { section "$*"; "$@" 2>&1 || echo "(failed: $?)"; }
     section "resolv.conf nameservers"
     grep '^nameserver' /etc/resolv.conf 2>&1 || echo "(none)"
     section "sockets on the relay's ports (ss -uanp, ss -tlnp)"
-    { ss -uanp; ss -tlnp; } 2>&1 | grep -E ':(8443|8444|8446)\b' || echo "(none, or ss is missing)"
+    { ss -uanp; ss -tlnp; } 2>&1 | grep -E ':(8443|8446)\b' || echo "(none, or ss is missing)"
     run $DOCKER compose logs --no-color --since "$since" apple-relay
 } > "$out"
 echo "$out"
