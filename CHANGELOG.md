@@ -1,6 +1,29 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 5.1.0 - 2026-12-06
+
+This release changes the web UI and the bot texts only. Nothing changes in
+`.env`, the database or the profiles.
+
+* **Overview with traffic**: the Statistics page is now part of the Overview.
+  Needs attention, Services and Connected now come first. The traffic charts
+  follow, with their own period and CSV export. Old `#/statistics` links open
+  the Overview. The rejections item in Needs attention has no button now,
+  because the list is at the bottom of the same page.
+* **Colours**: the dark theme is dark blue, not black. Text and shadows are
+  dark blue in the light theme too. Working states are green (online, live,
+  Running, Open, signed downloads). Warnings are orange.
+* **One value per cell**: the Access column shows `Full` or `Guest`. The relay
+  listeners show `Open` or `Closed`. Status rows show one coloured word and
+  the details next to it.
+* **Shorter texts**: labels, hints, confirmations, messages and the bot
+  screens use short plain sentences. The bot shows access as «полный» or
+  «гостевой».
+* **Relay page**: state first, then Profile signing, then Diagnostics in a
+  fold. The signer URL field no longer fills in the old gateway path.
+* **Docs**: the README and the 5.0.0 entry use short plain sentences.
+
 ## 5.0.0 - 2026-12-06
 
 This release removes the compatibility code for older releases. Installed
