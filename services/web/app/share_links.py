@@ -130,12 +130,12 @@ def share_content(token: str, name: str, kind: str, request: Request) -> bytes:
 
 
 SHARE_CSS = ("body{font:17px/1.5 system-ui,sans-serif;max-width:26rem;margin:12vh auto;padding:0 20px;"
-             "color:#16181d;background:#fff}h1{font-size:1.4rem}a{display:block;margin:14px 0;padding:13px 16px;"
+             "color:#17263f;background:#fff}h1{font-size:1.4rem}a{display:block;margin:14px 0;padding:13px 16px;"
              "border-radius:8px;text-align:center;text-decoration:none;font-weight:600;color:#fff;background:#1f6feb}"
              "a+a{color:#1f6feb;background:none;border:1px solid}"
              "textarea{width:100%;box-sizing:border-box;font:13px/1.4 ui-monospace,monospace;padding:8px}"
              "svg{display:block;width:100%;max-width:18rem;margin:16px auto;background:#fff}"
-             "@media(prefers-color-scheme:dark){body{color:#e6e8eb;background:#111418}}")
+             "@media(prefers-color-scheme:dark){body{color:#e9eef7;background:#0b1526}}")
 SHARE_HEAD = ('<!doctype html><html lang="ru"><head><meta charset="utf-8">'
               '<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">'
               "<title>TITLE</title><style>" + SHARE_CSS + "</style></head><body><h1>TITLE</h1>")

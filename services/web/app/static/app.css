@@ -1,16 +1,17 @@
 /* ---- tokens ---------------------------------------------------------- */
 :root {
   color-scheme: light;
-  --page: #f9f9f7;
-  --surface: #fcfcfb;
-  --surface-2: #f2f1ed;
-  --ink: #0b0b0b;
-  --ink-2: #52514e;
-  --muted: #6b6a65;        /* 4.5:1 on --page and --surface for small grey text */
-  --grid: #e1e0d9;
-  --axis: #c3c2b7;
-  --border: rgba(11, 11, 11, 0.10);
-  --border-strong: rgba(11, 11, 11, 0.18);
+  /* No black anywhere: text, shadows and the dark theme are dark blue. */
+  --page: #f6f8fb;
+  --surface: #fbfcfe;
+  --surface-2: #eef2f7;
+  --ink: #17263f;
+  --ink-2: #46566e;
+  --muted: #5d6b80;        /* 4.5:1 on --page and --surface for small grey text */
+  --grid: #dde4ee;
+  --axis: #bfc9d8;
+  --border: rgba(23, 38, 63, 0.11);
+  --border-strong: rgba(23, 38, 63, 0.2);
   --accent: #2a78d6;
   --accent-ink: #ffffff;
   --accent-ring: rgba(42, 120, 214, 0.18);
@@ -19,45 +20,55 @@
   --series-2: #a9c6ee;     /* upload   (client -> server) */
   --series-1-wash: rgba(42, 120, 214, 0.10);
   --series-2-wash: rgba(169, 198, 238, 0.22);
-  /* Three hues in all: the blue accent (also warnings: expiring soon, unsaved), green = working, one red = broken
-     or destructive. Status shows only in small dots, thin bars and destructive buttons. */
-  --good: #0ca30c;
-  --warning: var(--accent);
+  /* Status hues: green = working, orange = needs attention soon, red = broken or destructive.
+     Blue is for actions, links and charts only. */
+  --good: #15934a;
+  --good-wash: rgba(21, 147, 74, 0.10);
+  --good-ink: #11753b;      /* green text: 4.5:1 on the light surfaces */
+  --warning: #d9730d;
+  --warning-wash: rgba(217, 115, 13, 0.10);
+  --warning-ink: #9c5208;
   --critical: #d03b3b;
   --critical-wash: rgba(208, 59, 59, 0.08);
-  --shadow: 0 1px 2px rgba(0,0,0,.05), 0 4px 16px rgba(0,0,0,.05);
-  --shadow-pop: 0 8px 24px rgba(0,0,0,.18);
-  --shadow-modal: 0 20px 60px rgba(0,0,0,.3);
-  --backdrop: rgba(0, 0, 0, 0.45);
-  --bar: #0b0b0b; --bar-ink: #ffffff;     /* the bulk-action bar: dark in both themes */
+  --shadow: 0 1px 2px rgba(23,38,63,.06), 0 4px 16px rgba(23,38,63,.06);
+  --shadow-pop: 0 8px 24px rgba(23,38,63,.18);
+  --shadow-modal: 0 20px 60px rgba(23,38,63,.28);
+  --backdrop: rgba(23, 38, 63, 0.45);
+  --bar: var(--accent); --bar-ink: #ffffff;     /* the bulk-action bar */
   --radius: 10px;
   --sidebar: 224px;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --page: #0d0d0d; --surface: #1a1a19; --surface-2: #242423;
-    --ink: #ffffff; --ink-2: #c3c2b7; --muted: #9b9992;
-    --grid: #2c2c2a; --axis: #383835;
-    --border: rgba(255,255,255,0.10); --border-strong: rgba(255,255,255,0.20);
-    --accent: #3987e5; --accent-ring: rgba(57,135,229,0.25); --series-1: #3987e5; --series-2: #3d5f8c;
-    --series-1-wash: rgba(57,135,229,0.12); --series-2-wash: rgba(61,95,140,0.22);
-    --critical-wash: rgba(208,59,59,0.14);
-    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 4px 16px rgba(0,0,0,.35);
-    --shadow-pop: 0 8px 24px rgba(0,0,0,.5); --shadow-modal: 0 20px 60px rgba(0,0,0,.6); --bar: #2c2c2a;
+    --page: #0b1526; --surface: #111e35; --surface-2: #19294a;
+    --ink: #e9eef7; --ink-2: #b6c3d8; --muted: #8e9db6;
+    --grid: #22355a; --axis: #2f4672;
+    --border: rgba(190,210,245,0.12); --border-strong: rgba(190,210,245,0.22);
+    --accent: #4a94ec; --accent-ring: rgba(74,148,236,0.28); --series-1: #4a94ec; --series-2: #3f6699;
+    --series-1-wash: rgba(74,148,236,0.14); --series-2-wash: rgba(63,102,153,0.24);
+    --good: #34c46a; --good-wash: rgba(52,196,106,0.14); --good-ink: #4fd17f;
+    --warning: #f29a3f; --warning-wash: rgba(242,154,63,0.14); --warning-ink: #f5ad62;
+    --critical-wash: rgba(208,59,59,0.16);
+    --shadow: 0 1px 2px rgba(3,10,24,.45), 0 4px 16px rgba(3,10,24,.4);
+    --shadow-pop: 0 8px 24px rgba(3,10,24,.55); --shadow-modal: 0 20px 60px rgba(3,10,24,.65);
+    --backdrop: rgba(3, 10, 24, 0.6); --bar: #2a6cc0;
   }
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --page: #0d0d0d; --surface: #1a1a19; --surface-2: #242423;
-  --ink: #ffffff; --ink-2: #c3c2b7; --muted: #9b9992;
-  --grid: #2c2c2a; --axis: #383835;
-  --border: rgba(255,255,255,0.10); --border-strong: rgba(255,255,255,0.20);
-  --accent: #3987e5; --accent-ring: rgba(57,135,229,0.25); --series-1: #3987e5; --series-2: #3d5f8c;
-  --series-1-wash: rgba(57,135,229,0.12); --series-2-wash: rgba(61,95,140,0.22);
-  --critical-wash: rgba(208,59,59,0.14);
-  --shadow: 0 1px 2px rgba(0,0,0,.4), 0 4px 16px rgba(0,0,0,.35);
-  --shadow-pop: 0 8px 24px rgba(0,0,0,.5); --shadow-modal: 0 20px 60px rgba(0,0,0,.6); --bar: #2c2c2a;
+  --page: #0b1526; --surface: #111e35; --surface-2: #19294a;
+  --ink: #e9eef7; --ink-2: #b6c3d8; --muted: #8e9db6;
+  --grid: #22355a; --axis: #2f4672;
+  --border: rgba(190,210,245,0.12); --border-strong: rgba(190,210,245,0.22);
+  --accent: #4a94ec; --accent-ring: rgba(74,148,236,0.28); --series-1: #4a94ec; --series-2: #3f6699;
+  --series-1-wash: rgba(74,148,236,0.14); --series-2-wash: rgba(63,102,153,0.24);
+  --good: #34c46a; --good-wash: rgba(52,196,106,0.14); --good-ink: #4fd17f;
+  --warning: #f29a3f; --warning-wash: rgba(242,154,63,0.14); --warning-ink: #f5ad62;
+  --critical-wash: rgba(208,59,59,0.16);
+  --shadow: 0 1px 2px rgba(3,10,24,.45), 0 4px 16px rgba(3,10,24,.4);
+  --shadow-pop: 0 8px 24px rgba(3,10,24,.55); --shadow-modal: 0 20px 60px rgba(3,10,24,.65);
+  --backdrop: rgba(3, 10, 24, 0.6); --bar: #2a6cc0;
 }
 
 /* ---- base ------------------------------------------------------------ */
@@ -113,6 +124,10 @@ h3 { font-size: 13px; font-weight: 600; margin: 0; color: var(--ink-2); text-tra
 .topbar { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; flex-wrap: wrap; }
 .topbar .sub { color: var(--muted); font-size: 13px; }
 .topbar .spacer { flex: 1; }
+/* A heading between groups of cards on one page, with its own controls (Overview: Traffic). */
+.section-h { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-top: 10px; }
+.section-h h2 { font-size: 17px; padding-top: 6px; }
+.section-h .spacer { flex: 1; }
 .mobile-nav { display: none; }
 
 @media (max-width: 860px) {
@@ -204,24 +219,28 @@ textarea.code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, mono
 .search { max-width: 280px; }
 
 /* ---- badges, chips and status dots ---------------------------------- */
-/* Neutral pills; the state shows only in the small dot. */
+/* Pills: working states are green, warnings orange, broken red; the rest neutral. */
 .badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--surface-2); color: var(--ink-2); white-space: nowrap; }
 .badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--dot, var(--muted)); }
-.badge.online { --dot: var(--good); }
+.badge.online { --dot: var(--good); background: var(--good-wash); color: var(--good-ink); }
 .badge.valid { --dot: var(--muted); }
-.badge.expiring { --dot: var(--warning); }
-.badge.expired, .badge.revoked { --dot: var(--critical); }
+.badge.expiring { --dot: var(--warning); background: var(--warning-wash); color: var(--warning-ink); }
+.badge.expired, .badge.revoked { --dot: var(--critical); background: var(--critical-wash); }
 .badge.plain::before { display: none; }
-/* Channels (OpenVPN, Apple relay, Xray) have no colour of their own; one connected now is filled. */
+/* Channels (OpenVPN, Apple relay, Xray) have no colour of their own; one connected now is green. */
 .chip { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 5px;
   background: var(--surface-2); color: var(--ink-2); border: 1px solid var(--border); white-space: nowrap; }
-.chip.live { background: var(--ink); color: var(--surface); border-color: var(--ink); }
+.chip.live { background: var(--good-wash); color: var(--good-ink); border-color: color-mix(in srgb, var(--good) 45%, transparent); }
 .chip.outline { background: transparent; color: var(--ink); border-color: var(--border-strong); }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; vertical-align: middle; }
 .dot.ok { background: var(--good); }
 .dot.soon { background: var(--warning); }
 .dot.err { background: var(--critical); }
 .dot.off { background: var(--border-strong); }
+/* Status words: green = working, orange = needs attention soon. */
+.good-text { color: var(--good-ink); }
+.warn-text { color: var(--warning-ink); }
+.bad-text { color: var(--critical); }
 
 /* Filter pills: the selected one carries the accent. */
 .chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
