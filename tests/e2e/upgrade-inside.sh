@@ -100,6 +100,9 @@ say "The same server"
 has -x '# a rule of this server, written in the web UI' data/fw-rules.sh || fail "the edited fw-rules.sh was lost"
 has -x '# a line of this server' data/server.conf || fail "the edited server.conf was replaced"
 [ "$(stat -c '%u %a' data/relay-tls/marker)" = "65532 600" ] || fail "the relay certificate folder lost its owner or mode"
+signer=$(docker compose ps -q profile-signer)
+[ -n "$signer" ] && [ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$signer")" = "true 0" ] \
+    || fail "the profile signer does not run after the update (it signs by default now)"
 api summary > /srv/after.json
 cmp /srv/before.json /srv/after.json || { cat /srv/before.json /srv/after.json; fail "clients or history differ after the upgrade"; }
 docker run -d --name alice-phone --network e2e --ip $NET.10 --privileged -v /srv/alice.ovpn:/profile.ovpn:ro \
@@ -113,6 +116,6 @@ docker exec alice-phone ip -4 addr show tun0 2>/dev/null | has 'inet 10\.8\.0\.'
     || { docker logs alice-phone 2>&1 | tail -20 >&2; fail "alice's $FROM profile does not connect"; }
 relay_check > /srv/relay-after
 cmp -s /srv/relay-after /srv/relay-expected || { cat /srv/relay-after >&2; fail "relay profiles made by $FROM get another answer after the upgrade"; }
-echo "    CA, clients, history, server.conf, fw-rules.sh, relay-tls and the Compose project kept; alice's old profile connects; the old relay profiles get the same access (full, guest, suspended)"
+echo "    CA, clients, history, server.conf, fw-rules.sh, relay-tls and the Compose project kept; the signer runs; alice's old profile connects; the old relay profiles get the same access (full, guest, suspended)"
 
 printf '\nUPGRADE TEST PASSED\n'
