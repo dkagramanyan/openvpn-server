@@ -55,7 +55,7 @@ function relayView(el) {
   function draw() {
     if (!info) return;
     // Older relays report one "transport" and no "transports".
-    const open = info.transports || { http2: info.transport === 'http2', http3: info.transport === 'http3' };
+    const open = info.transports || {};
     const limits = info.limits;
     summary.replaceChildren(
       tile('Relay backend', !info.ready ? 'Unavailable' : info.policy_ready === false ? 'Policy unavailable' : 'Running', info.ready ? `started ${fmtDateTime(info.started_at)}` : info.message),
@@ -117,7 +117,7 @@ function relaySigningCard() {
 
 // The relay's client listeners with their ports, from its status ("addresses": what each one binds).
 function relayPorts(status) {
-  const open = status.transports || { http2: status.transport === 'http2', http3: status.transport === 'http3' };
+  const open = status.transports || {};
   const at = status.addresses || {};
   const port = bind => bind && bind !== 'off' ? bind.replace(/^.*:/, '') : null;
   const state = up => up ? 'open' : 'closed';

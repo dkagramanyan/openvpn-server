@@ -26,11 +26,7 @@ docker compose up -d --no-build >/srv/no-data.log 2>&1 && fail "the stack starte
 [ ! -e data ] || fail "starting without data/ made a data/ folder"
 docker compose down >/dev/null 2>&1
 mv /srv/data-away data
-# The 3.x layout (state in the checkout root) is refused, not mixed with a new data/.
-mv data /srv/data-away && mkdir pki
-setup_env >/dev/null 2>&1 && fail "setup-env made a new data/ next to a 3.x state"
-rmdir pki && mv /srv/data-away data
-echo "    no data/: refused; a 3.x root: refused"
+echo "    no data/: refused"
 
 # Test settings: a short keepalive so a vanished client times out quickly, and
 # OpenVPN's own mssfix off so that the firewall's clamp is what gets measured.
@@ -89,29 +85,10 @@ vpn_ip()   { docker exec "$1" ip -4 -o addr show tun0 | awk '{print $4}' | cut -
 reaches()  { docker exec "$1" wget -qO /dev/null -T 4 "http://$2/" 2>/dev/null; }
 fw()       { docker exec openvpn iptables "$@"; }
 
-say "Migrate an existing SQLite deployment to PostgreSQL"
-docker run --rm -i -v /srv/openvpn/data:/etc/openvpn -v /srv/openvpn/services/web/tests:/tests:ro -e PYTHONPATH=/tests --entrypoint python access-web:local - <<'PYCODE'
-import sqlite3
-from pathlib import Path
-from app.auth import hash_password
-LEGACY = Path('/tests/fixtures/legacy.sql').read_text()
-path = Path('/etc/openvpn/db/openvpn-ui.db')
-path.parent.mkdir(exist_ok=True)
-with sqlite3.connect(path) as db:
-    db.executescript(LEGACY)
-    db.execute('INSERT INTO users(username,password_hash,created_at) VALUES(?,?,?)', ('admin', hash_password('e2e-password'), 100))
-    db.execute("INSERT INTO settings VALUES('legacy-preserved','yes')")
-PYCODE
-LEGACY_HASH=$(sha256sum data/db/openvpn-ui.db)
-docker compose up -d --wait postgres
-docker compose run --rm --no-deps --entrypoint python web -m app.migrate_db import
-[ "$LEGACY_HASH" = "$(sha256sum data/db/openvpn-ui.db)" ] || fail "migration modified the legacy source"
-
 say "Start the service"
 # Connection accounting is a host setting: here the Docker-in-Docker container is the host.
 sysctl -q -w net.netfilter.nf_conntrack_acct=1 net.netfilter.nf_conntrack_timestamp=1
 up
-docker exec access-web python -c "from app.core import db; assert db.get_setting('legacy-preserved') == 'yes'; assert db.get_setting('migration:legacy_sqlite')"
 docker exec openvpn iptables -t mangle -S OVPN-MSS | has 'set-mss 1320' || fail "no MSS clamp in the firewall"
 
 say "Create clients"
@@ -303,13 +280,13 @@ docker stop -t 30 openvpn >/dev/null
 docker logs --tail 5 openvpn 2>&1 | has 'OpenVPN stopped (exit code 0)' && [ "$(docker inspect -f '{{.State.ExitCode}}' openvpn)" = 0 ] \
     || fail "a stop signal did not shut OpenVPN down cleanly"
 docker compose down -v 2>&1 | sed 's/^/    /'
-rm -rf data/pki/* data/clients/* data/staticclients/* data/guests data/db/openvpn-ui.db* data/config/management.pw .env
+rm -rf data/pki/* data/clients/* data/staticclients/* data/guests data/config/management.pw .env
 restore() { docker run --rm -v /srv:/srv --entrypoint bash access-openvpn:local /srv/openvpn/scripts/backup.sh -y -r /srv/openvpn "$1" | sed 's/^/    /'; }
 restore /srv/openvpn/no-such-backup && fail "a restore from nothing must not succeed"
 restore "/srv/openvpn/$ARCHIVE"
 [ -f .env ] && [ -f data/pki/private/ca.key ] && [ -d data/guests ] || fail "the restore left files missing"
 docker compose up -d --wait postgres
-docker compose run --rm --no-deps --entrypoint python web -m app.migrate_db import
+docker compose run --rm --no-deps --entrypoint python web -m app.migrate_db restore
 up
 api summary > /srv/e2e/after.json
 cmp /srv/e2e/before.json /srv/e2e/after.json || { cat /srv/e2e/before.json /srv/e2e/after.json; fail "clients or history differ after the restore"; }

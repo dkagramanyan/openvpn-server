@@ -10,7 +10,7 @@ import time
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse
 
-from . import auth, configs, network, pki, relay, relay_devices, relay_services, xray
+from . import auth, configs, network, pki, relay, relay_services, xray
 from .core import db, limiter
 from .pki import PkiError
 from .settings import settings
@@ -111,7 +111,7 @@ def share_content(token: str, name: str, kind: str, request: Request) -> bytes:
         elif kind == "relay":
             try:
                 content = relay.profile(db, name, label)
-            except relay_devices.DeviceLimit:
+            except configs.ConfigLimit:
                 raise
             except PkiError:
                 if relay_services.signing_config(db)["required"] or relay_services.signing_config(db)["url"]:
@@ -182,7 +182,7 @@ def share_errors(handler):
             return handler(token, request)
         except HTTPException as exc:
             status, headers = exc.status_code, dict(exc.headers or {})
-        except relay_devices.DeviceLimit:
+        except configs.ConfigLimit:
             status, headers = 409, {}
         except PkiError:
             status, headers = 400, {}

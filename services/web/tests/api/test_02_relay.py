@@ -3,7 +3,6 @@ import copy
 import hashlib
 import json
 import plistlib
-import time
 
 import pytest
 from app import pki, relay
@@ -39,13 +38,6 @@ def test_full_access_relay_routes_internet_and_lan(client, configured):
     assert policy == {"client": "alice", "guest": False, "allowed_cidrs": ["0.0.0.0/0", "::/0"],
                       "blocked_cidrs": [], "url": configured["url"],
                       "credential_id": hashlib.sha256(token.removeprefix("Bearer ").partition(":")[2].encode()).hexdigest()}
-
-
-def test_relay_settings_from_earlier_builds_keep_working(client, configured):
-    legacy = {**configured, "route_all": False, "match_domains": ["home.arpa"], "allowed_cidrs": ["192.168.1.0/24"]}
-    db.set_setting("apple_relay", json.dumps(legacy))
-    assert client.get("/api/relay/settings").json() == configured
-    assert download(client)[0]["PayloadContent"][0]["MatchDomains"] == []
 
 
 def test_profile_transport_follows_service_mode(client, configured, monkeypatch):
@@ -186,14 +178,10 @@ def test_ui_certificate_renewal_preserves_relay_profile(client, configured, monk
 
 
 def test_only_administrators_sign_in(client):
-    from app import auth, core, startup
+    from app import core
     from fastapi.testclient import TestClient
-    # A client web account of an earlier release: refused, and removed at the next start.
-    db.execute("INSERT INTO users (username, password_hash, created_at, client_name, client_serial) VALUES (?, ?, ?, ?, ?)",
-               ("alice-web", auth.hash_password("client-password-1"), int(time.time()), "alice", "00"))
     browser = TestClient(app)
     try:
-        assert browser.post("/api/login", json={"username": "alice-web", "password": "client-password-1"}, headers=H).status_code == 401
         assert browser.post("/api/portal/login", json={"username": "admin", "password": "test-password"}, headers=H).status_code in (404, 405)
         # The public address of the links accepts no sign-in at all.
         restricted = {**H, "X-OpenVPN-Portal-Only": "1"}
@@ -202,9 +190,6 @@ def test_only_administrators_sign_in(client):
         assert browser.post("/api/login", json={"username": "admin", "password": "test-password"}, headers=H).json()["role"] == "admin"
     finally:
         browser.close()
-    startup.migrate()
-    assert db.one("SELECT 1 FROM users WHERE username = 'alice-web'") is None
-    assert db.one("SELECT 1 FROM users WHERE username = 'admin'")
     core.limiter._state.clear()
 
 

@@ -202,7 +202,7 @@ const state = {
 // Calendar periods in this browser's time zone; weeks start on Monday.
 const RANGES = [['today', 'Today'], ['yesterday', 'Yesterday'], ['week', 'This week'], ['month', 'This month'], ['last_month', 'Last month'], ['all', 'All'], ['custom', 'Custom']];
 try {
-  // A period saved by an earlier release ("24h", "7d", …) falls back to today.
+  // An unknown saved period falls back to today.
   const saved = localStorage.getItem('range');
   if (RANGES.some(r => r[0] === saved)) state.range = saved;
   const custom = JSON.parse(localStorage.getItem('range-custom') || 'null');

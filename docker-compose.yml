@@ -3,7 +3,7 @@
 name: openvpn-server
 
 # Runtime state (PKI, profiles, settings, logs, the 3x-ui database, backups) lives in ./data,
-# made by scripts/setup-env.py (a new server) or scripts/move-to-data.py (an upgrade from 3.x).
+# made by scripts/setup-env.py.
 # Its mounts never create a missing folder: without ./data nothing starts, rather than a new,
 # empty server with a new CA.
 

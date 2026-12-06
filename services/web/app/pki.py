@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import base64
 import functools
-import hashlib
 import io
 import ipaddress
 import os
@@ -301,14 +300,6 @@ def set_suspended(name: str, value: bool) -> None:
         marker.unlink(missing_ok=True)
 
 
-def migrate_guest_static_ips() -> list[str]:
-    """Up to 1.3, a guest was a static IP in the guest range. Turn those into guest markers."""
-    moved = [n for n, ip in static_ips().items() if in_guest_range(ip) and NAME_RE.match(n)]
-    for name in moved:
-        set_guest(name, True)
-    return moved
-
-
 @_locked
 def set_static_ip(name: str, ip: str | None) -> None:
     validate_name(name)
@@ -440,32 +431,6 @@ def list_clients(hidden_serials: set[str]) -> dict[str, dict[str, Any]]:
     for c in clients.values():
         c["history"].sort(key=lambda x: x.get("not_before") or 0, reverse=True)
     return clients
-
-
-def identity_start(name: str) -> int | None:
-    """When the current client <name> began: the earliest certificate with the same public key.
-    A renewal keeps the key, so it continues the client; a certificate created again under the
-    same name has a new key and starts a new one."""
-    def pubkey(path: Path) -> str:
-        try:
-            return hashlib.sha256(openssl("x509", "-in", str(path), "-noout", "-pubkey").encode()).hexdigest()
-        except PkiError:
-            return ""
-    current = settings.pki_dir / "issued" / f"{name}.crt"
-    info = cert_info(current)
-    if not info or not info.get("not_before"):
-        return None
-    key, start = pubkey(current), info["not_before"]
-    others = [settings.pki_dir / "renewed" / "issued" / f"{name}.crt"]
-    try:
-        others += list((settings.pki_dir / "revoked" / "certs_by_serial").glob("*.crt"))
-    except OSError:
-        pass
-    for path in others:
-        other = cert_info(path)
-        if other and other["cn"] == name and other.get("not_before") and pubkey(path) == key:
-            start = min(start, other["not_before"])
-    return start
 
 
 # -- client operations -------------------------------------------------------------

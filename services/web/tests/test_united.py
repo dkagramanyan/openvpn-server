@@ -6,7 +6,7 @@ from fastapi import HTTPException
 
 from pg_fixture import Database
 from app import relay_history, relay_services
-from app.db import RELAY_FLOW_RETENTION, SCHEMA
+from app.db import RELAY_FLOW_RETENTION
 
 
 def status(identifier='boot:1', last=1010, up=100, down=200, **changes):
@@ -18,29 +18,6 @@ def status(identifier='boot:1', last=1010, up=100, down=200, **changes):
 
 def traffic(db, source='relay', client='alice'):
     return db.totals(0, 10**10, client, source)
-
-
-def test_old_traffic_tables_get_a_source_and_keep_their_rows():
-    db = Database()
-    with db.tx() as conn:
-        for table in ('traffic_minute', 'traffic_hour', 'traffic_day'):
-            # The table as releases up to 2.2 created it.
-            conn.execute(f'DROP TABLE {table}')
-            conn.execute(f'''CREATE TABLE {table} (ts BIGINT NOT NULL, client_name TEXT NOT NULL,
-                bytes_in BIGINT NOT NULL DEFAULT 0, bytes_out BIGINT NOT NULL DEFAULT 0, PRIMARY KEY (ts, client_name))''')
-            conn.execute(f"INSERT INTO {table} (ts, client_name, bytes_in, bytes_out) VALUES (600, 'alice', 5, 7)")
-    for _ in range(2):      # the second start changes nothing
-        again = type(db)(db.dsn, schema=db.schema)
-        for table in ('traffic_minute', 'traffic_hour', 'traffic_day'):
-            assert again.query(f'SELECT ts, client_name, source, bytes_in, bytes_out FROM {table}') == [
-                dict(ts=600, client_name='alice', source='vpn', bytes_in=5, bytes_out=7)]
-    with again.tx() as conn:
-        again.add_traffic(conn, 600, 'alice', 1, 2, source='relay')
-        again.add_traffic(conn, 600, 'alice', 1, 2, source='relay')
-        again.add_traffic(conn, 600, 'alice', 10, 20)
-    assert traffic(again) == (2, 4) and traffic(again, 'vpn') == (5 + 5 + 5 + 10, 7 + 7 + 7 + 20)
-    assert again.totals_by_client(0, 10**10)['alice'] == (27, 45)
-    assert 'source' in SCHEMA
 
 
 def test_relay_traffic_is_counted_once_across_polls_ui_and_relay_restarts():
@@ -156,14 +133,6 @@ def test_collector_reads_events_by_sequence_and_starts_again_with_a_new_relay(mo
     assert calls[-2:] == [1, 1] and relay_history.flows(db, 'alice')[0] == 4
 
 
-def test_upgrade_books_the_traffic_of_earlier_relay_sessions_once():
-    db = Database()
-    relay_history.record(db, status(active=0), now=1010)
-    db.execute('DELETE FROM traffic_minute')              # as a 2.2 database: sessions without traffic rows
-    assert relay_history.backfill_traffic(db) == 1 and relay_history.backfill_traffic(db) == 0
-    assert traffic(db) == (100, 200)
-
-
 UTC3 = 3 * 3600
 
 
@@ -186,7 +155,6 @@ def at(*parts, tz=0):
     ('last_month', at(2026, 11, 17, 12), UTC3, at(2026, 10, 1, tz=UTC3), at(2026, 11, 1, tz=UTC3)),
     ('last_month', at(2027, 1, 15), 0, at(2026, 12, 1), at(2027, 1, 1)),        # across the year
     ('last_month', at(2028, 3, 31, 23), 0, at(2028, 2, 1), at(2028, 3, 1)),     # February of a leap year
-    ('24h', at(2026, 11, 17, 12), UTC3, at(2026, 11, 16, 12), None),            # the rolling names still work
 ])
 def test_period_bounds(name, now, tz, start, end):
     from app.periods import range_bounds

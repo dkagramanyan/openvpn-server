@@ -27,9 +27,6 @@ from .relay_services import sign_profile
 class RelaySettings(BaseModel):
     enabled: bool = False
     url: str = Field(default="", max_length=2048)
-    # Kept so that settings saved by 2.3 still load; since 2.4.1 every profile carries HTTP/3
-    # whenever the relay serves it (APPLE_RELAY_TRANSPORT), and this value is ignored.
-    http3: bool = False
     # 2.10: each new profile works on one device only (its key never leaves the phone).
     # Installed profiles are unaffected.
     devices: bool = False
@@ -43,7 +40,7 @@ class RelaySettings(BaseModel):
 
 def get_settings(db) -> dict:
     config = RelaySettings(**json.loads(db.get_setting("apple_relay", "{}"))).model_dump()
-    return {**config, "http3": "http3" in settings.relay_transport, "transport": settings.relay_transport}
+    return {**config, "transport": settings.relay_transport}
 
 
 def validate_url(url: str) -> str:

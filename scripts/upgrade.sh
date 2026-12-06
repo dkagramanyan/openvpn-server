@@ -1,5 +1,6 @@
 #!/bin/bash
-# Upgrade application/relay services and import previous state; keep OpenVPN running.
+# Rebuild and restart the web UI, the relay policy and the relay, restoring a database snapshot
+# (data/db/openvpn-ui.pgdump, after scripts/backup.sh -r) into an empty database; OpenVPN keeps running.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DOCKER=(docker)
@@ -10,12 +11,12 @@ python3 scripts/setup-env.py
 # Build before the old UI is stopped. No database is removed or recreated here.
 "${DOCKER[@]}" compose build web apple-relay
 "${DOCKER[@]}" compose up -d --wait --wait-timeout 120 postgres
-# Keep the old containers available until the import has committed.
+# Keep the old containers available until the restore has committed.
 mapfile -t previous < <("${DOCKER[@]}" compose ps -q web relay-policy apple-relay)
 "${DOCKER[@]}" compose stop web relay-policy apple-relay
-# The import checks row counts and commits as a single PostgreSQL transaction.
-if ! "${DOCKER[@]}" compose run --rm --no-deps --entrypoint python web -m app.migrate_db import; then
-    echo 'Migration failed. Restarting the previous containers; the SQLite source was not changed.' >&2
+# The restore commits as a single PostgreSQL transaction; with no snapshot it does nothing.
+if ! "${DOCKER[@]}" compose run --rm --no-deps --entrypoint python web -m app.migrate_db restore; then
+    echo 'Restore failed. Restarting the previous containers; the snapshot was not changed.' >&2
     if ((${#previous[@]})); then "${DOCKER[@]}" start "${previous[@]}"; fi
     exit 1
 fi

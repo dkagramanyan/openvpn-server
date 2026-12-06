@@ -27,7 +27,7 @@ def login(body: LoginBody, request: Request, response: Response):
     wait = limiter.attempt({ip: IP_ATTEMPTS, key: limiter.threshold})
     if wait:
         raise HTTPException(429, f"Too many attempts, try again in {wait}s", headers={"Retry-After": str(wait)})
-    row = db.one("SELECT * FROM users WHERE username = ? AND client_name IS NULL", (body.username,))
+    row = db.one("SELECT * FROM users WHERE username = ?", (body.username,))
     if row is None:
         auth.verify_unknown_user(body.password)
     if row is None or not auth.verify_password(body.password, row["password_hash"]) or portal_only(request):

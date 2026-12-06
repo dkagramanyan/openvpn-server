@@ -66,7 +66,7 @@ function networkForm(saved, relay, general) {
     h('span', { class: 'status-dot' + (ok ? ' on' : '') }), h('strong', null, label), detail ? h('span', { class: 'small muted' }, detail) : null);
   api('/api/relay/status').then(status => {
     // Older relays report one "transport" and no "transports".
-    const open = status.transports || { http2: status.transport === 'http2', http3: status.transport === 'http3' };
+    const open = status.transports || {};
     const rows = [];
     if (!status.ready) rows.push(statusRow(false, 'Relay not reachable', 'its listeners cannot be checked now'));
     else {

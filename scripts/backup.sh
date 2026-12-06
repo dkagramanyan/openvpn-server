@@ -26,10 +26,9 @@ SERVER_ENV=${2%/}
 BACKUP_DIR=${3%/}
 
 ITEMS=(server.conf config pki clients staticclients guests suspended fw-rules.sh docker-compose.yml .env xui)
-DB=db/openvpn-ui.db
-# Since 4.0 the state is in <server dir>/data and only the Compose file and .env are in the checkout
-# root. A backup keeps every item at its top level, as before, so older backups restore here too.
-if [[ -d $SERVER_ENV/data || -d $SERVER_ENV/services ]]; then DATA=$SERVER_ENV/data; else DATA=$SERVER_ENV; fi
+# The state is in <server dir>/data; only the Compose file and .env are in the checkout root.
+# A backup keeps every item at its top level.
+DATA=$SERVER_ENV/data
 home() { if [[ $1 == docker-compose.yml || $1 == .env ]]; then echo "$SERVER_ENV"; else echo "$DATA"; fi; }
 
 confirm() {
@@ -62,7 +61,7 @@ case $ACTION in
         echo -e "\033[1;32mBackup created at $BACKUP_DIR\033[0m"
         ;;
     -r)
-        if command -v docker >/dev/null && docker ps --format '{{.Names}}' 2>/dev/null | grep -qxE 'openvpn|access-web|access-xui|openvpn-ui|openvpn-xui'; then
+        if command -v docker >/dev/null && docker ps --format '{{.Names}}' 2>/dev/null | grep -qxE 'openvpn|access-web|access-xui'; then
             echo -e "\033[1;31mThe service is running. Stop it first: docker compose down\033[0m"; exit 1
         fi
         [[ -e $BACKUP_DIR ]] || { echo -e "\033[1;31mNo backup at $BACKUP_DIR\033[0m"; exit 1; }
@@ -81,16 +80,9 @@ case $ACTION in
             BACKUP_DIR=$tmp
         fi
         for item in "${ITEMS[@]}" db; do
-            if [[ $item == docker-compose.yml && -f $BACKUP_DIR/db/openvpn-ui.db && -f $SERVER_ENV/$item ]] \
-                && grep -q '^  postgres:' "$SERVER_ENV/$item" && ! grep -q '^  postgres:' "$BACKUP_DIR/$item"; then
-                # An older archive must not replace the current migration services.
+            if [[ $item == db && -e $BACKUP_DIR/db ]]; then
                 mkdir -p "$DATA/db"
-                cp -p "$BACKUP_DIR/$item" "$DATA/db/legacy-docker-compose.yml"
-                echo " current PostgreSQL Compose kept; old Compose saved in db/legacy-docker-compose.yml"
-            elif [[ $item == db && -e $BACKUP_DIR/db ]]; then
-                # Only the database: a write-ahead log left next to a restored database would corrupt it.
-                mkdir -p "$DATA/db"
-                rm -f "$DATA/$DB" "$DATA/$DB"-wal "$DATA/$DB"-shm "$DATA/db/openvpn-ui.pgdump"
+                rm -f "$DATA/db/openvpn-ui.pgdump"
                 cp -Rp "$BACKUP_DIR/db/." "$DATA/db/"
                 echo " $item restored"
             elif [[ -e $BACKUP_DIR/$item ]]; then
@@ -99,7 +91,7 @@ case $ACTION in
                 echo " $item restored"
             fi
         done
-        echo -e "\033[1;34mFiles restored. Run the PostgreSQL import with scripts/upgrade.sh before starting the UI\033[0m"
+        echo -e "\033[1;34mFiles restored. Restore the database with scripts/upgrade.sh before starting the UI\033[0m"
         ;;
     *)
         usage

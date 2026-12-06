@@ -19,7 +19,6 @@ class Settings:
         self.bin_dir = Path(_env("OVPN_BIN_DIR", "/opt/app/bin"))
         self.log_dir = Path(_env("OVPN_LOG_DIR", "/var/log/openvpn"))
         self.pki_dir = Path(_env("EASYRSA_PKI", str(self.openvpn_dir / "pki")))
-        self.db_path = Path(_env("OVPN_UI_DB", str(self.openvpn_dir / "db" / "openvpn-ui.db")))
 
         self.database_url = _env("OVPN_DATABASE_URL", "")
         self.database_schema = _env("OVPN_DATABASE_SCHEMA", "public")

@@ -252,26 +252,6 @@ def test_reconnects_merge_into_visits(tmp_path):
     assert db.connection_stats(1100, 1101)[0]["sessions"] == 1
 
 
-def test_a_database_from_1_4_gets_the_new_columns_and_visits(tmp_path):
-    import sqlite3
-    path = tmp_path / "old.db"
-    old = sqlite3.connect(path)
-    old.execute("""CREATE TABLE vpn_sessions (id INTEGER PRIMARY KEY, client_name TEXT NOT NULL, cid INTEGER,
-                   real_address TEXT, vpn_ip TEXT, username TEXT, cipher TEXT, connected_at INTEGER NOT NULL,
-                   last_seen INTEGER NOT NULL, disconnected_at INTEGER, bytes_in INTEGER NOT NULL DEFAULT 0,
-                   bytes_out INTEGER NOT NULL DEFAULT 0)""")
-    rows = [("alice", "udp4:203.0.113.5:1", 100, 135), ("alice", "tcp4-server:203.0.113.5:2", 140, 150),
-            ("alice", "203.0.113.5:3", 150 + MERGE_GAP + 1, 5000), ("bob", None, 120, 130)]
-    old.executemany("INSERT INTO vpn_sessions (client_name, real_address, connected_at, last_seen, disconnected_at) "
-                    "VALUES (?, ?, ?, ?, ?)", [(n, a, s, e, e) for n, a, s, e in rows])
-    old.commit()
-    old.close()
-    db = Database(path)
-    assert db.group_sessions() == 4 and db.group_sessions() == 0
-    got = [(r["grp"], r["proto"]) for r in db.query("SELECT grp, proto FROM vpn_sessions ORDER BY id")]
-    assert got == [(1, "udp"), (1, "tcp"), (3, None), (4, None)]
-
-
 def test_a_failed_database_write_does_not_stop_the_collector(tmp_path):
     import psycopg
     import threading

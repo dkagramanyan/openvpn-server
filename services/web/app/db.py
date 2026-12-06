@@ -33,10 +33,17 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS clients (
-    name       TEXT PRIMARY KEY,
-    note       TEXT NOT NULL DEFAULT '',
-    created_at BIGINT NOT NULL
+    name          TEXT PRIMARY KEY,
+    note          TEXT NOT NULL DEFAULT '',
+    created_at    BIGINT NOT NULL,
+    telegram      TEXT,       -- Telegram username (lower case, no "@")
+    telegram_id   BIGINT,     -- the account that claimed it
+    telegram_name TEXT,
+    config_limit  INTEGER,    -- own number of configs (relay devices + Xray keys), NULL = the default
+    added_by      BIGINT      -- Telegram ID of the bot admin who added the client (a bot admin manages only those)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS clients_telegram ON clients(telegram) WHERE telegram IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS clients_telegram_id ON clients(telegram_id) WHERE telegram_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS hidden_certs (
     serial    TEXT PRIMARY KEY,
     name      TEXT,
@@ -63,6 +70,7 @@ CREATE TABLE IF NOT EXISTS vpn_sessions (
 );
 CREATE INDEX IF NOT EXISTS vpn_sessions_client ON vpn_sessions (client_name, connected_at);
 CREATE INDEX IF NOT EXISTS vpn_sessions_open   ON vpn_sessions (disconnected_at);
+CREATE INDEX IF NOT EXISTS vpn_sessions_grp    ON vpn_sessions (grp);
 CREATE TABLE IF NOT EXISTS relay_sessions (
     id TEXT PRIMARY KEY,
     grp TEXT NOT NULL,
@@ -82,6 +90,7 @@ CREATE TABLE IF NOT EXISTS relay_sessions (
 );
 CREATE INDEX IF NOT EXISTS relay_sessions_client ON relay_sessions (client_name, credential_id, last_seen);
 CREATE INDEX IF NOT EXISTS relay_sessions_grp ON relay_sessions (grp);
+CREATE INDEX IF NOT EXISTS relay_sessions_last_seen ON relay_sessions (last_seen);
 -- Finished Apple relay connections with their destination, kept for RELAY_FLOW_RETENTION.
 CREATE TABLE IF NOT EXISTS relay_flows (
     instance       TEXT NOT NULL,      -- the relay process that reported it
@@ -99,9 +108,12 @@ CREATE TABLE IF NOT EXISTS relay_flows (
     duration_ms    BIGINT NOT NULL DEFAULT 0,
     bytes_up       BIGINT NOT NULL DEFAULT 0,
     bytes_down     BIGINT NOT NULL DEFAULT 0,
+    address        TEXT,               -- the numeric destination it dialled
+    sectioned      BOOLEAN NOT NULL DEFAULT false,   -- its bytes are counted by section
     PRIMARY KEY (instance, id)
 );
 CREATE INDEX IF NOT EXISTS relay_flows_client ON relay_flows (client_name, ts);
+CREATE INDEX IF NOT EXISTS relay_flows_unsectioned ON relay_flows (ts) WHERE NOT sectioned;
 -- Traffic by podkop section (see sections.py). ts is the hour, and hours older than
 -- HOUR_RETENTION are folded into their UTC day, which is kept forever.
 -- section: a podkop section name, '' = direct (not through podkop), '?' = through
@@ -200,7 +212,12 @@ CREATE TABLE IF NOT EXISTS share_tokens (
     created_at  BIGINT NOT NULL,
     expires_at  BIGINT NOT NULL,
     used_at     BIGINT,
-    created_by  TEXT
+    created_by  TEXT,
+    kind        TEXT NOT NULL DEFAULT 'openvpn',   -- the OpenVPN profile or the Apple relay profile
+    content     BYTEA,     -- what a spent link handed out, kept for a few minutes: phones fetch a profile twice
+    served_until BIGINT,
+    claimed_at  BIGINT,    -- when the request making the link's file claimed it (NULL once saved)
+    label       TEXT
 );
 -- Apple relay profiles bound to one device (2.10): one row per downloaded profile. The phone
 -- makes its key itself and fetches a certificate over ACME with the one-time code in the profile.
@@ -217,14 +234,16 @@ CREATE TABLE IF NOT EXISTS relay_devices (
     cert_pem     TEXT,
     serial       TEXT,
     fingerprint  TEXT UNIQUE,
-    revoked_at   BIGINT
+    revoked_at   BIGINT,
+    label        TEXT
 );
 CREATE INDEX IF NOT EXISTS relay_devices_client ON relay_devices (client_name);
 -- Xray keys this UI issued (2.11): one 3x-ui client each, named by its email.
 CREATE TABLE IF NOT EXISTS xray_keys (
     email       TEXT PRIMARY KEY,
     client_name TEXT NOT NULL,
-    created_at  BIGINT NOT NULL
+    created_at  BIGINT NOT NULL,
+    label       TEXT
 );
 CREATE INDEX IF NOT EXISTS xray_keys_client ON xray_keys (client_name);
 -- Clients whose 3x-ui keys could not be removed when they were revoked (2.13): removed at the
@@ -248,6 +267,7 @@ CREATE TABLE IF NOT EXISTS telegram_admins (
     telegram_id BIGINT UNIQUE,
     name        TEXT,
     added_at    BIGINT NOT NULL,
+    max_clients INTEGER,   -- how many clients the bot admin may add (NULL: no limit)
     CHECK (username IS NOT NULL OR telegram_id IS NOT NULL)
 );
 -- 2.16: what clients ask in the bot (one more place for a device, a message) of the admin who
@@ -270,14 +290,9 @@ CREATE TABLE IF NOT EXISTS telegram_screens (
 );
 """
 
-# Columns added to vpn_sessions after 1.4: an existing database gets them on start.
-_SESSION_COLUMNS = (("proto", "TEXT"), ("platform", "TEXT"), ("client_ver", "TEXT"), ("end_reason", "TEXT"),
-                    ("grp", "BIGINT"))
-
 _HISTORY = (("vpn_sessions", "connected_at"), ("relay_sessions", "started_at"), ("relay_flows", "ts"),
             ("traffic_minute", "ts"), ("traffic_hour", "ts"), ("traffic_day", "ts"),
             ("section_traffic", "ts"), ("section_domains", "ts"), ("section_pending", "ts"))
-_TRAFFIC_TABLES = ("traffic_minute", "traffic_hour", "traffic_day")
 SOURCES = ("vpn", "relay")
 
 MINUTE_RETENTION = 2 * 86400      # minute buckets are kept for two days
@@ -361,46 +376,9 @@ class Database:
             conn.raw.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("openvpn-schema:" + schema,))
             for statement in SCHEMA.split(";"):
                 if statement.strip(): conn.execute(statement)
-            for column, kind in _SESSION_COLUMNS:
-                conn.execute(f"ALTER TABLE vpn_sessions ADD COLUMN IF NOT EXISTS {column} {kind}")
-            for column in ("client_name", "client_serial"):
-                conn.execute(f"ALTER TABLE users ADD COLUMN IF NOT EXISTS {column} TEXT")
-            for table in _TRAFFIC_TABLES:
-                self._traffic_source(conn, table)
-            # 2.4: the numeric destination a relay flow dialled, and whether its bytes were
-            # counted by section. Rows saved before have no address: they count as done.
-            conn.execute("ALTER TABLE relay_flows ADD COLUMN IF NOT EXISTS address TEXT")
-            # 2.6: a one-time link carries the OpenVPN profile or the Apple relay profile.
-            conn.execute("ALTER TABLE share_tokens ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'openvpn'")
-            # 2.12.1: what a spent link handed out, kept for a few minutes: phones fetch a profile twice.
-            conn.execute("ALTER TABLE share_tokens ADD COLUMN IF NOT EXISTS content BYTEA")
-            conn.execute("ALTER TABLE share_tokens ADD COLUMN IF NOT EXISTS served_until BIGINT")
-            # 2.13: when the request now making a link's file claimed it (NULL once the file is
-            # saved): a claim whose request died can be taken again.
-            conn.execute("ALTER TABLE share_tokens ADD COLUMN IF NOT EXISTS claimed_at BIGINT")
-            # 2.7: the client's Telegram username (lower case, no "@"), and the account that claimed it.
-            for column, kind in (("telegram", "TEXT"), ("telegram_id", "BIGINT"), ("telegram_name", "TEXT")):
-                conn.execute(f"ALTER TABLE clients ADD COLUMN IF NOT EXISTS {column} {kind}")
-            # 2.11: the client's own number of configs (relay devices + Xray keys); NULL = the default.
-            conn.execute("ALTER TABLE clients ADD COLUMN IF NOT EXISTS config_limit INTEGER")
-            # 2.14: the Telegram ID of the bot admin who added the client (a bot admin manages only those).
-            conn.execute("ALTER TABLE clients ADD COLUMN IF NOT EXISTS added_by BIGINT")
-            # 2.15: a name for each device (relay profile, Xray key), given by its link or by the person.
-            for table in ("relay_devices", "xray_keys", "share_tokens"):
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS label TEXT")
-            # 2.17: how many clients a bot admin may add (NULL: no limit).
-            conn.execute("ALTER TABLE telegram_admins ADD COLUMN IF NOT EXISTS max_clients INTEGER")
-            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS clients_telegram ON clients(telegram) WHERE telegram IS NOT NULL")
-            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS clients_telegram_id ON clients(telegram_id) WHERE telegram_id IS NOT NULL")
-            if not conn.execute("SELECT 1 FROM information_schema.columns WHERE table_schema = ? AND "
-                                "table_name = 'relay_flows' AND column_name = 'sectioned'", (schema,)).fetchone():
-                conn.execute("ALTER TABLE relay_flows ADD COLUMN sectioned BOOLEAN NOT NULL DEFAULT true")
-                conn.execute("ALTER TABLE relay_flows ALTER COLUMN sectioned SET DEFAULT false")
-            conn.execute("CREATE INDEX IF NOT EXISTS relay_flows_unsectioned ON relay_flows (ts) WHERE NOT sectioned")
-            conn.execute("CREATE INDEX IF NOT EXISTS vpn_sessions_grp ON vpn_sessions (grp)")
-            # 2.13: the hourly retention of relay sessions and the count of a period by last_seen.
-            conn.execute("CREATE INDEX IF NOT EXISTS relay_sessions_last_seen ON relay_sessions (last_seen)")
-            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_client ON users(client_name) WHERE client_name IS NOT NULL")
+            # The web accounts of clients, removed in 3.0: their columns, so that a snapshot restores
+            # into a new database.
+            conn.execute("ALTER TABLE users DROP COLUMN IF EXISTS client_name, DROP COLUMN IF EXISTS client_serial")
             conn.execute("CREATE OR REPLACE VIEW relay_policy_settings AS SELECT key, value FROM settings "
                          "WHERE key = 'apple_relay' OR starts_with(key, 'relay_client:')")
             # What the policy service needs of a bound device: never its code, key or certificate.
@@ -411,21 +389,6 @@ class Database:
                     conn.raw.execute(pgsql.SQL("GRANT USAGE ON SCHEMA {} TO relay_policy").format(pgsql.Identifier(schema)))
                 conn.execute("GRANT SELECT ON relay_policy_settings TO relay_policy")
                 conn.execute("GRANT SELECT ON relay_policy_devices TO relay_policy")
-
-    def _traffic_source(self, conn: Connection, table: str) -> None:
-        """Traffic tables written before 2.3 have no source column and a (ts, client_name) key."""
-        conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'vpn'")
-        key = conn.raw.execute(
-            """SELECT c.conname, ARRAY(SELECT a.attname::text FROM unnest(c.conkey) k
-                                       JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k) AS cols
-               FROM pg_constraint c JOIN pg_class t ON t.oid = c.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace
-               WHERE c.contype = 'p' AND t.relname = %s AND n.nspname = %s""", (table, self.schema)).fetchone()
-        if key and "source" in key["cols"]:
-            return
-        if key:
-            conn.raw.execute(pgsql.SQL("ALTER TABLE {} DROP CONSTRAINT {}").format(
-                pgsql.Identifier(table), pgsql.Identifier(key["conname"])))
-        conn.execute(f"ALTER TABLE {table} ADD PRIMARY KEY (ts, client_name, source)")
 
     def _conn(self) -> Connection:
         conn = getattr(self._local, "conn", None)
@@ -716,23 +679,6 @@ class Database:
         if fields["grp"] is None:
             conn.execute("UPDATE vpn_sessions SET grp = id WHERE id = ?", (identity,))
         return int(identity)
-
-    def group_sessions(self) -> int:
-        """Assign a visit to every session that has none (rows written before 1.5)."""
-        last: dict[tuple[str, str], tuple[int, int]] = {}     # (client, ip) -> (grp, end of its latest session)
-        with self.tx() as conn:
-            rows = conn.execute("SELECT id, client_name, real_address, connected_at, "
-                                "COALESCE(disconnected_at, last_seen) AS ended FROM vpn_sessions "
-                                "WHERE grp IS NULL ORDER BY connected_at, id").fetchall()
-            for r in rows:
-                key = (r["client_name"], real_ip(r["real_address"]))
-                grp, ended = last.get(key, (r["id"], None))
-                if ended is None or r["connected_at"] - ended > MERGE_GAP:
-                    grp = r["id"]
-                last[key] = (grp, max(ended or 0, r["ended"]))
-                conn.execute("UPDATE vpn_sessions SET grp = ?, proto = COALESCE(proto, ?) WHERE id = ?",
-                             (grp, split_address(r["real_address"])[0], r["id"]))
-            return len(rows)
 
     def visits(self, where: str, params: list[Any], limit: int, offset: int = 0,
                active: bool = False) -> tuple[int, list[dict[str, Any]]]:

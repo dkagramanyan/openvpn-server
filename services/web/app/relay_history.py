@@ -152,20 +152,6 @@ def count_between(db, start, end):
     return int(row['n']) if row else 0
 
 
-def backfill_traffic(db):
-    """Once, on the upgrade to 2.3: relay sessions recorded so far have no per-minute traffic.
-    Each one's bytes are booked at its last activity, the only time known for them."""
-    with db.tx() as conn:
-        if conn.execute("SELECT 1 FROM settings WHERE key = 'migration:relay_traffic'").fetchone():
-            return 0
-        rows = conn.execute('SELECT client_name, last_seen, bytes_up, bytes_down FROM relay_sessions').fetchall()
-        for r in rows:
-            db.add_traffic(conn, r['last_seen'] - r['last_seen'] % 60, r['client_name'], r['bytes_up'], r['bytes_down'],
-                           source='relay')
-        conn.execute("INSERT INTO settings (key, value) VALUES ('migration:relay_traffic', '1')")
-        return len(rows)
-
-
 class RelayCollector(threading.Thread):
     def __init__(self, db, on_live=None):
         super().__init__(name='relay-history', daemon=True)

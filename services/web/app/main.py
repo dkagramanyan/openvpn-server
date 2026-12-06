@@ -13,7 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, backup, core, network, pki, relay_devices, relay_services, watchdog, xray
+from . import __version__, backup, configs, core, network, pki, relay_services, watchdog, xray
 from .api import ROUTERS
 from .api.devices import expire_relay_devices
 from .bot_service import key_watch
@@ -93,8 +93,8 @@ async def validation_error(request: Request, exc: RequestValidationError):
     return await request_validation_exception_handler(request, exc)
 
 
-@app.exception_handler(relay_devices.DeviceLimit)
-async def device_limit_error(request: Request, exc: relay_devices.DeviceLimit):
+@app.exception_handler(configs.ConfigLimit)
+async def device_limit_error(request: Request, exc: configs.ConfigLimit):
     if getattr(request.state, "native_profile_download", False):
         return profile_download_error(str(exc), 409)
     return JSONResponse({"detail": str(exc)}, status_code=409)

@@ -30,7 +30,6 @@ import uuid
 from pathlib import Path
 
 from . import configs
-from .configs import ConfigLimit as DeviceLimit    # the name 2.10 used
 from .pki import PkiError
 
 ENROL_SECONDS = 7 * 86400       # a downloaded profile can be installed within a week

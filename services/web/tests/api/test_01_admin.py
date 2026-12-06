@@ -5,7 +5,7 @@ import shutil
 
 from app.core import db
 
-from .env import TMP, H, issue, ossl
+from .env import TMP, H
 
 
 def test_login_requires_csrf_header_and_password(client):
@@ -253,7 +253,6 @@ def test_config_editor_refuses_lines_that_run_programs(client):
 
 
 def test_guests_get_addresses_per_device(client, monkeypatch):
-    from app import pki
     # guests are a marker, not a static IP
     r = client.post("/api/clients", json={"name": "carol", "guest": True, "static_ip": "10.8.0.140"}, headers=H)
     assert r.status_code == 400 and "guest range" in r.json()["detail"]
@@ -270,11 +269,6 @@ def test_guests_get_addresses_per_device(client, monkeypatch):
     assert client.put("/api/clients/alice/static-ip", json={"ip": "10.8.0.101"}, headers=H).status_code == 400
     assert client.put("/api/clients/alice/access", json={"guest": False}, headers=H).status_code == 200
     assert not (TMP / "guests" / "alice").exists()
-    # 1.3 guests (a static IP in the guest range) become guests with per-device addresses
-    (TMP / "staticclients" / "alice").write_text("ifconfig-push 10.8.0.129 255.255.255.0\n")
-    assert pki.migrate_guest_static_ips() == ["alice"]
-    assert (TMP / "guests" / "alice").exists() and not (TMP / "staticclients" / "alice").exists()
-    pki.set_guest("alice", False)
 
 
 def test_share_link_is_single_use(client):
@@ -324,7 +318,7 @@ def test_rejected_attempts_from_the_logs(client):
 
     from app.core import collector
     # Keep log records inside the endpoint's rolling 30-day window.
-    day = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+    day = (datetime.now() - timedelta(days=2)).strftime("%Y-%m-%d")      # outside the 24 h of the overview
     (TMP / "log" / "openvpn.log").write_text(
         "2026-09-26 17:04:27 udp4:194.55.141.10:54333 VERIFY ERROR: depth=0, error=certificate revoked: C=UA, "
         "CN=Ian_pile_experimental, emailAddress=sweet@home.net, serial=1656\n"
@@ -367,22 +361,6 @@ def test_new_certificate_under_an_old_name_starts_a_new_history(client):
     assert db.totals(0, 10**10, "erin") == (2, 2)
 
 
-def test_identity_start_tells_renewals_from_new_certificates(client):
-    from app import pki
-    p = TMP / "pki"
-    # frank: renewed, so the same key signed twice -> history goes back to the first certificate
-    issue(p, "frank", "client", "20260101000000Z", "20360101000000Z")
-    (p / "renewed" / "issued").mkdir(parents=True, exist_ok=True)
-    shutil.move(p / "issued" / "frank.crt", p / "renewed" / "issued" / "frank.crt")
-    ossl("ca", "-batch", "-config", str(p / "ca.cnf"), "-extensions", "client", "-startdate", "20260601000000Z",
-         "-enddate", "20360101000000Z", "-in", str(p / "reqs" / "frank.req"), "-out", str(p / "issued" / "frank.crt"),
-         "-notext")
-    assert pki.identity_start("frank") == pki.parse_asn1_time("20260101000000Z")
-    # bob: revoked earlier, then created again with a new key -> a new client from the new certificate on
-    issue(p, "bob", "client", "20260701000000Z", "20360101000000Z")
-    assert pki.identity_start("bob") == pki.parse_asn1_time("20260701000000Z")
-
-
 def test_visits_and_connection_quality(client):
     from app.core import db
     now = int(__import__("time").time())
@@ -397,7 +375,7 @@ def test_visits_and_connection_quality(client):
     assert merged["sessions"][0]["online_seconds"] == 90 and merged["sessions"][0]["platform"] == "ios"
     assert client.get("/api/sessions?name=alice&merge=true&active=true").json()["total"] == 0
     assert client.get("/api/clients/alice").json()["sessions"][0]["connections"] == 3
-    stats = {c["name"]: c for c in client.get("/api/connections?range=24h").json()["clients"]}
+    stats = {c["name"]: c for c in client.get("/api/connections?range=all").json()["clients"]}
     assert (stats["alice"]["sessions"], stats["alice"]["left"], stats["alice"]["timed_out"]) == (3, 2, 1)
     assert stats["alice"]["median_seconds"] == 30 and stats["alice"]["short"] == 3
     assert client.get("/api/connections?range=bogus").status_code == 400

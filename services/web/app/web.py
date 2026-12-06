@@ -34,7 +34,7 @@ def portal_only(request: Request) -> bool:
 
 def current_user(request: Request) -> dict[str, Any]:
     user = auth.get_session_user(db, request.cookies.get(COOKIE), settings.session_ttl)
-    if user is None or user["role"] != "admin" or portal_only(request):
+    if user is None or portal_only(request):
         raise HTTPException(401, "Not authenticated")
     return user
 

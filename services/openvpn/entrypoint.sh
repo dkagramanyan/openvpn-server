@@ -34,20 +34,8 @@ die()  { printf '%s [entrypoint] ERROR: %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*
 source "$(dirname "${BASH_SOURCE[0]}")/bin/guest-portal.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/bin/network-settings.sh"
 mkdir -p "$OPENVPN_DIR/config/network"
-if [[ ! -f $SERVER_CONF ]]; then
-    if [[ -f $OPENVPN_DIR/config/network/server.conf ]]; then
-        cp "$OPENVPN_DIR/config/network/server.conf" "$SERVER_CONF"
-    else
-        cp /opt/app/defaults/server.conf "$SERVER_CONF"
-    fi
-fi
-if [[ ! -f $OPENVPN_DIR/config/client.conf ]]; then
-    if [[ -f $OPENVPN_DIR/config/network/client.conf ]]; then
-        cp "$OPENVPN_DIR/config/network/client.conf" "$OPENVPN_DIR/config/client.conf"
-    else
-        cp /opt/app/defaults/client.conf "$OPENVPN_DIR/config/client.conf"
-    fi
-fi
+[[ -f $SERVER_CONF ]] || cp /opt/app/defaults/server.conf "$SERVER_CONF"
+[[ -f $OPENVPN_DIR/config/client.conf ]] || cp /opt/app/defaults/client.conf "$OPENVPN_DIR/config/client.conf"
 load_network_settings || die "Invalid network configuration; review Settings → Network"
 chmod 600 "$SERVER_CONF" "$OPENVPN_DIR/config/client.conf"
 # The two other files the web UI edits: extra firewall rules and the easy-rsa variables.
@@ -219,10 +207,6 @@ firewall() {
     chain filter OVPN-INPUT INPUT -I
     chain filter OVPN-FORWARD "$(forward_first)" -I
     chain filter OVPN-ACCEPT FORWARD -A
-    # OVPN-PORTAL, an earlier version's chain (guest HTTPS to the gateway's portal
-    # listener), goes: under host networking it would stay until the host reboots.
-    iptables -t nat -D PREROUTING -j OVPN-PORTAL 2>/dev/null || true
-    iptables -t nat -F OVPN-PORTAL 2>/dev/null && iptables -t nat -X OVPN-PORTAL 2>/dev/null || true
     iptables -t nat -A OVPN-NAT -s "$TRUST_SUB" -o "$egress" -j MASQUERADE   # guests are inside TRUST_SUB
 
     guest_rules "$SERVER_CONF"

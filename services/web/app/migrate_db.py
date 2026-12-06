@@ -1,4 +1,4 @@
-"""One-time legacy SQLite import and PostgreSQL dump restoration."""
+"""PostgreSQL snapshots: dump the database, and restore a dump into an empty one."""
 from __future__ import annotations
 
 import argparse
@@ -7,16 +7,13 @@ import os
 from pathlib import Path
 import re
 import subprocess
-import sqlite3  # Legacy import only; never used for runtime storage.
 
 import psycopg
-from psycopg import sql
 
 from .db import Database, SCHEMA, connection_parameters
 from .settings import settings
 
 TABLES = tuple(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", SCHEMA))
-MARKER = "migration:legacy_sqlite"
 
 
 def client_environment(dsn=""):
@@ -41,54 +38,6 @@ def empty_database(db):
     return not any(db.one(f"SELECT 1 FROM {table} LIMIT 1") for table in TABLES)
 
 
-def import_sqlite(path: Path, db: Database):
-    """Legacy file is opened read-only, in a consistent source transaction."""
-    from urllib.parse import quote
-    if db.get_setting(MARKER) is not None:
-        return {"already_imported": True}
-    if not empty_database(db):
-        raise ValueError("PostgreSQL already contains application data; refusing to merge or overwrite it")
-    source = sqlite3.connect("file:" + quote(str(path.resolve()), safe="/") + "?mode=ro", uri=True, timeout=30)
-    counts = {}
-    try:
-        source.execute("BEGIN")
-        if source.execute("PRAGMA quick_check").fetchone()[0] != "ok":
-            raise ValueError("Legacy database integrity check failed")
-        have = {row[0] for row in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "vpn_sessions" not in have:
-            raise ValueError("Source is not a recognized OpenVPN UI database")
-        with db.tx() as conn:
-            conn.raw.execute("SELECT pg_advisory_xact_lock(hashtext('openvpn-legacy-import'))")
-            if db.get_setting(MARKER) is not None:
-                return {"already_imported": True}
-            if not empty_database(db):
-                raise ValueError("PostgreSQL was populated during import; refusing to merge")
-            for table in TABLES:
-                if table not in have: continue
-                available = {row["column_name"] for row in conn.raw.execute(
-                    "SELECT column_name FROM information_schema.columns WHERE table_schema=%s AND table_name=%s",
-                    (db.schema, table))}
-                columns = [row[1] for row in source.execute(f'PRAGMA table_info("{table}")') if row[1] in available]
-                selected = ",".join('"' + c.replace('"', '""') + '"' for c in columns)
-                query = sql.SQL("COPY {} ({}) FROM STDIN").format(sql.Identifier(table), sql.SQL(",").join(map(sql.Identifier, columns)))
-                count = 0
-                with conn.raw.cursor().copy(query) as writer:
-                    for row in source.execute(f'SELECT {selected} FROM "{table}"'):
-                        writer.write_row(row)
-                        count += 1
-                actual = conn.execute(f"SELECT COUNT(*) AS n FROM {table}").fetchone()["n"]
-                if actual != count: raise ValueError("Imported row count does not match the source")
-                counts[table] = count
-            for table in ("users", "vpn_sessions", "events"):
-                qualified = '"' + db.schema.replace('"', '""') + '"."' + table + '"'
-                conn.raw.execute(sql.SQL("SELECT setval(pg_get_serial_sequence(%s,'id'),COALESCE(MAX(id),1),MAX(id) IS NOT NULL) FROM {}").format(sql.Identifier(table)), (qualified,))
-            conn.execute("INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                         (MARKER, json.dumps({"tables": counts, "verified": True})))
-    finally:
-        source.close()
-    return {"imported": counts, "verified": True}
-
-
 def restore_dump(path: Path, db: Database):
     if not empty_database(db):
         if db.get_setting("migration:postgres_dump") is not None:
@@ -104,8 +53,7 @@ def restore_dump(path: Path, db: Database):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("import", "dump"), default="import", nargs="?")
-    parser.add_argument("--source", type=Path)
+    parser.add_argument("action", choices=("restore", "dump"), default="restore", nargs="?")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--stdout", action="store_true")
     args = parser.parse_args()
@@ -116,19 +64,11 @@ def main():
             if not args.stdout: print("PostgreSQL snapshot created")
             return
         db = Database(settings.database_url, schema=settings.database_schema)
-        source = args.source or settings.db_path
         dump = settings.openvpn_dir / "db/openvpn-ui.pgdump"
-        if args.source:
-            result = import_sqlite(source, db)
-        elif dump.exists():
-            result = restore_dump(dump, db)
-        elif source.exists():
-            result = import_sqlite(source, db)
-        else:
-            result = {"fresh_install": True}
+        result = restore_dump(dump, db) if dump.exists() else {"fresh_install": True}
         print(json.dumps(result))  # Counts only, never account data or credentials.
-    except (OSError, ValueError, sqlite3.Error, psycopg.Error, subprocess.SubprocessError):
-        parser.exit(1, "Database migration failed; original state was retained. Check target readiness and use an empty application database.\n")
+    except (OSError, ValueError, psycopg.Error, subprocess.SubprocessError):
+        parser.exit(1, "Database restore failed; original state was retained. Check target readiness and use an empty application database.\n")
 
 
 if __name__ == "__main__":

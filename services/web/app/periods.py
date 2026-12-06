@@ -10,10 +10,8 @@ from fastapi import HTTPException, Query
 from .core import db
 from .db import HOUR_RETENTION, MINUTE_RETENTION, empty_point
 
-# Calendar periods in the browser's time zone; "custom" takes from/to dates. The rolling
-# periods of earlier releases are still accepted.
+# Calendar periods in the browser's time zone; "custom" takes from/to dates.
 PERIODS = ("today", "yesterday", "week", "month", "last_month", "all", "custom")
-ROLLING = {"24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400}
 
 
 def range_bounds(name: str, tz: int, date_from: str | None = None, date_to: str | None = None,
@@ -21,8 +19,6 @@ def range_bounds(name: str, tz: int, date_from: str | None = None, date_to: str 
     """[start, end) of a period, in seconds. tz is the browser's offset east of UTC: days, weeks
     (from Monday) and months begin at its local midnight."""
     now = int(time.time()) if now is None else now
-    if name in ROLLING:
-        return now - ROLLING[name], now + 1
     if name not in PERIODS or abs(tz) > 14 * 3600:
         raise HTTPException(400, "Unknown range")
     utc = datetime.timezone.utc
