@@ -39,7 +39,7 @@ def test_many_rejected_attempts_are_a_warning_not_an_error(client):
     try:
         items = {i["key"]: i for i in client.get("/api/attention").json()["attention"]}
         assert items["rejections"]["level"] == "warning" and items["rejections"]["title"].startswith("25 rejected")
-        assert items["rejections"]["action"] == {"label": "Review", "href": "#/statistics"}
+        assert items["rejections"]["action"] is None
     finally:
         db.execute("DELETE FROM rejections WHERE address = '203.0.113.9'")
     assert "rejections" not in {i["key"] for i in client.get("/api/attention").json()["attention"]}

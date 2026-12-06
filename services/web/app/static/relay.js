@@ -1,5 +1,5 @@
 'use strict';
-/* Apple Network Relay: sessions, activity, profile signing and profile downloads. */
+/* Apple relay page: state, profile signing and diagnostics; the profile download button. */
 
 // The relay service itself. Each client's sessions, traffic and connection log are on the
 // Clients and Sessions pages, next to its OpenVPN ones.
@@ -10,12 +10,13 @@ function relayView(el) {
   const filter = h('input', { class: 'input', placeholder: 'Filter by client or destination', 'aria-label': 'Filter relay activity', onInput: () => draw() });
   let info = null, loading = false;
   const signingSetup = relaySigningCard();
-  el.append(topbar('Apple Network Relay', 'The relay service: state, limits, diagnostics and profile signing',
+  const sub = h('span', null, 'loading…');
+  // State first, then the signing settings, then the diagnostics.
+  el.append(topbar('Apple relay', sub,
     h('button', { class: 'btn', onClick: () => { load(); loadSigning(); } }, icon('refresh'), 'Refresh')),
-    h('div', { class: 'stack' }, summary,
-      h('p', { class: 'small muted', style: 'margin:0' }, 'Each client\'s relay sessions, traffic and connection log are on its page under ', h('a', { href: '#/clients' }, 'Clients'), '; every session is under ', h('a', { href: '#/sessions' }, 'Sessions'), '.'),
-      h('details', { class: 'settings-details' }, h('summary', null, 'Live connections and diagnostics'), h('div', { class: 'stack' }, filter, card('Open connections', active), card('Recent activity', events),
-        h('p', { class: 'small muted' }, 'The relay\'s own view: the latest 500 events since it started, including requests without a valid credential.'))), signingSetup.card));
+    h('div', { class: 'stack' }, summary, signingSetup.card,
+      h('details', { class: 'settings-details' }, h('summary', null, 'Diagnostics'), h('div', { class: 'stack' }, filter, card('Open connections', active), card('Recent activity', events),
+        h('p', { class: 'small muted' }, 'The last 500 relay events since it started, including requests without a valid credential. Per-client logs are on each client\'s page.')))));
   const reason = value => (value || '').replace(/_/g, ' ');
   function table(rows, current) {
     const text = filter.value.toLowerCase();
@@ -43,7 +44,7 @@ function relayView(el) {
         if (e.currentTarget.open) expanded.add(c.client); else expanded.delete(c.client);
       } }, h('summary', { class: 'row', style: 'cursor:pointer;padding:8px 0;flex-wrap:wrap' },
         h('span', { class: 'relay-toggle', 'aria-hidden': 'true' }, '›'), c.client ? h('a', { href: '#/clients/' + encodeURIComponent(c.client) }, h('strong', null, c.client)) : h('strong', null, 'Unauthenticated requests'),
-        c.client ? h('span', { class: 'pill' }, c.guest ? 'Guest' : 'Full access') : null,
+        c.client ? h('span', { class: 'pill' }, c.guest ? 'Guest' : 'Full') : null,
         h('span', { class: 'small' }, current ? `${fmtNum(c.active)} connections · ${c.tcp} TCP / ${c.udp} UDP · ${c.destinations} destinations` : `${fmtNum(c.accepted)} accepted · ${fmtNum(c.failed)} failed · ${fmtNum(c.denied)} denied`),
         h('span', { class: 'small muted' }, `↓ ${fmtBytes(c.bytes_down)} · ↑ ${fmtBytes(c.bytes_up)}`)),
         h('div', { class: 'stack', style: 'gap:8px' }, c.uncounted_flows ? h('span', { class: 'small muted' }, `${c.uncounted_flows} flows have uncounted payload bytes`) : null, c.last_error ? h('div', { class: 'small muted' }, `Last issue: ${reason(c.last_error)} · ${fmtDateTime(c.last_error_at)}`) : null,
@@ -57,14 +58,16 @@ function relayView(el) {
     // Older relays report one "transport" and no "transports".
     const open = info.transports || {};
     const limits = info.limits;
+    const running = info.ready && info.policy_ready !== false;
+    setChildren(sub, running ? good('Running') : h('span', { class: 'bad-text' }, !info.ready ? 'Unavailable' : 'Policy unavailable'));
     summary.replaceChildren(
-      tile('Relay backend', !info.ready ? 'Unavailable' : info.policy_ready === false ? 'Policy unavailable' : 'Running', info.ready ? `started ${fmtDateTime(info.started_at)}` : info.message),
+      tile('Relay', running ? good('Running') : h('span', { class: 'bad-text' }, !info.ready ? 'Unavailable' : 'Policy unavailable'), info.ready ? `started ${fmtDateTime(info.started_at)}` : info.message),
       tile('Listening', !info.ready ? '—' : [open.http3 ? 'HTTP/3' : null, open.http2 ? 'HTTP/2' : null].filter(Boolean).join(' + ') || 'nothing', !info.ready ? '' : relayPorts(info).join(' · ')),
       tile('Certificate', !info.ready ? '—' : !info.tls ? 'none' : `${Math.max(0, Math.floor((info.tls.not_after - Date.now() / 1000) / 86400))} days left`,
-        !info.tls ? 'relay-tls/ is empty: HTTP/3 and direct HTTP/2 wait for it' : `${(info.tls.names || []).join(', ')} · ${info.tls.issuer || ''} · until ${fmtDate(info.tls.not_after)}`),
-      tile('Open connections', info.ready ? fmtNum(info.active.length) : '—', limits ? `limit ${fmtNum(limits.flows)} in total · ${fmtNum(limits.per_client)} per client` : ''),
+        !info.tls ? 'data/relay-tls/ is empty' : `${(info.tls.names || []).join(', ')} · ${info.tls.issuer || ''} · until ${fmtDate(info.tls.not_after)}`),
+      tile('Open connections', info.ready ? fmtNum(info.active.length) : '—', limits ? `limit ${fmtNum(limits.flows)} · ${fmtNum(limits.per_client)} per client` : ''),
       tile('Since it started', info.ready ? fmtNum(info.total || 0) : '—', `accepted · ${fmtNum(info.failed || 0)} failed · ${fmtNum(info.denied || 0)} denied`
-        + ((info.metrics || {}).udp_oversize_drops_total ? ` · ${fmtNum(info.metrics.udp_oversize_drops_total)} UDP packets too large for HTTP/3 dropped` : '')));
+        + ((info.metrics || {}).udp_oversize_drops_total ? ` · ${fmtNum(info.metrics.udp_oversize_drops_total)} oversize UDP dropped` : '')));
     active.replaceChildren(groups(true));
     events.replaceChildren(groups(false));
   }
@@ -81,25 +84,26 @@ function relayView(el) {
 
 function relaySigningCard() {
   const status = h('div', { class: 'stack', style: 'gap:6px' });
-  const url = h('input', { class: 'input', type: 'url', placeholder: 'https://openvpn.example.com/internal/relay-sign', 'aria-label': 'Profile signer URL' });
+  const url = h('input', { class: 'input', type: 'url', placeholder: 'http://127.0.0.1:8085/internal/relay-sign', 'aria-label': 'Profile signer URL' });
   const token = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', 'aria-label': 'Shared signing token' });
   const required = h('input', { type: 'checkbox', checked: true, 'aria-label': 'Require signed relay profiles' });
   let initialized = false;
   function show(s) {
     if (!initialized) {
-      url.value = s.url || (location.protocol === 'https:' ? location.origin + '/internal/relay-sign' : '');
+      url.value = s.url || '';
       required.checked = s.required; initialized = true;
     }
-    token.placeholder = s.token_configured ? 'Token saved · leave blank to keep it' : 'Enter the shared signing token';
-    status.replaceChildren(h('strong', null, s.ready ? 'Signed downloads enabled' : s.configured ? 'Signer unavailable — downloads blocked' : s.required ? 'Signed downloads blocked — complete signing setup' : 'Unsigned downloads explicitly allowed'),
-      h('span', { class: 'small muted' }, s.ready ? `${s.subject} · certificate expires ${fmtDateTime(s.expires_at)}` : s.message));
+    token.placeholder = s.token_configured ? 'Saved. Leave empty to keep it.' : 'Signing token';
+    status.replaceChildren(h('strong', null, s.ready ? good('Signed downloads enabled') : h('span', { class: s.required || s.configured ? 'bad-text' : 'warn-text' },
+      s.configured ? 'Signer unavailable. Downloads blocked.' : s.required ? 'Downloads blocked: signing not set up' : 'Unsigned downloads allowed')),
+      h('span', { class: 'small muted' }, s.ready ? `${s.subject} · expires ${fmtDateTime(s.expires_at)}` : s.message));
   }
   async function load() { try { show(await api('/api/relay/signing')); } catch(e) { status.textContent = e.message; } }
   const result = card('Profile signing', h('div', { class: 'form' }, status,
-    field('Profile signer URL', url, 'The profile-signer service on this server: http://127.0.0.1:8085/internal/relay-sign.'),
-    field('Shared signing token', token, 'RELAY_PROFILE_SIGNING_TOKEN from this server’s .env. The token is never returned to this page.'),
+    field('Profile signer URL', url, 'The signer of this server: http://127.0.0.1:8085/internal/relay-sign'),
+    field('Shared signing token', token, 'RELAY_PROFILE_SIGNING_TOKEN from .env. Never shown here.'),
     h('label', { class: 'check' }, required, 'Require signed relay profiles'),
-    h('p', { class: 'small muted' }, 'After signing is ready, download the profile again and replace the old unsigned profile on the iPhone. Signing does not change relay connectivity.'),
+    h('p', { class: 'small muted' }, 'Installed unsigned profiles keep working. Download again for a signed one.'),
     h('div', { class: 'row' }, h('button', { class: 'btn primary', onClick: async () => {
       try {
         const s = await withToast(api('/api/relay/signing', { method: 'PUT', body: { url: url.value.trim(), token: token.value.trim() || null, required: required.checked } }), 'Signing settings saved');
@@ -122,19 +126,19 @@ function relayPorts(status) {
   const port = bind => bind && bind !== 'off' ? bind.replace(/^.*:/, '') : null;
   const state = up => up ? 'open' : 'closed';
   return [
-    `HTTP/3: UDP ${port(at.http3) || '?'} ${state(open.http3)}`,
-    `HTTP/2: TCP ${port(at.http2) || '?'} ${state(open.http2)}`,
+    `UDP ${port(at.http3) || '?'} ${state(open.http3)}`,
+    `TCP ${port(at.http2) || '?'} ${state(open.http2)}`,
   ];
 }
 function relayButton(c, small = false, onError = null) {
   return h('button', { class: 'btn' + (small ? ' sm' : ''), disabled: !c.relay_available,
-    title: c.relay_available ? 'Download a profile to install on your Apple device' : 'Ask your administrator to enable Apple relay',
+    title: c.relay_available ? 'Download the relay profile' : 'Apple relay is off',
     onClick: async event => {
       const button = event.currentTarget;
       button.disabled = true;
       try {
         const download = await api(`/api/clients/${encodeURIComponent(c.name)}/relay-download`);
-        if (!download?.url || !download?.csrf) throw new Error('Refresh this page before downloading your profile.');
+        if (!download?.url || !download?.csrf) throw new Error('Reload the page and try again.');
         // A real HTTP download lets Safari hand .mobileconfig to Settings.
         const form = h('form', { method: 'POST', action: download.url, hidden: true }, h('input', { type: 'hidden', name: 'csrf', value: download.csrf }));
         document.body.append(form);

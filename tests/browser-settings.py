@@ -71,7 +71,7 @@ def scenario(browser):
     # Detection never overwrites a value that is already there.
     proxies.fill('192.0.2.99/32')
     page.get_by_role('button',name='Detect addresses',exact=True).click()
-    page.get_by_text('Nothing was changed',exact=False).wait_for()
+    page.get_by_text('Nothing changed',exact=False).wait_for()
     assert proxies.input_value()=='192.0.2.99/32'
     page.get_by_label('Trusted networks',exact=True).fill('')
     page.get_by_role('button',name='Save',exact=True).click()
@@ -89,7 +89,7 @@ def scenario(browser):
     block_save[0]=True
     proxies.fill('192.0.2.98/32')
     page.get_by_role('button',name='Save',exact=True).click()
-    page.get_by_text('The gateway blocked this request.',exact=False).first.wait_for()
+    page.get_by_text('Blocked.',exact=False).first.wait_for()
     assert not errors,errors
     context.close()
 

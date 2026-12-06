@@ -103,7 +103,7 @@ def attention_report(live: dict[str, Any], now: int, services: list[dict[str, An
     remote, listen = pki.get_remote(), pki.server_listen()
     if remote["host"] in ("", "127.0.0.1", "localhost", "::1"):
         items.append(_item("error", "profile-host", "Client profiles point at " + (remote["host"] or "no address"),
-                           "Set this server's public address, then hand out the profiles again", "Settings", "#/settings/addresses",
+                           "Set the public address, then send the profiles again", "Settings", "#/settings/addresses",
                            warning="Client profiles point at " + (remote["host"] or "no address")
                            + " - set this server's public address under Settings, then hand out the profiles again"))
     dial = {r["proto"]: r["port"] for r in remote["remotes"]}
@@ -111,21 +111,21 @@ def attention_report(live: dict[str, Any], now: int, services: list[dict[str, An
         port, proto = sock["port"], sock["proto"]
         if proto not in dial:
             items.append(_item("error", f"profile-{proto}", f"Client profiles have no {proto.upper()} address",
-                               f"OpenVPN listens on {port}/{proto}; save the public address again", "Settings", "#/settings/addresses",
+                               f"OpenVPN listens on {port}/{proto}. Save the public address again.", "Settings", "#/settings/addresses",
                                warning=f"OpenVPN listens on {port}/{proto} but client profiles have no {proto.upper()} "
                                "address - save the public address again under Settings"))
         elif dial[proto] != port:
             items.append(_item("error", f"profile-{proto}", f"Client profiles dial {dial[proto]}/{proto}, OpenVPN listens on {port}/{proto}",
-                               "Correct it, unless a router forwards one port to the other", "Settings", "#/settings/addresses",
+                               "Fix it, unless the router forwards one port to the other", "Settings", "#/settings/addresses",
                                warning=f"Client profiles dial {dial[proto]}/{proto} but OpenVPN listens on {port}/{proto}"
                                " - correct it under Settings, unless a router forwards one port to the other"))
     key = "tc2-server.key" if pki.control_channel() == "tls-crypt-v2" else "ta.key"
     if not (settings.pki_dir / key).exists():
-        items.append(_item("error", "tls-key", "The tls-crypt key is missing", f"pki/{key} is not there: clients cannot connect",
+        items.append(_item("error", "tls-key", "tls-crypt key missing", f"pki/{key} is missing. Clients cannot connect.",
                            "Server", "#/server"))
     crl = status["crl"]
     if not crl["exists"]:
-        items.append(_item("error", "crl-missing", "The certificate revocation list is missing",
+        items.append(_item("error", "crl-missing", "Revocation list missing",
                            "OpenVPN refuses every client without it", "Regenerate CRL", call="/api/server/crl"))
     bad_ips = [(n, ip) for n, ip in sorted(pki.static_ips().items())
                if n in certs and certs[n]["cert"]["state"] == "valid" and pki.static_ip_problem(n, ip)]
@@ -139,12 +139,12 @@ def attention_report(live: dict[str, Any], now: int, services: list[dict[str, An
         missing = sorted(n for n, c in certs.items() if c["cert"]["state"] == "valid" and n not in enrolled)
         if missing:
             names = ", ".join(missing[:5]) + ("..." if len(missing) > 5 else "")
-            items.append(_item("error", "tfa-missing", f"2FA is enforced but {len(missing)} client(s) have no TOTP secret",
+            items.append(_item("error", "tfa-missing", f"2FA is enforced but {len(missing)} client{'s have' if len(missing) != 1 else ' has'} no TOTP secret",
                                names + " cannot connect", "Open client", "#/clients/" + quote(missing[0]),
                                warning=f"2FA is enforced but {len(missing)} client(s) have no TOTP secret: " + names))
     if not collector.alive():
-        items.append(_item("error", "collector", "The collector is not running",
-                           "No traffic or sessions are recorded; the container restarts itself soon", "Server", "#/server"))
+        items.append(_item("error", "collector", "Collector stopped",
+                           "Traffic and sessions are not recorded. The container restarts by itself.", "Server", "#/server"))
     for svc in services if services is not None else services_status(live):
         # OpenVPN down is the management item above.
         if svc["up"] is False and svc["key"] != "openvpn":
@@ -152,7 +152,7 @@ def attention_report(live: dict[str, Any], now: int, services: list[dict[str, An
     if expiring:
         expiring.sort()
         names = [n for _, n in expiring]
-        items.append(_item("warning", "clients-expiring", f"{len(expiring)} client certificate(s) expire within {EXPIRING_DAYS} days",
+        items.append(_item("warning", "clients-expiring", f"{len(expiring)} client certificate{'s expire' if len(expiring) != 1 else ' expires'} within {EXPIRING_DAYS} days",
                            " · ".join(f"{n} ({d} d)" for d, n in expiring[:5]) + (" …" if len(expiring) > 5 else ""),
                            "Renew", _clients_href(names, "expiring"),
                            warning=f"{counts['expiring']} client certificate(s) expire within {EXPIRING_DAYS} days"))
@@ -161,11 +161,11 @@ def attention_report(live: dict[str, Any], now: int, services: list[dict[str, An
                            "Regenerate it before then", "Regenerate CRL", call="/api/server/crl",
                            warning="The certificate revocation list expires soon - regenerate it on the Server page"))
     if status["server"] and status["server"]["not_after"] and status["server"]["not_after"] - now < EXPIRING_DAYS * 86400:
-        items.append(_item("warning", "server-cert", f"The server certificate expires within {EXPIRING_DAYS} days",
+        items.append(_item("warning", "server-cert", f"Server certificate expires within {EXPIRING_DAYS} days",
                            "Renew it with easy-rsa, then restart OpenVPN", "Server", "#/server",
                            warning="The server certificate expires within 30 days"))
     if status["ca"] and status["ca"]["not_after"] and status["ca"]["not_after"] - now < 90 * 86400:
-        items.append(_item("warning", "ca-cert", "The certificate authority expires within 90 days",
+        items.append(_item("warning", "ca-cert", "CA expires within 90 days",
                            "Every client needs a new profile from a new CA", "Server", "#/server",
                            warning="The certificate authority expires within 90 days"))
     bak = backup.status()
@@ -173,15 +173,14 @@ def attention_report(live: dict[str, Any], now: int, services: list[dict[str, An
     if bak["enabled"] and now - (bak["last"] or STARTED) > BACKUP_WARN_DAYS * 86400:
         items.append(_item("warning", "backup", f"No backup for more than {BACKUP_WARN_DAYS} days",
                            f"Last one {datetime.datetime.fromtimestamp(bak['last']).strftime('%Y-%m-%d %H:%M') if bak['last'] else 'never'}"
-                           " · see the UI log", "Back up now", call="/api/server/backup",
+                           " · see the web log", "Back up now", call="/api/server/backup",
                            warning=f"No backup for more than {BACKUP_WARN_DAYS} days - see the Server page and the UI log"))
     rejected = db.rejections(now - 86400)
     attempts = sum(r["count"] for r in rejected)
     if attempts >= REJECTION_WARN:
         sources = len({r["address"] for r in rejected})
         items.append(_item("warning", "rejections", f"{attempts} rejected OpenVPN attempts in 24 h",
-                           f"From {sources} address{'es' if sources != 1 else ''}; the list is under Statistics",
-                           "Review", "#/statistics"))
+                           f"From {sources} address{'es' if sources != 1 else ''}. The list is at the bottom of the Overview."))
     items.sort(key=lambda i: i["level"] != "error")      # stable: errors first, each in the order above
     return {"attention": [{k: v for k, v in i.items() if k != "warning"} for i in items],
             "warnings": [i["warning"] for i in items if i["warning"]], "counts": counts}

@@ -122,19 +122,19 @@ function toast(msg, kind) {
 }
 
 /* ------------------------------------------------------------------ api */
-async function responseError(response, fallback = 'Please try again') {
+async function responseError(response, fallback = 'Request failed') {
   let data;
   const content = await response.text();
   if ((response.headers.get('content-type') || '').includes('application/json')) {
     try { data = JSON.parse(content); } catch (_) {}
   }
   const messages = {
-    401: 'Your session has expired. Sign in again.',
-    403: 'The gateway blocked this request. Connect to your approved Wi-Fi, VPN or relay and try again. If you are already connected, contact your administrator.',
-    404: 'This feature is not available on the server yet. Ask your administrator to update the application and gateway.',
-    429: 'Too many attempts. Wait a moment and try again.',
-    502: 'The service is restarting or unavailable. Wait a moment and retry.',
-    503: 'The service is temporarily unavailable. Please retry or contact your administrator.',
+    401: 'Session expired. Sign in again.',
+    403: 'Blocked. Open this page from a trusted network (LAN or VPN).',
+    404: 'Not found. Open this page from a trusted network, or update the server.',
+    429: 'Too many attempts. Wait a moment.',
+    502: 'The server is restarting. Try again in a moment.',
+    503: 'Service unavailable. Try again in a moment.',
   };
   let message = data?.detail || messages[response.status] || fallback;
   if (Array.isArray(message)) message = message.map(item => `${(item.loc || []).slice(1).join('.')}: ${item.msg}`).join('; ');
@@ -147,13 +147,13 @@ async function api(path, opts = {}) {
   const init = { method: opts.method || 'GET', credentials: 'same-origin', headers: { 'X-Requested-With': 'fetch' } };
   if (opts.body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.body); }
   let res;
-  try { res = await fetch(path, init); } catch (_) { throw new Error('Cannot reach the server. Check your connection and try again.'); }
-  if (res.status === 401 && !opts.allow401) { signOut(); throw new Error('Your session has expired. Sign in again.'); }
+  try { res = await fetch(path, init); } catch (_) { throw new Error('Cannot reach the server.'); }
+  if (res.status === 401 && !opts.allow401) { signOut(); throw new Error('Session expired. Sign in again.'); }
   if (!res.ok) throw await responseError(res);
   const content = await res.text();
   if (!(res.headers.get('content-type') || '').includes('application/json')) return content;
   try { return JSON.parse(content); }
-  catch (_) { throw new Error('The server returned an unreadable response. Refresh the page and retry.'); }
+  catch (_) { throw new Error('Unreadable answer from the server. Reload the page.'); }
 }
 async function withToast(promise, okMsg) {
   try { const r = await promise; if (okMsg) toast(okMsg, 'ok'); return r; }
@@ -227,7 +227,8 @@ function applyTheme() {
 function parseRoute() {
   const [path, search] = location.hash.replace(/^#\/?/, '').split('?');
   const parts = path.split('/').filter(Boolean);
-  return { name: parts[0] || 'dashboard', param: parts[1] ? decodeURIComponent(parts[1]) : null, sub: parts[2] || null,
+  // Statistics is part of the Overview since 5.1: old bookmarks open the Overview.
+  return { name: (parts[0] === 'statistics' ? '' : parts[0]) || 'dashboard', param: parts[1] ? decodeURIComponent(parts[1]) : null, sub: parts[2] || null,
     query: Object.fromEntries(new URLSearchParams(search || '')) };
 }
 function go(hash) { location.hash = hash; }
@@ -296,7 +297,6 @@ function sidebar() {
     h('div', { class: 'brand' }, h('div', { class: 'logo' }, svg('svg', { viewBox: '0 0 24 24' }, svg('path', { d: 'M12 2a7 7 0 0 0-3.5 13.06V20h7v-4.94A7 7 0 0 0 12 2z' }))), 'Access server'),
     h('nav', { class: 'nav' },
       link('dashboard', 'Overview', 'dash', h('span', { class: 'pill', id: 'attention-pill', hidden: true })),
-      link('statistics', 'Statistics', 'chart'),
       link('clients', 'Clients', 'users', h('span', { class: 'pill', id: 'online-pill' }, live && (live.connected || live.relay_ready) ? [String(onlineClients(live).size), h('span', { class: 'pill-word' }, ' online')] : '…')),
       link('sessions', 'Sessions', 'sessions'),
       link('relay', 'Relay', 'lock'),
@@ -316,7 +316,7 @@ function renderView() {
   clearTimers();
   el.replaceChildren();
   document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#/' + state.route.name || (state.route.name === 'dashboard' && a.getAttribute('href') === '#/dashboard')));
-  const views = { dashboard: dashboardView, statistics: statisticsView, clients: clientsView, sessions: sessionsView, relay: relayView, server: serverView, settings: settingsView };
+  const views = { dashboard: dashboardView, clients: clientsView, sessions: sessionsView, relay: relayView, server: serverView, settings: settingsView };
   const fn = state.route.name === 'clients' && state.route.param ? clientDetailView : (views[state.route.name] || dashboardView);
   state.view = fn(el) || null;
 }
@@ -506,7 +506,6 @@ function loginView() {
   } }, field('Username', user), field('Password', pass), err, btn);
   return h('div', { class: 'login' }, h('div', { class: 'card' },
     h('div', { class: 'brand' }, h('div', { class: 'logo' }, svg('svg', { viewBox: '0 0 24 24' }, svg('path', { d: 'M12 2a7 7 0 0 0-3.5 13.06V20h7v-4.94A7 7 0 0 0 12 2z' }))), 'Access server'),
-    h('p', { class: 'small muted' }, 'Administrators sign in here.'),
     form));
 }
 

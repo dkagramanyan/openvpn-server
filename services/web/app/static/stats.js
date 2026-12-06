@@ -1,5 +1,5 @@
 'use strict';
-/* Statistics: everything chart-like about the traffic of all clients. */
+/* Traffic charts of all clients, shown on the Overview page under the live state. */
 
 // The loaded series as a CSV file: one row per bucket, both directions, total and per source.
 function exportCsv(data) {
@@ -43,12 +43,13 @@ function dailyClients(days) {
     h('p', { class: 'small muted card-note' }, peak.clients ? `average ${avg.toFixed(1)} a day · peak ${peak.clients} on ${new Date(peak.ts * 1000).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}` : 'No traffic in the last 14 days'));
 }
 
-function statisticsView(el) {
+// The traffic part of the Overview: its own period control and CSV export, loaded every minute.
+function trafficPanel() {
   const sectionsBox = sectionsCard('/api/sections', { clients: true });
   let data = null, src = 'all';
   const body = h('div', { class: 'stack' });
   const exportBtn = h('button', { class: 'btn', disabled: true, onClick: () => data && exportCsv(data) }, icon('download'), 'Export CSV');
-  el.append(topbar('Statistics', 'Traffic, usage and channels · all clients', rangeControl(load), exportBtn), body);
+  const head = h('div', { class: 'section-h' }, h('h2', null, 'Traffic'), h('div', { class: 'spacer' }), rangeControl(load), exportBtn);
   const throughputTile = h('div', { class: 'tile-slot' }), onlineTile = h('div', { class: 'tile-slot' });
   const sourceSeg = h('div', { class: 'chips', role: 'group', 'aria-label': 'Traffic source' }, SOURCES.map(([v, label]) =>
     h('button', { class: 'chip-btn' + (v === src ? ' active' : ''), 'aria-pressed': String(v === src), onClick: e => {
@@ -63,11 +64,11 @@ function statisticsView(el) {
   body.append(kpi,
     h('section', { class: 'card' }, h('div', { class: 'card-h' }, rangeTitle, sourceSeg), h('div', { class: 'card-b' }, rangeEl)),
     h('div', { class: 'grid two' },
-      h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Busiest hours · last 7 days'), h('span', { class: 'small muted' }, 'darker = more traffic')), h('div', { class: 'card-b' }, heatEl)),
+      h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Busiest hours, 7 days')), h('div', { class: 'card-b' }, heatEl)),
       h('section', { class: 'card' }, h('div', { class: 'card-h' }, topTitle), h('div', { class: 'card-b' }, top))),
     h('div', { class: 'grid two' },
       h('section', { class: 'card' }, h('div', { class: 'card-h' }, hourTitle), h('div', { class: 'card-b' }, hourEl)),
-      h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Active clients per day · 14 days')), h('div', { class: 'card-b' }, dailyEl))),
+      h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Active clients per day, 14 days')), h('div', { class: 'card-b' }, dailyEl))),
     h('section', { class: 'card' }, h('div', { class: 'card-h' }, channelTitle), h('div', { class: 'card-b' }, channels)),
     sectionsBox.card, rej);
 
@@ -75,14 +76,14 @@ function statisticsView(el) {
     const relay = live.relay || [], on = onlineClients(live);
     const down = live.rate_out + relay.reduce((n, c) => n + c.rate_down, 0), up = live.rate_in + relay.reduce((n, c) => n + c.rate_up, 0);
     const last = data ? data.hour.slice(-30).map(p => (p.bytes_out + p.bytes_in) / 60) : [];
-    throughputTile.replaceChildren(tile('Throughput now', [fmtBits(down), h('small', null, '↓')], `↑ ${fmtBits(up)} · OpenVPN and relay`, last.length > 1 ? sparkline(last) : null));
+    throughputTile.replaceChildren(tile('Throughput now', [fmtBits(down), h('small', null, '↓')], `↑ ${fmtBits(up)}`, last.length > 1 ? sparkline(last) : null));
     const vpn = [...on.values()].filter(v => v.vpn).length, rel = [...on.values()].filter(v => v.relay).length;
     onlineTile.replaceChildren(tile('Online now', [live.connected || live.relay_ready ? on.size : '—', data ? h('small', null, `of ${data.counts.valid}`) : null],
-      `OpenVPN ${vpn}${live.connected ? '' : ' (unreachable)'} · relay ${rel}${live.relay_ready ? '' : ' (unreachable)'}`));
+      `OpenVPN ${live.connected ? vpn : 'down'} · relay ${live.relay_ready ? rel : 'down'}`));
   }
   function draw() {
     if (!data) return;
-    const t = data.totals, rl = rangeLabel(state.range), pick = (p, dir) => trafficOf(p, dir, src);
+    const t = data.totals, pick = (p, dir) => trafficOf(p, dir, src);
     const what = src === 'all' ? '' : ' · ' + SOURCES.find(x => x[0] === src)[1];
     const hourOpts = { ts: data.hour.map(p => p.ts), series: [{ label: 'Download', cls: 's1', values: data.hour.map(p => pick(p, 'out') / 60) }, { label: 'Upload', cls: 's2', values: data.hour.map(p => pick(p, 'in') / 60) }], fmtY: fmtBits, fmtX: fmtTime, fmtXFull: ts => fmtTime(ts), height: 200, aria: 'Throughput in the last hour' };
     const bucket = data.bucket;
@@ -90,21 +91,21 @@ function statisticsView(el) {
     const rangeOpts = { ts: data.series.map(p => p.ts), series: [{ label: 'Download', cls: 's1', values: data.series.map(p => pick(p, 'out')) }, { label: 'Upload', cls: 's2', values: data.series.map(p => pick(p, 'in')) }], fmtY: v => fmtBytes(v, 0), fmtX, fmtXFull: bucket >= 86400 ? fmtDate : fmtDateTime, height: 240, aria: 'Traffic per ' + (bucket >= 86400 ? 'day' : bucket >= 3600 ? 'hour' : '10 minutes') };
     if (!hourChart) { hourChart = lineChart(hourEl, hourOpts); rangeChart = lineChart(rangeEl, rangeOpts); }
     else { hourChart.update(hourOpts); rangeChart.update(rangeOpts); }
-    hourTitle.textContent = 'Throughput · last 60 minutes' + what;
-    topTitle.textContent = 'Top clients · ' + rl + what;
-    rangeTitle.textContent = 'Traffic · ' + rl + what;
-    channelTitle.textContent = 'By channel · ' + rl;
+    hourTitle.textContent = 'Throughput, 60 minutes' + what;
+    topTitle.textContent = 'Top clients' + what;
+    rangeTitle.textContent = 'Traffic over time' + what;
+    channelTitle.textContent = 'By channel';
     const share = (part, all) => all ? ` (${Math.round(part / all * 100)}%)` : '';
     kpi.replaceChildren(onlineTile,
-      tile('Download · ' + rl, fmtBytes(t.bytes_out), `OpenVPN ${fmtBytes(t.vpn.bytes_out)} · relay ${fmtBytes(t.relay.bytes_out)}`, sparkline(data.series.map(p => p.bytes_out).slice(-24))),
-      tile('Upload · ' + rl, fmtBytes(t.bytes_in), `OpenVPN ${fmtBytes(t.vpn.bytes_in)} · relay ${fmtBytes(t.relay.bytes_in)}`, sparkline(data.series.map(p => p.bytes_in).slice(-24))),
+      tile('Download', fmtBytes(t.bytes_out), `OpenVPN ${fmtBytes(t.vpn.bytes_out)} · relay ${fmtBytes(t.relay.bytes_out)}`, sparkline(data.series.map(p => p.bytes_out).slice(-24))),
+      tile('Upload', fmtBytes(t.bytes_in), `OpenVPN ${fmtBytes(t.vpn.bytes_in)} · relay ${fmtBytes(t.relay.bytes_in)}`, sparkline(data.series.map(p => p.bytes_in).slice(-24))),
       throughputTile);
     const all = t.bytes_in + t.bytes_out;
     channels.replaceChildren(
       bars([['OpenVPN', t.vpn], ['Apple relay', t.relay]].map(([label, v]) => ({ label, value: v.bytes_in + v.bytes_out, title: `↓ ${fmtBytes(v.bytes_out)} · ↑ ${fmtBytes(v.bytes_in)}` + share(v.bytes_in + v.bytes_out, all) })), { empty: 'No traffic in this period' }),
-      h('p', { class: 'small muted card-note' }, `${plural(t.clients, 'active client')}: ${fmtNum(t.vpn_clients)} over OpenVPN, ${fmtNum(t.relay_clients)} over the relay · ${plural(t.vpn_visits, 'OpenVPN visit')}, ${plural(t.relay_sessions, 'relay session')}. Xray traffic is not recorded.`));
+      h('p', { class: 'small muted card-note' }, `${plural(t.clients, 'active client')}: OpenVPN ${fmtNum(t.vpn_clients)}, relay ${fmtNum(t.relay_clients)}. ${plural(t.vpn_visits, 'OpenVPN visit')}, ${plural(t.relay_sessions, 'relay session')}. Xray traffic is not counted.`));
     top.replaceChildren(bars(data.top.map(c => ({ label: clientLabel(c.name), value: pick(c, 'in') + pick(c, 'out'), href: c.name.includes('#') ? null : '#/clients/' + encodeURIComponent(c.name), title: `↓ ${fmtBytes(pick(c, 'out'))} · ↑ ${fmtBytes(pick(c, 'in'))}` + (src === 'all' ? ` · of it relay ↓ ${fmtBytes(trafficOf(c, 'out', 'relay'))} ↑ ${fmtBytes(trafficOf(c, 'in', 'relay'))}` : '') })).filter(r => r.value > 0).sort((a, b) => b.value - a.value)));
-    rej.replaceChildren(data.rejections.length ? card('Rejected OpenVPN connection attempts · last 24 h', rejectionsTable(data.rejections, true)) : '');
+    rej.replaceChildren(data.rejections.length ? card('Rejected OpenVPN connections, 24 h', rejectionsTable(data.rejections, true)) : '');
   }
   async function load() {
     body.classList.add('loading');
@@ -121,7 +122,5 @@ function statisticsView(el) {
     renderLive(data.live);
     body.classList.remove('loading');
   }
-  load();
-  every(60000, load);
-  return { onLive: live => { if (data) renderLive(live); } };
+  return { element: h('div', { class: 'stack' }, head, body), load, onLive: live => { if (data) renderLive(live); } };
 }

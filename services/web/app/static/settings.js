@@ -53,31 +53,34 @@ function networkForm(saved, relay, general) {
   [domain, website].forEach(input => input.addEventListener('input', refresh));
 
   /* -- the relay's listeners and certificate --------------------------------- */
-  const relayStatus = h('div', { class: 'status-list', role: 'status' }, h('div', { class: 'small muted' }, 'Asking the relay…'));
-  const statusRow = (ok, label, detail) => h('div', { class: 'status-row ' + (ok === null ? 'unknown' : ok ? 'ok' : 'bad') },
-    h('span', { class: 'status-dot' + (ok ? ' on' : '') }), h('strong', null, label), detail ? h('span', { class: 'small muted' }, detail) : null);
+  const relayStatus = h('div', { class: 'status-list', role: 'status' }, h('div', { class: 'small muted' }, 'Loading…'));
+  // A status row: dot, label, the state word in its colour, then an optional detail.
+  const statusRow = (ok, label, word, detail) => h('div', { class: 'status-row ' + (ok === null ? 'unknown' : ok ? 'ok' : 'bad') },
+    h('span', { class: 'status-dot' + (ok ? ' on' : '') }), h('strong', null, label),
+    word ? h('span', { class: 'small ' + (ok === null ? 'ink2' : ok ? 'good-text' : 'bad-text') }, word) : null,
+    detail ? h('span', { class: 'small muted' }, detail) : null);
   api('/api/relay/status').then(status => {
     const open = status.transports || {};
     const rows = [];
-    if (!status.ready) rows.push(statusRow(false, 'Relay not reachable', 'its listeners cannot be checked now'));
+    if (!status.ready) rows.push(statusRow(false, 'Relay', 'Unreachable'));
     else {
       const at = status.addresses || {};
       const port = bind => bind && bind !== 'off' ? bind.replace(/^.*:/, '') : '?';
-      rows.push(statusRow(!!open.http3, `HTTP/3 (UDP ${port(at.http3)})`, open.http3 ? 'open: devices use it first' : 'closed: devices use HTTP/2'));
-      rows.push(statusRow(!!open.http2, `HTTP/2 (TCP ${port(at.http2)})`, open.http2 ? 'open: the fallback' : 'closed'));
-      rows.push(statusRow(null, 'Router', `forward UDP ${port(at.http3)} and TCP ${port(at.http2)} to this server`));
+      rows.push(statusRow(!!open.http3, `HTTP/3 (UDP ${port(at.http3)})`, open.http3 ? 'Open' : 'Closed'));
+      rows.push(statusRow(!!open.http2, `HTTP/2 (TCP ${port(at.http2)})`, open.http2 ? 'Open' : 'Closed'));
+      rows.push(statusRow(null, 'Router forwards', `UDP ${port(at.http3)}, TCP ${port(at.http2)}`));
     }
     const tls = status.tls;
     if (tls && tls.not_after) {
       const days = Math.floor((tls.not_after - Date.now() / 1000) / 86400);
-      const good = tls.ok !== false && days >= 21;
-      rows.push(statusRow(good, 'Certificate', `${(tls.names || []).join(', ') || 'relay'} · expires ${fmtDate(tls.not_after)} (${fmtDays(days)})`
-        + (tls.issuer ? ` · ${tls.issuer}` : '') + (days < 21 && days >= 0 ? ' · renew soon' : '')));
+      const valid = tls.ok !== false && days >= 21;
+      rows.push(statusRow(valid, 'Certificate', valid ? 'Valid' : days < 0 ? 'Expired' : 'Renew soon', `${(tls.names || []).join(', ') || 'relay'} · expires ${fmtDate(tls.not_after)} (${fmtDays(days)})`
+        + (tls.issuer ? ` · ${tls.issuer}` : '')));
     } else if (tls === null) {
-      rows.push(statusRow(false, 'Certificate', 'none on this server yet'));
+      rows.push(statusRow(false, 'Certificate', 'None'));
     }
     relayStatus.replaceChildren(...rows);
-  }, () => { relayStatus.replaceChildren(statusRow(null, 'Relay status unavailable')); });
+  }, () => { relayStatus.replaceChildren(statusRow(false, 'Relay', 'Status unavailable')); });
 
   /* -- the request body ---------------------------------------------------- */
   const collect = () => {
@@ -123,7 +126,7 @@ function networkForm(saved, relay, general) {
   const markSaved = () => { baseline = snapshot(); changed(); };
 
   /* -- address detection ---------------------------------------------------- */
-  const detection = h('div', { class: 'detection-status', role: 'status' }, 'Looking up this server’s and the reverse proxy’s addresses…');
+  const detection = h('div', { class: 'detection-status', role: 'status' }, 'Detecting addresses…');
   const suggestionTargets = { proxy_cidrs: proxies };
   const loopbackOnly = input => parseList(input.value).every(v => ['127.0.0.1/32', '::1/128', '127.0.0.1'].includes(v));
   const detect = async () => {
@@ -143,9 +146,9 @@ function networkForm(saved, relay, general) {
         h('strong', null, `Reverse proxy: ${found.gateway_ipv4 || 'not found'} · This server: ${found.server_ipv4 || 'not found'}`),
         h('p', { class: 'small muted' }, filled.length
           ? `Filled in: ${filled.join(', ')}. Check them, then save.`
-          : 'Nothing was changed; fields that already have a value are kept.'));
+          : 'Nothing changed. Filled fields are kept.'));
     } catch (error) {
-      detection.textContent = 'Addresses could not be detected; enter them by hand. ' + error.message;
+      detection.textContent = 'Detection failed: ' + error.message;
     }
   };
 
@@ -157,45 +160,45 @@ function networkForm(saved, relay, general) {
   const restartVPN = async () => {
     await save();
     await api('/api/server/restart', { method: 'POST' });
-    return 'Saved. The VPN is restarting; connected clients reconnect by themselves.';
+    return 'Saved. The VPN is restarting. Clients reconnect by themselves.';
   };
 
   /* -- panes ---------------------------------------------------------------- */
   const portField = p => field(`Public ${p.proto.toUpperCase()} port`, p.input);
   const panes = {
     addresses: h('div', { class: 'stack' },
-      group(null, 'Empty fields use the value shown in grey.',
+      group(null, 'Empty fields use the grey value.',
         h('div', { class: 'form cols' },
           field('Domain', domain),
-          field('Website hostname', website, 'Where one-time links and device enrolment (/p/, /acme/) open, unless OVPN_PROFILE_BASE_URL is set.'),
+          field('Website hostname', website, 'One-time links and device enrolment (/p/, /acme/). OVPN_PROFILE_BASE_URL overrides it.'),
           field('VPN address in profiles', vpnHost, 'The server name OpenVPN profiles connect to.'),
           h('div', { class: 'form cols' }, ...vpnPorts.map(portField))))),
     relay: h('div', { class: 'stack' },
       group('Listeners', null, relayStatus,
         more('How devices use HTTP/3 and HTTP/2',
-          h('p', { class: 'small', style: 'margin:0' }, 'Every relay profile carries the relay address twice: HTTP/3 (UDP) first and HTTP/2 (TCP) as the fallback, with one credential, both straight to this server. Both need the relay’s UDP and TCP port forwarded from the router to this server and the relay hostname’s certificate here (relay-cert). Profiles installed before 2.4.1 keep working over HTTP/2; download them again for HTTP/3.'))),
+          h('p', { class: 'small', style: 'margin:0' }, 'Each relay profile has two addresses on this server: HTTP/3 (UDP) first, HTTP/2 (TCP) as the fallback. Forward both ports on the router. relay-cert keeps the certificate. Profiles from before 2.4.1 use HTTP/2 only. Download them again for HTTP/3.'))),
       group('Profiles', null,
         h('div', { class: 'form' },
-          field('Apple relay URL', relayURL, 'The HTTPS address in relay profiles, e.g. https://example.com:8443.'),
+          field('Apple relay URL', relayURL, 'The address in relay profiles.'),
           h('label', { class: 'check' }, relayEnabled, 'Offer Apple relay profiles'),
           h('label', { class: 'check' }, relayDevices, 'Each new profile works on one device only'),
-          field('Configs per client', relayLimit, 'Device-bound relay profiles and Xray keys a client can have, together. A client can get its own number on its page.'),
-          field('Remove devices not seen for N days', relayInactive, 'A device-bound profile not used for this many days is removed, which frees its place. 0 = never.')),
+          field('Configs per client', relayLimit, 'Relay devices and Xray keys together. A client page can set its own number.'),
+          field('Remove devices not seen for N days', relayInactive, 'Frees the slot. 0 = never.')),
         more('How one-device profiles work',
-          h('p', { class: 'small', style: 'margin:0' }, 'The device makes its own key while the profile installs and gets a certificate from this server at /acme/ on the website hostname; a copy of the file installs nowhere else. Switching this on checks that the profile signer signs such profiles and that /acme/ answers at that address. Profiles installed earlier keep working until you revoke them on the client’s page. Installing a new profile on the same phone takes a new device slot: remove the old device there.')))),
+          h('p', { class: 'small', style: 'margin:0' }, 'The device makes its own key during the install and gets a certificate at /acme/ on the website hostname. A copied file installs nowhere else. Turning this on checks the signer and /acme/. Earlier profiles keep working until you revoke them. A new install on the same phone takes a new slot: remove the old device first.')))),
     vpn: h('div', { class: 'stack' },
       group(null, 'Static client addresses must stay inside the subnet.',
         h('div', { class: 'form cols' },
-          field('VPN subnet', vpn.vpn_subnet), field('Guest subnet', vpn.guest_subnet, 'Part of the VPN subnet; one address per guest device.'),
+          field('VPN subnet', vpn.vpn_subnet), field('Guest subnet', vpn.guest_subnet, 'Inside the VPN subnet. One address per guest device.'),
           field('First pool address', vpn.pool_first), field('Last pool address', vpn.pool_last),
           field('DNS servers', vpn.dns_servers, 'Guests can reach these for name lookups.'),
           field('Pushed routes', vpn.routes, 'Networks full-access clients reach through the VPN.')))),
     gateway: h('div', { class: 'stack' },
-      group(null, 'Zoraxy, nginx or another proxy in front of the website (port 8080 of this server).',
+      group(null, 'The proxy in front of port 8080 (Zoraxy, nginx).',
         h('div', { class: 'form cols' },
-          field('Proxy addresses', proxies, 'Its source addresses here. Only they may set a request’s client address.'),
+          field('Proxy addresses', proxies, 'The proxy’s source address as this server sees it. Only these may set the client address.'),
           field('Trusted networks', trusted,
-            'Through the reverse proxy, the admin pages and the 3x-ui panel answer only these (your LAN, the VPN subnet); one-time links answer everyone. Empty: links only.')),
+            'Through the proxy, admin pages and 3x-ui answer only these networks. One-time links answer everyone. Empty: links only.')),
         detection,
         h('div', null, h('button', { class: 'btn', type: 'button', onClick: detect }, 'Detect addresses')))),
   };
@@ -213,7 +216,7 @@ const SETTINGS_PANES = [
   { id: 'addresses', title: 'Public addresses', hint: 'Domain and what profiles connect to', form: true, needs: ['profiles'] },
   { id: 'relay', title: 'Apple relay', hint: 'Listeners, certificate, relay URL', form: true, needs: ['profiles'] },
   { id: 'vpn', title: 'VPN network', hint: 'Subnets, pool, DNS, routes', form: true, needs: ['restart'] },
-  { id: 'gateway', title: 'Reverse proxy', hint: 'Its addresses and the trusted networks', form: true, needs: [] },
+  { id: 'gateway', title: 'Reverse proxy', hint: 'Proxy addresses, trusted networks', form: true, needs: [] },
   { id: 'telegram', title: 'Telegram', hint: 'Bot token and your chat', needs: ['own'] },
   { id: 'email', title: 'Email', hint: 'Mail server for sending links', needs: ['own'] },
   { id: 'xray', title: 'Xray', hint: '3x-ui inbound for client keys', needs: ['own'] },
@@ -222,13 +225,13 @@ const SETTINGS_PANES = [
 ];
 const SETTINGS_NEEDS = {
   restart: ['Applies after a VPN restart', 'restart'],
-  profiles: ['New downloads of profiles carry it', 'profiles'],
-  own: ['Saved by its own buttons', 'own'],
+  profiles: ['Applies to new profile downloads', 'profiles'],
+  own: ['Has its own Save button', 'own'],
 };
 
 function settingsView(el) {
   const body = h('div', { class: 'settings-layout' }, h('div', { class: 'small muted' }, 'Loading…'));
-  el.append(topbar('Settings', 'Network, relay, reverse proxy, Telegram, email, router and your account'), body);
+  el.append(topbar('Settings', null), body);
   (async () => {
     let general, relay, network;
     try {
@@ -278,7 +281,7 @@ function settingsView(el) {
     const saveBtn = h('button', { class: 'btn', type: 'button', onClick: busy(async () => { await form.save(); return 'Saved.'; }) }, 'Save');
     const restartBtn = h('button', { class: 'btn', type: 'button', onClick: busy(form.restartVPN) }, 'Save and restart VPN');
     const discardBtn = h('button', { class: 'btn ghost', type: 'button', onClick: async () => {
-      if (!await confirmDialog('Discard changes', 'Unsaved changes in ' + paneTitles(form.changes().panes) + ' are dropped and the saved settings shown again.', 'Discard', true)) return;
+      if (!await confirmDialog('Discard changes', 'Drop unsaved changes in ' + paneTitles(form.changes().panes) + '?', 'Discard', true)) return;
       form.markSaved(); renderView();
     } }, 'Discard');
     const bar = h('div', { class: 'settings-bar' }, status, h('div', { class: 'settings-bar-actions' }, discardBtn, saveBtn, restartBtn));
@@ -300,7 +303,7 @@ function settingsView(el) {
       lastSaid = '';
       const needs = [];
       if (c.restart) needs.push(h('span', { class: 'need-chip restart' }, 'Needs a VPN restart'));
-      if (!needs.length) needs.push(h('span', { class: 'need-chip' }, 'Saving is enough'));
+      if (!needs.length) needs.push(h('span', { class: 'need-chip' }, 'Save applies it'));
       status.replaceChildren(h('strong', null, 'Unsaved: ' + paneTitles(c.panes)), h('div', { class: 'row needs' }, needs));
     };
     form.onChange(update);
@@ -332,7 +335,7 @@ function settingsView(el) {
       event.preventDefault(); event.stopPropagation();
       const sub = href.match(/^#\/settings(?:\/([\w-]+))?$/);
       if (sub) { if (sub[1] && known(sub[1])) show(sub[1]); return; }   // staying on this page keeps the changes
-      if (await confirmDialog('Leave without saving?', 'Unsaved changes in ' + paneTitles(form.changes().panes) + ' will be lost.', 'Leave', true)) {
+      if (await confirmDialog('Leave without saving?', 'Unsaved changes in ' + paneTitles(form.changes().panes) + ' are lost.', 'Leave', true)) {
         cleanup(); go(href);
       }
     };
@@ -383,9 +386,9 @@ function xrayCard() {
     setChildren(body,
       info.error ? h('div', { class: 'notice', role: 'alert' }, info.error) : null,
       info.panel_url ? h('p', { style: 'margin:0' }, h('a', { href: info.panel_url, target: '_blank', rel: 'noopener' }, 'Open the 3x-ui panel ↗'),
-        h('span', { class: 'small muted' }, ' — on the website hostname, from trusted networks.')) : null,
-      h('p', { class: 'small muted', style: 'margin:0' }, 'Create the inbound in the 3x-ui panel (VLESS + REALITY over TCP works best), forward its port on the router, then choose it here. ',
-        'Clients get a key from Share link or the Telegram bot; it stops working when their certificate ends. Xray gives internet only: private ranges and this server’s networks are blocked for everyone.'),
+        h('span', { class: 'small muted' }, ' (trusted networks only)')) : null,
+      h('p', { class: 'small muted', style: 'margin:0' }, 'Create the inbound in 3x-ui (VLESS + REALITY over TCP), forward its port on the router, then choose it here. ',
+        'A key stops working when the client’s certificate ends. Xray gives internet only: private ranges and this server’s networks are blocked.'),
       h('label', { class: 'check' }, on, 'Offer Xray keys to clients'),
       field('Inbound', inbound),
       h('div', { class: 'row' }, h('button', { class: 'btn primary', onClick: async () => {
@@ -393,7 +396,7 @@ function xrayCard() {
           await withToast(api('/api/xray/settings', { method: 'PUT', body: { enabled: on.checked, inbound_id: inbound.value ? Number(inbound.value) : null } }), 'Xray settings saved');
         } catch (_) {}
       } }, 'Save')),
-      h('p', { class: 'small muted', style: 'margin:0' }, 'The panel login is printed once in docker compose logs xui. The panel listens on XUI_LISTEN, port XUI_PORT.'));
+      h('p', { class: 'small muted', style: 'margin:0' }, 'Panel login: printed once in docker compose logs xui. Address: XUI_LISTEN, port XUI_PORT.'));
   })();
   return body;
 }
@@ -408,7 +411,7 @@ function mailCard() {
       .map(([v, l]) => h('option', { value: v, selected: v === info.security }, l)));
     const username = h('input', { class: 'input', value: info.username, autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Login' });
     const password = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', 'aria-label': 'Password',
-      placeholder: info.password_set ? 'Saved · leave blank to keep it' : 'The mailbox or app password' });
+      placeholder: info.password_set ? 'Saved. Leave empty to keep it.' : 'Mailbox or app password' });
     const sender = h('input', { class: 'input', value: info.sender, placeholder: 'vpn@example.com', spellcheck: 'false', 'aria-label': 'Sender address' });
     const senderName = h('input', { class: 'input', value: info.sender_name, placeholder: 'VPN', 'aria-label': 'Sender name' });
     const testTo = h('input', { class: 'input', type: 'email', placeholder: 'your address', 'aria-label': 'Test address', style: 'max-width:16rem' });
@@ -420,8 +423,8 @@ function mailCard() {
       } catch (_) {}
     };
     setChildren(body,
-      h('p', { class: 'small muted', style: 'margin:0' }, info.configured ? 'Email is set up: Send by email on a client page sends that client its one-time links.'
-        : 'Enter a mail server that accepts your login, e.g. your mail provider’s SMTP with an app password. The server needs outgoing access to its port.'),
+      h('p', { class: 'small muted', style: 'margin:0' }, info.configured ? good('Set up')
+        : 'Your mail provider’s SMTP server with an app password. This server needs outgoing access to its port.'),
       h('div', { class: 'row', style: 'align-items:flex-end' }, field('SMTP server', host), field('Port', port), field('Encryption', security)),
       h('div', { class: 'row', style: 'align-items:flex-end' }, field('Login', username), field('Password', password)),
       h('div', { class: 'row', style: 'align-items:flex-end' }, field('Sender address', sender), field('Sender name', senderName)),
@@ -439,7 +442,7 @@ function telegramCard() {
   const body = h('div', { class: 'stack' }, h('div', { class: 'small muted' }, 'Loading…'));
   const render = info => {
     const token = h('input', { class: 'input', type: 'password', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Bot token',
-      placeholder: info.configured ? (info.token_from_env ? 'From .env · paste one to replace it' : 'Saved · leave blank to keep it') : 'Paste the token from @BotFather' });
+      placeholder: info.configured ? (info.token_from_env ? 'From .env. Paste one to replace it.' : 'Saved. Leave empty to keep it.') : 'Token from @BotFather' });
     const chat = h('input', { class: 'input', inputmode: 'numeric', value: info.admin_chat_id ?? '', placeholder: 'e.g. 123456789', 'aria-label': 'Your chat ID' });
     const save = async tokenValue => {
       const id = chat.value.trim();
@@ -450,15 +453,15 @@ function telegramCard() {
     };
     setChildren(body,
       h('p', { class: 'small muted', style: 'margin:0' }, info.configured
-        ? ['The bot ', info.bot_username ? h('a', { href: `https://t.me/${info.bot_username}`, target: '_blank', rel: 'noopener' }, '@' + info.bot_username) : '(connecting…)', ' is on. Clients write to it; you enter their username on the client page under Telegram.']
-        : 'Create a bot with @BotFather (/newbot) and paste its token here. The server needs outgoing HTTPS to api.telegram.org.'),
+        ? [good('On'), ' ', info.bot_username ? h('a', { href: `https://t.me/${info.bot_username}`, target: '_blank', rel: 'noopener' }, '@' + info.bot_username) : '(connecting…)']
+        : 'Create a bot with @BotFather (/newbot) and paste its token. This server needs outgoing HTTPS to api.telegram.org.'),
       field('Bot token', token),
-      field('Your chat ID', chat, 'Access requests and newly linked accounts go here. To find it, send /start to the bot from your own account: it answers with your Telegram ID. Press Start in the bot before testing.'),
+      field('Your chat ID', chat, 'Gets access requests and new links. Send /start to the bot: it replies with your ID.'),
       h('div', { class: 'row' },
         h('button', { class: 'btn primary', onClick: () => save(token.value.trim() ? token.value.trim() : null) }, 'Save'),
         h('button', { class: 'btn', onClick: async () => { try { await withToast(api('/api/telegram/test', { method: 'POST', body: {} }), 'Test message sent'); } catch (_) {} } }, 'Send test message'),
         info.configured && !info.token_from_env ? h('button', { class: 'btn danger', onClick: async () => {
-          if (await confirmDialog('Remove the bot token', 'The bot stops answering until a token is saved again.', 'Remove', true)) save('');
+          if (await confirmDialog('Remove the bot token', 'The bot stops answering until you save a token.', 'Remove', true)) save('');
         } }, 'Remove token') : null),
       botAdmins());
   };
@@ -468,11 +471,11 @@ function telegramCard() {
     const account = h('input', { class: 'input', placeholder: '@username or Telegram ID', 'aria-label': 'Bot admin', style: 'max-width:16rem' });
     const draw = r => setChildren(list, r.admins.length ? r.admins.map(a => h('div', { class: 'row', style: 'gap:10px;align-items:center' },
       h('span', null, a.username ? '@' + a.username : 'ID ' + a.telegram_id),
-      h('span', { class: 'small muted' }, (a.telegram_id ? (a.username ? `linked${a.name ? ' · ' + a.name : ''}` : 'by ID') : 'not linked yet: writes /start to the bot') + ` · ${a.clients} client${a.clients === 1 ? '' : 's'} added`),
+      h('span', { class: 'small muted' }, (a.telegram_id ? (a.username ? `linked${a.name ? ' · ' + a.name : ''}` : 'by ID') : 'not linked (sends /start to link)') + ` · ${a.clients} client${a.clients === 1 ? '' : 's'}`),
       h('button', { class: 'btn sm danger', onClick: async () => {
-        if (await confirmDialog('Remove bot admin', `${a.username ? '@' + a.username : a.telegram_id} can no longer add or manage users in the bot. The clients they added stay; you manage them here.`, 'Remove', true))
+        if (await confirmDialog('Remove bot admin', `${a.username ? '@' + a.username : a.telegram_id} can no longer add or manage users. Their clients stay.`, 'Remove', true))
           try { draw(await withToast(api(`/api/telegram/admins/${a.id}`, { method: 'DELETE' }), 'Bot admin removed')); } catch (_) {}
-      } }, 'Remove'))) : [h('div', { class: 'small muted' }, 'None yet.')]);
+      } }, 'Remove'))) : [h('div', { class: 'small muted' }, 'None')]);
     const add = async () => {
       if (!account.value.trim()) return;
       try { draw(await withToast(api('/api/telegram/admins', { method: 'POST', body: { account: account.value.trim() } }), 'Bot admin added')); account.value = ''; } catch (_) {}
@@ -480,7 +483,7 @@ function telegramCard() {
     api('/api/telegram/admins').then(draw, e => setChildren(list, h('div', { class: 'small muted' }, e.message)));
     return h('div', { class: 'stack', style: 'gap:8px;margin-top:8px' },
       h('strong', null, 'Bot admins'),
-      h('p', { class: 'small muted', style: 'margin:0' }, 'They add users in the bot (Пользователи → Добавить пользователя: access, validity, number of configs) and manage the users they added: extend, guest or full access, configs, invite link, revoke. Your chat above manages every client.'),
+      h('p', { class: 'small muted', style: 'margin:0' }, 'They add users in the bot and manage only the users they added. Your chat manages every client.'),
       list,
       h('div', { class: 'row', style: 'gap:8px' }, account, h('button', { class: 'btn', onClick: add }, 'Add')));
   };
