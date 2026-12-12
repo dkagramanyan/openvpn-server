@@ -90,6 +90,29 @@ def test_statistics_buckets_by_weekday_and_hour_of_the_browser_clock(client):
         db.execute("DELETE FROM traffic_minute WHERE client_name = 'dave'")
 
 
+def test_xray_is_a_third_source_and_the_speed_report(client):
+    now = int(time.time())
+    ts = (now - 600) // 60 * 60
+    with db.tx() as conn:
+        db.add_traffic(conn, ts, "erin", 10, 3_000_000, "xray")
+        db.add_traffic(conn, ts - 60, "erin", 10, 1_000_000, "xray")
+        db.add_traffic(conn, ts, "erin", 20, 500, "vpn")             # not a busy minute
+    try:
+        data = client.get("/api/overview?range=week").json()
+        t = data["totals"]
+        assert t["xray"] == {"bytes_in": 20, "bytes_out": 4_000_000} and t["xray_clients"] >= 1
+        assert t["bytes_out"] == t["vpn"]["bytes_out"] + t["relay"]["bytes_out"] + t["xray"]["bytes_out"]
+        point = next(p for p in data["hour"] if p["ts"] == ts)
+        assert point["xray_out"] == 3_000_000 and point["vpn_out"] >= 500   # Xray is not counted as OpenVPN
+        sp = client.get("/api/statistics").json()["speed"]
+        assert sp["busy_bytes"] == 1_000_000
+        assert sp["sources"]["xray"]["minutes"] >= 2 and sp["sources"]["xray"]["peak"] >= 3_000_000
+        erin = [c for c in sp["clients"] if c["client"] == "erin"]
+        assert erin == [{"client": "erin", "source": "xray", "minutes": 2, "bytes": 4_000_000, "peak": 3_000_000}]
+    finally:
+        db.execute("DELETE FROM traffic_minute WHERE client_name = 'erin'")
+
+
 def test_events_of_one_client(client):
     db.add_event("note_changed", "dave", "admin", "x")
     db.add_event("note_changed", "alice", "admin", "y")

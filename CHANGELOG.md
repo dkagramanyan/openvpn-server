@@ -1,6 +1,30 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 5.2.0 - 2026-12-13
+
+Nothing changes in `.env` or the profiles. The database gets new columns at
+the first start: speed columns in `traffic_hour` and `traffic_day`, and the
+last 3x-ui counters in `xray_keys`. Older backups still restore.
+
+* **Xray traffic is counted**: the UI reads each key's traffic counters from
+  3x-ui every 20 seconds and stores the growth per minute as a third source,
+  `xray`. Totals, charts, the source switch, Top clients, the client pages and
+  the CSV export show OpenVPN, relay and Xray. The first look at a key only
+  sets its starting point, so earlier traffic is not counted.
+* **Download speed while in use**: a new Overview card shows the mean
+  download speed of OpenVPN, the relay and Xray over the last 14 days. It
+  also shows the fastest minute and a table per client. Only minutes with at
+  least 1 MB downloaded over one channel count, so idle connections do not
+  lower the mean. These minutes are kept when minutes fold into hours and
+  days. CSV gives one row per day, client and channel. The card shows what
+  clients downloaded, not what the line can carry.
+* **Fewer bot messages to admins**: no message when a key is first used or a
+  client adds a device. When a service is back after an outage, the bot edits
+  the outage message instead of sending a new one.
+* **Bot fixes**: the «Получить профиль» button opened nothing; it now opens
+  the OpenVPN setup. Shorter texts on the suspended screen and the Xray link.
+
 ## 5.1.0 - 2026-12-06
 
 This release changes the web UI and the bot texts only. Nothing changes in

@@ -366,6 +366,34 @@ def poll_online(db) -> None:
     _online.update(at=time.monotonic(), clients=counts, keys=keys_on)
 
 
+def poll_traffic(db, now: int | None = None) -> None:
+    """Our keys' traffic into the per-minute buckets (source "xray"). 3x-ui keeps cumulative counters
+    per key (clients/list: traffic.up/down, updated from Xray every few seconds); the growth since the
+    last look is added. The first look at a key sets its baseline only, so its earlier traffic does
+    not land in one minute; a counter that went down was reset in 3x-ui and counts from zero."""
+    if not enabled(db):
+        return
+    now = int(time.time()) if now is None else now
+    counters = {}
+    for row in call("GET", "panel/api/clients/list") or []:
+        traffic = row.get("traffic") or {}
+        email = (row.get("client") or row).get("email")
+        if email and "up" in traffic and "down" in traffic:
+            counters[email] = (int(traffic["up"] or 0), int(traffic["down"] or 0))
+    with db.tx() as conn:
+        for key in conn.execute("SELECT email, client_name, seen_up, seen_down FROM xray_keys").fetchall():
+            if key["email"] not in counters:
+                continue
+            up, down = counters[key["email"]]
+            if key["seen_up"] is not None:
+                # "up" is what the client sent: bytes_in, as for OpenVPN and the relay.
+                db.add_traffic(conn, now - now % 60, key["client_name"],
+                               up - key["seen_up"] if up >= key["seen_up"] else up,
+                               down - key["seen_down"] if down >= key["seen_down"] else down, source="xray")
+            if (up, down) != (key["seen_up"], key["seen_down"]):
+                conn.execute("UPDATE xray_keys SET seen_up = ?, seen_down = ? WHERE email = ?", (up, down, key["email"]))
+
+
 def online() -> dict | None:
     """{client: keys online} from the last look, or None when unknown (no look in the last 2 minutes)."""
     at = _online["at"]
@@ -391,6 +419,12 @@ class OnlineWatcher(threading.Thread):
                 poll_online(self.db)
             except Exception:
                 log.exception("xray: online keys not read")
+            try:
+                poll_traffic(self.db)
+            except PkiError:
+                pass        # 3x-ui not answering: poll_online has said so once
+            except Exception:
+                log.exception("xray: traffic not read")
             self._stop.wait(ONLINE_EVERY)
 
 

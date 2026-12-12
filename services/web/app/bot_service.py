@@ -19,7 +19,7 @@ from .api.telegram import (
 from .clients_view import admin_client_counts, clients_payload, find_client
 from .core import collector, db
 from .mgmt import ManagementError
-from .periods import range_bounds, split
+from .periods import SOURCES, range_bounds, split
 from .pki import PkiError
 from .schemas import (
     AccessBody,
@@ -219,7 +219,7 @@ class BotAdmin:
         xray_on = xray.online() if xray.enabled(db) else None
         tz = int(datetime.datetime.now().astimezone().utcoffset().total_seconds())
         start, end = range_bounds("today", tz)
-        today = split({source: db.totals(start, end, None, source) for source in ("vpn", "relay")})
+        today = split({source: db.totals(start, end, None, source) for source in SOURCES})
         return {**BotAdmin.health(), "used": {"relay": relay.get_settings(db)["enabled"], "xray": xray.enabled(db)},
                 "now": {"openvpn": len(live["clients"]), "relay": sum(c.get("devices", 0) for c in live["relay"]),
                         "xray": None if xray_on is None else sum(xray_on.values())},

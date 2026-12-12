@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import HTTPException, Query
 
 from .core import db
-from .db import HOUR_RETENTION, MINUTE_RETENTION, empty_point
+from .db import HOUR_RETENTION, MINUTE_RETENTION, SOURCES, empty_point
 
 # Calendar periods in the browser's time zone; "custom" takes from/to dates.
 PERIODS = ("today", "yesterday", "week", "month", "last_month", "all", "custom")
@@ -91,8 +91,8 @@ def fill_series(points: list[dict[str, int]], start: int, end: int, bucket: int,
 
 
 def split(by_source: dict[str, tuple[int, int]]) -> dict[str, Any]:
-    """Traffic of one client or period: the total and its OpenVPN and relay parts."""
+    """Traffic of one client or period: the total and its OpenVPN, relay and Xray parts."""
     parts = {source: {"bytes_in": by_source.get(source, (0, 0))[0], "bytes_out": by_source.get(source, (0, 0))[1]}
-             for source in ("vpn", "relay")}
+             for source in SOURCES}
     return {"bytes_in": sum(p["bytes_in"] for p in parts.values()),
             "bytes_out": sum(p["bytes_out"] for p in parts.values()), **parts}

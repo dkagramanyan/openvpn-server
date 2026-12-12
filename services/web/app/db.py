@@ -160,7 +160,7 @@ CREATE TABLE IF NOT EXISTS traffic_minute (
     client_name TEXT NOT NULL,
     bytes_in    BIGINT NOT NULL DEFAULT 0,
     bytes_out   BIGINT NOT NULL DEFAULT 0,
-    source      TEXT NOT NULL DEFAULT 'vpn',   -- "vpn" or "relay"
+    source      TEXT NOT NULL DEFAULT 'vpn',   -- "vpn", "relay" or "xray"
     PRIMARY KEY (ts, client_name, source)
 );
 CREATE TABLE IF NOT EXISTS traffic_hour (
@@ -168,7 +168,10 @@ CREATE TABLE IF NOT EXISTS traffic_hour (
     client_name TEXT NOT NULL,
     bytes_in    BIGINT NOT NULL DEFAULT 0,
     bytes_out   BIGINT NOT NULL DEFAULT 0,
-    source      TEXT NOT NULL DEFAULT 'vpn',   -- "vpn" or "relay"
+    source      TEXT NOT NULL DEFAULT 'vpn',   -- "vpn", "relay" or "xray"
+    busy_minutes INTEGER NOT NULL DEFAULT 0,  -- 5.2: the folded minutes with a download of BUSY_BYTES or more,
+    busy_out    BIGINT NOT NULL DEFAULT 0,  -- their download
+    peak_out    BIGINT NOT NULL DEFAULT 0,  -- and the largest download of one minute
     PRIMARY KEY (ts, client_name, source)
 );
 CREATE TABLE IF NOT EXISTS traffic_day (
@@ -176,7 +179,10 @@ CREATE TABLE IF NOT EXISTS traffic_day (
     client_name TEXT NOT NULL,
     bytes_in    BIGINT NOT NULL DEFAULT 0,
     bytes_out   BIGINT NOT NULL DEFAULT 0,
-    source      TEXT NOT NULL DEFAULT 'vpn',   -- "vpn" or "relay"
+    source      TEXT NOT NULL DEFAULT 'vpn',   -- "vpn", "relay" or "xray"
+    busy_minutes INTEGER NOT NULL DEFAULT 0,  -- 5.2: the folded minutes with a download of BUSY_BYTES or more,
+    busy_out    BIGINT NOT NULL DEFAULT 0,  -- their download
+    peak_out    BIGINT NOT NULL DEFAULT 0,  -- and the largest download of one minute
     PRIMARY KEY (ts, client_name, source)
 );
 CREATE TABLE IF NOT EXISTS events (
@@ -243,7 +249,9 @@ CREATE TABLE IF NOT EXISTS xray_keys (
     email       TEXT PRIMARY KEY,
     client_name TEXT NOT NULL,
     created_at  BIGINT NOT NULL,
-    label       TEXT
+    label       TEXT,
+    seen_up     BIGINT,     -- 5.2: 3x-ui's traffic counters at the last look (NULL: not looked yet)
+    seen_down   BIGINT
 );
 CREATE INDEX IF NOT EXISTS xray_keys_client ON xray_keys (client_name);
 -- Clients whose 3x-ui keys could not be removed when they were revoked (2.13): removed at the
@@ -293,7 +301,10 @@ CREATE TABLE IF NOT EXISTS telegram_screens (
 _HISTORY = (("vpn_sessions", "connected_at"), ("relay_sessions", "started_at"), ("relay_flows", "ts"),
             ("traffic_minute", "ts"), ("traffic_hour", "ts"), ("traffic_day", "ts"),
             ("section_traffic", "ts"), ("section_domains", "ts"), ("section_pending", "ts"))
-SOURCES = ("vpn", "relay")
+SOURCES = ("vpn", "relay", "xray")
+# A minute counts for the speed statistics when a client downloaded this much in it over one
+# source (8 Mbit, 133 kbit/s on average): idle minutes (keepalives, push) would only measure idleness.
+BUSY_BYTES = 1_000_000
 
 MINUTE_RETENTION = 2 * 86400      # minute buckets are kept for two days
 HOUR_RETENTION = 90 * 86400       # hourly buckets for 90 days, daily forever
@@ -316,7 +327,21 @@ _TRAFFIC_UNION = """
 
 
 def empty_point(ts: int) -> dict[str, int]:
-    return {"ts": ts, "bytes_in": 0, "bytes_out": 0, "vpn_in": 0, "vpn_out": 0, "relay_in": 0, "relay_out": 0}
+    return {"ts": ts, "bytes_in": 0, "bytes_out": 0, "vpn_in": 0, "vpn_out": 0, "relay_in": 0, "relay_out": 0,
+            "xray_in": 0, "xray_out": 0}
+
+
+# Download speed while in use: each source's minutes of BUSY_BYTES or more. Minute rows count
+# themselves; hourly and daily rows keep the busy minutes folded into them.
+_SPEED_UNION = f"""
+    SELECT ts, client_name, source, CASE WHEN bytes_out >= {BUSY_BYTES} THEN 1 ELSE 0 END AS busy_minutes,
+           CASE WHEN bytes_out >= {BUSY_BYTES} THEN bytes_out ELSE 0 END AS busy_out, bytes_out AS peak_out
+           FROM traffic_minute WHERE ts >= ? AND ts < ?
+    UNION ALL
+    SELECT ts, client_name, source, busy_minutes, busy_out, peak_out FROM traffic_hour WHERE ts >= ? AND ts < ?
+    UNION ALL
+    SELECT ts, client_name, source, busy_minutes, busy_out, peak_out FROM traffic_day  WHERE ts >= ? AND ts < ?
+"""
 
 
 def split_address(address: str | None) -> tuple[str | None, str]:
@@ -379,6 +404,12 @@ class Database:
             # The web accounts of clients, removed in 3.0: their columns, so that a snapshot restores
             # into a new database.
             conn.execute("ALTER TABLE users DROP COLUMN IF EXISTS client_name, DROP COLUMN IF EXISTS client_serial")
+            # 5.2: download speed while in use, and the Xray traffic counters.
+            for table in ("traffic_hour", "traffic_day"):
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS busy_minutes INTEGER NOT NULL DEFAULT 0, "
+                             "ADD COLUMN IF NOT EXISTS busy_out BIGINT NOT NULL DEFAULT 0, "
+                             "ADD COLUMN IF NOT EXISTS peak_out BIGINT NOT NULL DEFAULT 0")
+            conn.execute("ALTER TABLE xray_keys ADD COLUMN IF NOT EXISTS seen_up BIGINT, ADD COLUMN IF NOT EXISTS seen_down BIGINT")
             conn.execute("CREATE OR REPLACE VIEW relay_policy_settings AS SELECT key, value FROM settings "
                          "WHERE key = 'apple_relay' OR starts_with(key, 'relay_client:')")
             # What the policy service needs of a bound device: never its code, key or certificate.
@@ -524,6 +555,17 @@ class Database:
                 FROM ({_TRAFFIC_UNION}) AS t GROUP BY 1""", [tz_offset, tz_offset] + list((start, end) * 3))
         return {int(r["d"]): int(r["n"]) for r in rows}
 
+    def busy_by_day(self, start: int, end: int, tz_offset: int = 0) -> list[dict[str, Any]]:
+        """Busy minutes per local day, client and source: [{day, client, source, minutes, bytes, peak}];
+        bytes = their download, peak = the largest download of one minute. Days without any are left out."""
+        rows = self.query(
+            f"""SELECT ((ts + ?) / 86400) * 86400 - ? AS d, client_name, source, SUM(busy_minutes) AS m,
+                       SUM(busy_out) AS b, MAX(peak_out) AS p
+                FROM ({_SPEED_UNION}) AS t GROUP BY 1, 2, 3 HAVING SUM(busy_minutes) > 0 ORDER BY 1, 2, 3""",
+            [tz_offset, tz_offset] + list((start, end) * 3))
+        return [{"day": int(r["d"]), "client": r["client_name"], "source": r["source"], "minutes": int(r["m"]),
+                 "bytes": int(r["b"]), "peak": int(r["p"])} for r in rows]
+
     def first_traffic_ts(self) -> int | None:
         row = self.one(
             "SELECT MIN(ts) AS t FROM (SELECT MIN(ts) AS ts FROM traffic_minute UNION ALL "
@@ -537,23 +579,32 @@ class Database:
         with self.tx() as conn:
             cutoff = now - MINUTE_RETENTION
             conn.execute(
-                """INSERT INTO traffic_hour (ts, client_name, source, bytes_in, bytes_out)
-                   SELECT (ts / 3600) * 3600, client_name, source, SUM(bytes_in), SUM(bytes_out)
+                f"""INSERT INTO traffic_hour (ts, client_name, source, bytes_in, bytes_out, busy_minutes, busy_out, peak_out)
+                   SELECT (ts / 3600) * 3600, client_name, source, SUM(bytes_in), SUM(bytes_out),
+                          COUNT(*) FILTER (WHERE bytes_out >= {BUSY_BYTES}),
+                          COALESCE(SUM(bytes_out) FILTER (WHERE bytes_out >= {BUSY_BYTES}), 0), MAX(bytes_out)
                    FROM traffic_minute WHERE ts < ? GROUP BY 1, 2, 3
                    ON CONFLICT(ts, client_name, source) DO UPDATE SET
                        bytes_in = traffic_hour.bytes_in + excluded.bytes_in,
-                       bytes_out = traffic_hour.bytes_out + excluded.bytes_out""",
+                       bytes_out = traffic_hour.bytes_out + excluded.bytes_out,
+                       busy_minutes = traffic_hour.busy_minutes + excluded.busy_minutes,
+                       busy_out = traffic_hour.busy_out + excluded.busy_out,
+                       peak_out = GREATEST(traffic_hour.peak_out, excluded.peak_out)""",
                 (cutoff,),
             )
             conn.execute("DELETE FROM traffic_minute WHERE ts < ?", (cutoff,))
             cutoff = now - HOUR_RETENTION
             conn.execute(
-                """INSERT INTO traffic_day (ts, client_name, source, bytes_in, bytes_out)
-                   SELECT (ts / 86400) * 86400, client_name, source, SUM(bytes_in), SUM(bytes_out)
+                """INSERT INTO traffic_day (ts, client_name, source, bytes_in, bytes_out, busy_minutes, busy_out, peak_out)
+                   SELECT (ts / 86400) * 86400, client_name, source, SUM(bytes_in), SUM(bytes_out),
+                          SUM(busy_minutes), SUM(busy_out), MAX(peak_out)
                    FROM traffic_hour WHERE ts < ? GROUP BY 1, 2, 3
                    ON CONFLICT(ts, client_name, source) DO UPDATE SET
                        bytes_in = traffic_day.bytes_in + excluded.bytes_in,
-                       bytes_out = traffic_day.bytes_out + excluded.bytes_out""",
+                       bytes_out = traffic_day.bytes_out + excluded.bytes_out,
+                       busy_minutes = traffic_day.busy_minutes + excluded.busy_minutes,
+                       busy_out = traffic_day.busy_out + excluded.busy_out,
+                       peak_out = GREATEST(traffic_day.peak_out, excluded.peak_out)""",
                 (cutoff,),
             )
             conn.execute("DELETE FROM traffic_hour WHERE ts < ?", (cutoff,))

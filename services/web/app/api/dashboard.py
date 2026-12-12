@@ -17,7 +17,8 @@ from .. import auth, backup, core, pki, relay, relay_history, sections
 from ..api.router import router_status
 from ..clients_view import merged_sessions
 from ..core import COOKIE, STARTED, collector, db
-from ..periods import Period, fill_series, hidden_serials, split
+from ..db import BUSY_BYTES
+from ..periods import SOURCES, Period, fill_series, hidden_serials, split
 from ..settings import settings
 from ..web import Authed
 
@@ -193,7 +194,7 @@ def overview(period: Period = Depends(), user: dict[str, Any] = Authed):
     live = collector.snapshot()
     by_client = db.traffic_by_client(start, end)
     by_source = {source: (sum(v.get(source, (0, 0))[0] for v in by_client.values()),
-                          sum(v.get(source, (0, 0))[1] for v in by_client.values())) for source in ("vpn", "relay")}
+                          sum(v.get(source, (0, 0))[1] for v in by_client.values())) for source in SOURCES}
     top = sorted(by_client.items(), key=lambda kv: sum(a + b for a, b in kv[1].values()), reverse=True)[:8]
     # Visits (reconnects of one client from one address merged) that overlap the period.
     visits = db.one("SELECT COUNT(DISTINCT grp) AS n, COUNT(*) AS c FROM vpn_sessions "
@@ -204,10 +205,11 @@ def overview(period: Period = Depends(), user: dict[str, Any] = Authed):
     return {
         **period.info(),
         "live": live,
-        # "clients": active users, the clients with traffic in the period over OpenVPN or the relay.
+        # "clients": active users, the clients with traffic in the period over OpenVPN, the relay or Xray.
         "totals": {**split(by_source), "clients": len(by_client),
                    "vpn_clients": sum(1 for v in by_client.values() if "vpn" in v),
                    "relay_clients": sum(1 for v in by_client.values() if "relay" in v),
+                   "xray_clients": sum(1 for v in by_client.values() if "xray" in v),
                    "vpn_visits": int(visits["n"]) if visits else 0,
                    "vpn_connections": int(visits["c"]) if visits else 0,
                    "relay_sessions": relay_history.count_between(db, start, end)},
@@ -247,7 +249,25 @@ def statistics(tz: int = 0, user: dict[str, Any] = Authed):
     by_day = db.active_clients_by_day(first_day, now + 60, tz)
     return {"heat_start": now - HEAT_DAYS * 86400, "end": now,
             "heat": [[by_cell.get((d, hr), 0) for hr in range(24)] for d in range(7)],
-            "daily": [{"ts": first_day + i * 86400, "clients": by_day.get(first_day + i * 86400, 0)} for i in range(STATS_DAYS)]}
+            "daily": [{"ts": first_day + i * 86400, "clients": by_day.get(first_day + i * 86400, 0)} for i in range(STATS_DAYS)],
+            "speed": speed_report(db.busy_by_day(first_day, now + 60, tz))}
+
+
+def speed_report(days: list[dict[str, Any]]) -> dict[str, Any]:
+    """Download speed while in use, from the busy minutes (BUSY_BYTES or more downloaded) of each
+    source: their minutes, bytes and the largest minute, per source, per client and source, and per day."""
+    def add(into: dict, row: dict) -> None:
+        into["minutes"] += row["minutes"]
+        into["bytes"] += row["bytes"]
+        into["peak"] = max(into["peak"], row["peak"])
+    sources = {source: {"minutes": 0, "bytes": 0, "peak": 0} for source in SOURCES}
+    clients: dict[tuple[str, str], dict] = {}
+    for row in days:
+        add(sources.setdefault(row["source"], {"minutes": 0, "bytes": 0, "peak": 0}), row)
+        add(clients.setdefault((row["client"], row["source"]), {"client": row["client"], "source": row["source"],
+                                                                "minutes": 0, "bytes": 0, "peak": 0}), row)
+    return {"busy_bytes": BUSY_BYTES, "sources": sources,
+            "clients": sorted(clients.values(), key=lambda c: (-c["minutes"], c["client"], c["source"])), "days": days}
 
 
 @router.get("/api/stream")
@@ -307,7 +327,7 @@ def connections(period: Period = Depends(), user: dict[str, Any] = Authed):
 def traffic(name: str | None = None, period: Period = Depends(), user: dict[str, Any] = Authed):
     if name:
         pki.validate_name(name)
-    by_source = {source: db.totals(period.start, period.end, name, source) for source in ("vpn", "relay")}
+    by_source = {source: db.totals(period.start, period.end, name, source) for source in SOURCES}
     return {**period.info(), "series": period.series(name), "totals": split(by_source)}
 
 

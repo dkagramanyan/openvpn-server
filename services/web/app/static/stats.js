@@ -3,8 +3,8 @@
 
 // The loaded series as a CSV file: one row per bucket, both directions, total and per source.
 function exportCsv(data) {
-  const cols = ['bytes_out', 'bytes_in', 'vpn_out', 'vpn_in', 'relay_out', 'relay_in'];
-  const lines = [['time', 'download', 'upload', 'openvpn_download', 'openvpn_upload', 'relay_download', 'relay_upload'].join(',')]
+  const cols = ['bytes_out', 'bytes_in', 'vpn_out', 'vpn_in', 'relay_out', 'relay_in', 'xray_out', 'xray_in'];
+  const lines = [['time', 'download', 'upload', 'openvpn_download', 'openvpn_upload', 'relay_download', 'relay_upload', 'xray_download', 'xray_upload'].join(',')]
     .concat(data.series.map(p => [new Date(p.ts * 1000).toISOString(), ...cols.map(k => p[k] || 0)].join(',')));
   const url = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], { type: 'text/csv' }));
   const a = h('a', { href: url, download: `traffic-${rangeLabel(state.range).replace(/[^\w-]+/g, '-')}.csv`, hidden: true });
@@ -43,6 +43,35 @@ function dailyClients(days) {
     h('p', { class: 'small muted card-note' }, peak.clients ? `average ${avg.toFixed(1)} a day · peak ${peak.clients} on ${new Date(peak.ts * 1000).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}` : 'No traffic in the last 14 days'));
 }
 
+// Download speed while in use, 14 days: the mean and the fastest minute of each source, from the
+// minutes with at least sp.busy_bytes downloaded; per client below; the daily rows as CSV.
+const SPEED_SOURCES = [['vpn', 'OpenVPN'], ['relay', 'Apple relay'], ['xray', 'Xray']];
+const speedOf = v => v.minutes ? v.bytes / (v.minutes * 60) : 0;
+function speedPanel(sp) {
+  const mb = (sp.busy_bytes / 1e6).toLocaleString();
+  const name = src => (SPEED_SOURCES.find(x => x[0] === src) || [src, src])[1];
+  const rows = SPEED_SOURCES.map(([src, label]) => ({ src, label, v: sp.sources[src] || { minutes: 0, bytes: 0, peak: 0 } }));
+  return h('div', { class: 'stack' },
+    bars(rows.filter(r => r.v.minutes).map(r => ({ label: r.label, value: speedOf(r.v),
+      title: `fastest minute ${fmtBits(r.v.peak / 60)} · ${plural(r.v.minutes, 'busy minute')}` })), { fmt: fmtBits, empty: 'No busy minutes in the last 14 days' }),
+    h('p', { class: 'small muted card-note' }, `Mean download speed in the minutes with at least ${mb} MB downloaded over one channel; it shows what clients pulled, not what the line can carry. ` +
+      rows.map(r => `${r.label}: ${r.v.minutes ? `fastest minute ${fmtBits(r.v.peak / 60)}, ${plural(r.v.minutes, 'busy minute')}` : 'no busy minutes'}`).join('; ') + '.'),
+    sp.clients.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'tbl' },
+      h('thead', null, h('tr', null, h('th', null, 'Client'), h('th', null, 'Channel'), h('th', { class: 'r' }, 'Mean'), h('th', { class: 'r' }, 'Fastest minute'), h('th', { class: 'r' }, 'Busy minutes'))),
+      h('tbody', null, sp.clients.map(c => h('tr', null, h('td', null, clientLabel(c.client)), h('td', null, name(c.source)),
+        h('td', { class: 'r num' }, fmtBits(speedOf(c))), h('td', { class: 'r num' }, fmtBits(c.peak / 60)), h('td', { class: 'r num' }, fmtNum(c.minutes))))))) : null);
+}
+// The busy minutes per local day, client and channel as a CSV file.
+function exportSpeedCsv(sp) {
+  const lines = [['day', 'client', 'channel', 'busy_minutes', 'busy_download_bytes', 'mean_download_bit_s', 'fastest_minute_bit_s'].join(',')]
+    .concat(sp.days.map(d => [new Date(d.day * 1000).toISOString().slice(0, 10), JSON.stringify(d.client), d.source, d.minutes, d.bytes,
+      Math.round(speedOf(d) * 8), Math.round(d.peak / 60 * 8)].join(',')));
+  const url = URL.createObjectURL(new Blob([lines.join('\n') + '\n'], { type: 'text/csv' }));
+  const a = h('a', { href: url, download: 'speed-14-days.csv', hidden: true });
+  document.body.append(a); a.click();
+  setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1000);
+}
+
 // The traffic part of the Overview: its own period control and CSV export, loaded every minute.
 function trafficPanel() {
   const sectionsBox = sectionsCard('/api/sections', { clients: true });
@@ -58,7 +87,9 @@ function trafficPanel() {
       draw();
     } }, label)));
   const kpi = h('div', { class: 'grid kpi' });
-  const hourEl = h('div'), rangeEl = h('div'), top = h('div'), channels = h('div'), rej = h('div'), heatEl = h('div'), dailyEl = h('div');
+  const hourEl = h('div'), rangeEl = h('div'), top = h('div'), channels = h('div'), rej = h('div'), heatEl = h('div'), dailyEl = h('div'), speedEl = h('div');
+  let speed = null;
+  const speedCsv = h('button', { class: 'btn ghost sm', disabled: true, onClick: () => speed && exportSpeedCsv(speed) }, icon('download'), 'CSV');
   const hourTitle = h('h2'), topTitle = h('h2'), rangeTitle = h('h2'), channelTitle = h('h2');
   let hourChart = null, rangeChart = null;
   body.append(kpi,
@@ -70,6 +101,7 @@ function trafficPanel() {
       h('section', { class: 'card' }, h('div', { class: 'card-h' }, hourTitle), h('div', { class: 'card-b' }, hourEl)),
       h('section', { class: 'card' }, h('div', { class: 'card-h' }, h('h2', null, 'Active clients per day, 14 days')), h('div', { class: 'card-b' }, dailyEl))),
     h('section', { class: 'card' }, h('div', { class: 'card-h' }, channelTitle), h('div', { class: 'card-b' }, channels)),
+    card('Download speed while in use, 14 days', speedEl, speedCsv),
     sectionsBox.card, rej);
 
   function renderLive(live) {
@@ -97,13 +129,13 @@ function trafficPanel() {
     channelTitle.textContent = 'By channel';
     const share = (part, all) => all ? ` (${Math.round(part / all * 100)}%)` : '';
     kpi.replaceChildren(onlineTile,
-      tile('Download', fmtBytes(t.bytes_out), `OpenVPN ${fmtBytes(t.vpn.bytes_out)} · relay ${fmtBytes(t.relay.bytes_out)}`, sparkline(data.series.map(p => p.bytes_out).slice(-24))),
-      tile('Upload', fmtBytes(t.bytes_in), `OpenVPN ${fmtBytes(t.vpn.bytes_in)} · relay ${fmtBytes(t.relay.bytes_in)}`, sparkline(data.series.map(p => p.bytes_in).slice(-24))),
+      tile('Download', fmtBytes(t.bytes_out), splitText(t, 'out'), sparkline(data.series.map(p => p.bytes_out).slice(-24))),
+      tile('Upload', fmtBytes(t.bytes_in), splitText(t, 'in'), sparkline(data.series.map(p => p.bytes_in).slice(-24))),
       throughputTile);
     const all = t.bytes_in + t.bytes_out;
     channels.replaceChildren(
-      bars([['OpenVPN', t.vpn], ['Apple relay', t.relay]].map(([label, v]) => ({ label, value: v.bytes_in + v.bytes_out, title: `↓ ${fmtBytes(v.bytes_out)} · ↑ ${fmtBytes(v.bytes_in)}` + share(v.bytes_in + v.bytes_out, all) })), { empty: 'No traffic in this period' }),
-      h('p', { class: 'small muted card-note' }, `${plural(t.clients, 'active client')}: OpenVPN ${fmtNum(t.vpn_clients)}, relay ${fmtNum(t.relay_clients)}. ${plural(t.vpn_visits, 'OpenVPN visit')}, ${plural(t.relay_sessions, 'relay session')}. Xray traffic is not counted.`));
+      bars([['OpenVPN', t.vpn], ['Apple relay', t.relay], ['Xray', t.xray]].map(([label, v]) => ({ label, value: v.bytes_in + v.bytes_out, title: `↓ ${fmtBytes(v.bytes_out)} · ↑ ${fmtBytes(v.bytes_in)}` + share(v.bytes_in + v.bytes_out, all) })), { empty: 'No traffic in this period' }),
+      h('p', { class: 'small muted card-note' }, `${plural(t.clients, 'active client')}: OpenVPN ${fmtNum(t.vpn_clients)}, relay ${fmtNum(t.relay_clients)}, Xray ${fmtNum(t.xray_clients)}. ${plural(t.vpn_visits, 'OpenVPN visit')}, ${plural(t.relay_sessions, 'relay session')}.`));
     top.replaceChildren(bars(data.top.map(c => ({ label: clientLabel(c.name), value: pick(c, 'in') + pick(c, 'out'), href: c.name.includes('#') ? null : '#/clients/' + encodeURIComponent(c.name), title: `↓ ${fmtBytes(pick(c, 'out'))} · ↑ ${fmtBytes(pick(c, 'in'))}` + (src === 'all' ? ` · of it relay ↓ ${fmtBytes(trafficOf(c, 'out', 'relay'))} ↑ ${fmtBytes(trafficOf(c, 'in', 'relay'))}` : '') })).filter(r => r.value > 0).sort((a, b) => b.value - a.value)));
     rej.replaceChildren(data.rejections.length ? card('Rejected OpenVPN connections, 24 h', rejectionsTable(data.rejections, true)) : '');
   }
@@ -112,7 +144,10 @@ function trafficPanel() {
     try {
       data = await api(`/api/overview?${rangeQuery()}`);
       sectionsBox.load();
-      api(`/api/statistics?tz=${TZ}`).then(st => { heatEl.replaceChildren(heatmap(st.heat)); dailyEl.replaceChildren(dailyClients(st.daily)); },
+      api(`/api/statistics?tz=${TZ}`).then(st => {
+        heatEl.replaceChildren(heatmap(st.heat)); dailyEl.replaceChildren(dailyClients(st.daily));
+        speed = st.speed; speedCsv.disabled = !speed.days.length; speedEl.replaceChildren(speedPanel(speed));
+      },
         e => heatEl.replaceChildren(h('div', { class: 'empty' }, e.message)));
     } catch (e) { toast(e.message, 'err'); body.classList.remove('loading'); return; }
     state.live = data.live;

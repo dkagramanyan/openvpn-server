@@ -1033,16 +1033,20 @@ both, and the split shows next to each number.
   Below them are the charts:
   * *Online now*: clients (not connections) with an OpenVPN connection or an
     open relay connection, and the download, upload and throughput.
-  * Traffic over the period (CSV export) and the top clients, for both
-    channels or one.
+  * Traffic over the period (CSV export) and the top clients, for all
+    channels (OpenVPN, relay, Xray) or one.
   * Busiest hours (weekday and hour, last 7 days).
   * Throughput in the last hour.
   * Active clients per day (last 14 days).
   * Traffic by channel.
+  * Download speed while in use (last 14 days, CSV export): the mean
+    download speed and the fastest minute of each channel, and per client.
+    Only minutes with at least 1 MB downloaded over one channel count.
   * Traffic by podkop section.
   * Rejected connection attempts of the last 24 h.
 
-  Xray traffic is not recorded.
+  Xray traffic comes from the per-key counters of 3x-ui, read every 20
+  seconds.
 * **Clients**: the list shows the state (online and over what, valid,
   expiring, expired, revoked), expiry, last seen, **devices**, traffic in the
   period and session count. **Devices** shows what is connected now: OpenVPN

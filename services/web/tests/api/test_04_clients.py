@@ -37,7 +37,8 @@ def test_relay_only_client_is_online_active_and_listed_with_its_sessions(client,
         carol = rows["carol"]
         assert carol["online"] and carol["online_via"] == ["relay"] and carol["relay_live"]["active"] == 2
         assert carol["traffic"] == {"bytes_in": 1000, "bytes_out": 5000, "vpn": {"bytes_in": 0, "bytes_out": 0},
-                                    "relay": {"bytes_in": 1000, "bytes_out": 5000}}      # relay up = in, down = out
+                                    "relay": {"bytes_in": 1000, "bytes_out": 5000},      # relay up = in, down = out
+                                    "xray": {"bytes_in": 0, "bytes_out": 0}}
         assert carol["total"]["sessions"] == 1 and carol["total"]["relay_sessions"] == 1 and carol["total"]["vpn_visits"] == 0
         assert carol["total"]["last_seen"] == now and carol["total"]["bytes_out"] == 5000
         assert not rows["alice"]["online"] and rows["alice"]["online_via"] == []
@@ -49,7 +50,7 @@ def test_relay_only_client_is_online_active_and_listed_with_its_sessions(client,
         assert totals["clients"] >= 1 and totals["relay_sessions"] == 1
         assert totals["bytes_out"] == totals["vpn"]["bytes_out"] + 5000
         assert {"name": "carol", "bytes_in": 1000, "bytes_out": 5000, "vpn": {"bytes_in": 0, "bytes_out": 0},
-                "relay": {"bytes_in": 1000, "bytes_out": 5000}} in data["top"]
+                "relay": {"bytes_in": 1000, "bytes_out": 5000}, "xray": {"bytes_in": 0, "bytes_out": 0}} in data["top"]
         assert sum(p["relay_out"] for p in data["series"]) == 5000 and sum(p["relay_in"] for p in data["hour"]) == 1000
         assert data["start"] < now < data["end"] and data["bucket"] == 600
         series = client.get("/api/traffic?range=today&name=carol").json()

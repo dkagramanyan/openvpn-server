@@ -27,8 +27,8 @@ async function telegramDialog(name) {
 
 
 /* ------------------------------------------------------------ dashboard */
-// Traffic comes over OpenVPN and over the Apple relay; "bytes_*" is their sum.
-const SOURCES = [['all', 'All'], ['vpn', 'OpenVPN'], ['relay', 'Apple relay']];
+// Traffic comes over OpenVPN, the Apple relay and Xray; "bytes_*" is their sum.
+const SOURCES = [['all', 'All'], ['vpn', 'OpenVPN'], ['relay', 'Apple relay'], ['xray', 'Xray']];
 // A value of a traffic object ({bytes_in, bytes_out, vpn: {...}, relay: {...}}) or of a chart
 // point ({bytes_in, vpn_in, relay_in, ...}) for one source. dir: "in" = upload, "out" = download.
 function trafficOf(t, dir, src) {
@@ -37,7 +37,7 @@ function trafficOf(t, dir, src) {
   return (t[src] ? t[src]['bytes_' + dir] : t[`${src}_${dir}`]) || 0;
 }
 function splitText(t, dir) {
-  return `OpenVPN ${fmtBytes(trafficOf(t, dir, 'vpn'))} · relay ${fmtBytes(trafficOf(t, dir, 'relay'))}`;
+  return `OpenVPN ${fmtBytes(trafficOf(t, dir, 'vpn'))} · relay ${fmtBytes(trafficOf(t, dir, 'relay'))} · Xray ${fmtBytes(trafficOf(t, dir, 'xray'))}`;
 }
 // "12.3 GB" with the OpenVPN / relay parts in small print when the relay carried some of it.
 function trafficCell(t, dir) {
