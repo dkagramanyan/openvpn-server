@@ -96,7 +96,11 @@ class OwnerScreens:
             state = saved.get(part) or {}
             if up:
                 if state.get("told"):
-                    self.alert(f"{KINDS[part]} снова работает (не работал с {clock(state['since'])}).")
+                    # 5.2: the alert itself becomes the all-clear (one message per outage); a new one if it is gone
+                    text = f"{KINDS[part]} не работал с {clock(state['since'])} до {clock(now)}, снова работает."
+                    if not (isinstance(state["told"], int) and not isinstance(state["told"], bool)
+                            and self.edit(self.admin_chat, state["told"], text)):
+                        self.alert(text)
                 saved[part] = {}
                 continue
             since, told = state.get("since") or now, state.get("told", False)
@@ -105,10 +109,11 @@ class OwnerScreens:
             saved[part] = {"since": since, "told": told}
         self.db.set_setting("telegram_health", json.dumps({**saved, "at": now}))
 
-    def alert(self, text: str, buttons: list[list] | None = None) -> bool:
+    def alert(self, text: str, buttons: list[list] | None = None) -> int | bool:
+        """The message's id when sent (True when Telegram did not say it), False when not."""
         try:
-            self.send(self.admin_chat, text, buttons)
-            return True
+            sent = self.send(self.admin_chat, text, buttons)
+            return (sent or {}).get("message_id") or True
         except ApiError as exc:
             log.warning("Telegram: an alert was not sent: %s", exc)
             return False

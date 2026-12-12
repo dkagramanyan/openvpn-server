@@ -292,7 +292,7 @@ class ClientScreens:
             return "\n".join(head + ["OpenVPN", "", "Один профиль работает на всех ваших устройствах.",
                                      f"В сети сейчас: {n}.", "",
                                      "Если профиль потерялся или нужен на новом устройстве, получите его снова."]), \
-                [[("Получить профиль", "get:openvpn")], [("Назад", "devices")]], "devices"
+                [[("Получить профиль", "st:-:openvpn:2")], [("Назад", "devices")]], "devices"
         item = self.find_item(ctx["name"], kind, key)
         if item is None:
             return self.devices_view(ctx, info, "Этого устройства уже нет.")

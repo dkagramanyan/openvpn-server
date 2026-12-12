@@ -1,4 +1,4 @@
-"""The first use of each key: an event in the log and a message in the bot.
+"""The first use of each key: an event in the log (5.2: no longer a message in the bot).
 
 A key is an OpenVPN certificate (client name + serial: a renewed certificate is a new profile), a relay
 credential (a device's, or the shared one of older profiles) or an Xray key. OpenVPN and the relay are
@@ -87,11 +87,6 @@ def check(db, notify: Callable[[dict], None]) -> list[dict]:
         except Exception:
             log.exception("key usage: the message about %s was not sent", item["client"])
     return new
-
-
-def message(item: dict) -> str:
-    return (f"Ключ начал работать: {item['client']}, {NAMES[item['kind']]}"
-            + (f" «{item['label']}»" if item["label"] else "") + ".")
 
 
 class Watcher(threading.Thread):

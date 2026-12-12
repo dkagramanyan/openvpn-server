@@ -207,12 +207,12 @@ def test_bot_admin_answers_requests_suspends_and_manages_devices(client, panel, 
         tap(f"uk:{key}:xray")
         link = to(3003, "Ссылка для alice (Xray)")[-1]
         assert "/p/" in link["text"] and "protect_content" not in link
-        # A new device of alice's: the admin who added her hears it.
+        # A new device of alice's: the admins are not told (5.2).
         email = xray.keys(db, "alice")[0]["id"]
         db.set_setting("telegram_enrolled", str(int(time.time()) - 100))
         db.execute("UPDATE xray_keys SET created_at = ?, label = 'Pixel' WHERE email = ?", (int(time.time()) - 10, email))
         bot.notice_enrolments()
-        assert to(3003, "У alice новое устройство: Pixel · Xray. Устройств: 1 из 3.")
+        assert not [m for m in api.sent if "новое устройство" in m.get("text", "")]
         # A user without a Telegram name: invite link only.
         tap("add")
         bot.handle({**tg("plain_one", sender=3003, username="Boss_TG"), "message_id": 92})
@@ -309,8 +309,11 @@ def test_bot_owner_sees_the_server_restarts_once_and_hears_alerts(client, panel,
         tap("mute", message_id=alert_id)
         assert api.notes[-1].startswith("Уведомления о сбоях выключены до") and (4242, alert_id) not in api.deleted
         state["xray"] = True
+        sent = len(api.sent)
         bot.watch_server()
-        assert api.sent[-1]["text"].startswith("Xray снова работает (не работал с")
+        # the alert itself says it is over (5.2): no second message
+        assert len(api.sent) == sent and api.edits[-1]["message_id"] == alert_id
+        assert "снова работает" in api.edits[-1]["text"] and api.edits[-1]["text"].startswith("Xray не работал с")
         state["openvpn"] = False                                    # muted: not told
         bot.watch_server()
         a_minute_later()

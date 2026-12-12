@@ -25,7 +25,6 @@ from .texts import (
     COMMANDS,
     DELETE_AFTER,
     HELP,
-    KINDS,
     MAX_RETRY_AFTER,
     STALE,
     START_DAYS,
@@ -360,7 +359,7 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
         if since is None:                   # the first look: nothing earlier is news
             return
         window = (max(int(since), until - 3600), until)
-        rows = self.db.query("SELECT c.name, c.telegram_id, c.added_by, d.label FROM relay_devices d JOIN clients c ON c.name = d.client_name "
+        rows = self.db.query("SELECT c.telegram_id FROM relay_devices d JOIN clients c ON c.name = d.client_name "
                              "WHERE d.revoked_at IS NULL AND d.enrolled_at > ? AND d.enrolled_at <= ? ORDER BY d.enrolled_at", window)
         for row in rows:
             if row["telegram_id"] is None:
@@ -369,17 +368,7 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
                 self.send(row["telegram_id"], "Профиль Apple Relay установлен на устройство.")
             except ApiError as exc:
                 log.info("Telegram: an install notice was not sent: %s", exc)
-        # The bot admin who added the client hears of each new device (the owner does not: too many).
-        rows += self.db.query("SELECT c.name, c.added_by, k.label, 'xray' AS kind FROM xray_keys k JOIN clients c ON c.name = k.client_name "
-                              "WHERE k.created_at > ? AND k.created_at <= ? ORDER BY k.created_at", window)
-        for row in rows:
-            if row["added_by"] is None or self.configs is None:
-                continue
-            data = self.configs(row["name"])
-            kind = KINDS[row.get("kind") or "relay"]
-            self.notify_manager(row["name"], f"У {row['name']} новое устройство: " + (f"{row['label']} · " if row["label"] else "")
-                                + f"{kind}. Устройств: {data['used']} из {data['limit']}.",
-                                [[("Открыть карточку", "nu:" + self.key(row["name"]))]])
+        # The admins are not told of new devices (5.2): the client's card shows them.
 
     # -- who is writing --------------------------------------------------------------
     def bound_client(self, telegram_id: int) -> str | None:

@@ -499,7 +499,6 @@ def test_first_use_of_each_key_is_reported_once(client):
     relay_session("device:test-1")
     new = key_usage.check(db, sent.append)
     assert [(i["kind"], i["key"], i["client"]) for i in new] == [("relay", "device:test-1", "alice")] and len(sent) == 1
-    assert key_usage.message(sent[0]) == "Ключ начал работать: alice, Apple Relay."
     assert key_usage.check(db, sent.append) == [] and len(sent) == 1          # once
     event = db.query("SELECT detail FROM events WHERE kind = 'key_first_used' AND client_name = 'alice'")[-1]
     assert event["detail"] == "Apple Relay"

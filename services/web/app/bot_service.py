@@ -279,12 +279,5 @@ core.bot = telegram_bot.Bot(telegram_bot.Api(_tg["token"]) if _tg["token"] else 
                             rename=bot_rename_config)
      
 
-def notify_key_used(item: dict) -> None:
-    """The first use of a key: to the owner's chat, and to the bot admin who added the client."""
-    text = key_usage.message(item)
-    core.bot.notify_admin(text)
-    if core.bot.manager_chat(item["client"]) not in (None, core.bot.admin_chat):
-        core.bot.notify_manager(item["client"], text)
-
-
-key_watch = key_usage.Watcher(db, notify_key_used)
+# 5.2: the first use of a key is an event in the log only, no message to the admins
+key_watch = key_usage.Watcher(db, lambda item: None)
