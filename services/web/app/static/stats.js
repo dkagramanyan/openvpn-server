@@ -54,7 +54,7 @@ function speedPanel(sp) {
   return h('div', { class: 'stack' },
     bars(rows.filter(r => r.v.minutes).map(r => ({ label: r.label, value: speedOf(r.v),
       title: `fastest minute ${fmtBits(r.v.peak / 60)} · ${plural(r.v.minutes, 'busy minute')}` })), { fmt: fmtBits, empty: 'No busy minutes in the last 14 days' }),
-    h('p', { class: 'small muted card-note' }, `Mean download speed in the minutes with at least ${mb} MB downloaded over one channel; it shows what clients pulled, not what the line can carry. ` +
+    h('p', { class: 'small muted card-note' }, `Mean download speed in the minutes with at least ${mb} MB downloaded over one channel; it shows what clients pulled, not what the line can carry. After a restart of this UI or 3x-ui, the traffic of the gap counts as one minute, so a fastest minute can be too high. ` +
       rows.map(r => `${r.label}: ${r.v.minutes ? `fastest minute ${fmtBits(r.v.peak / 60)}, ${plural(r.v.minutes, 'busy minute')}` : 'no busy minutes'}`).join('; ') + '.'),
     sp.clients.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'tbl' },
       h('thead', null, h('tr', null, h('th', null, 'Client'), h('th', null, 'Channel'), h('th', { class: 'r' }, 'Mean'), h('th', { class: 'r' }, 'Fastest minute'), h('th', { class: 'r' }, 'Busy minutes'))),

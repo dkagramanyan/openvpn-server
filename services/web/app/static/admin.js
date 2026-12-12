@@ -37,7 +37,8 @@ function trafficOf(t, dir, src) {
   return (t[src] ? t[src]['bytes_' + dir] : t[`${src}_${dir}`]) || 0;
 }
 function splitText(t, dir) {
-  return `OpenVPN ${fmtBytes(trafficOf(t, dir, 'vpn'))} · relay ${fmtBytes(trafficOf(t, dir, 'relay'))} · Xray ${fmtBytes(trafficOf(t, dir, 'xray'))}`;
+  const xray = trafficOf(t, dir, 'xray');
+  return `OpenVPN ${fmtBytes(trafficOf(t, dir, 'vpn'))} · relay ${fmtBytes(trafficOf(t, dir, 'relay'))}` + (xray ? ` · Xray ${fmtBytes(xray)}` : '');
 }
 // "12.3 GB" with the OpenVPN / relay parts in small print when the relay carried some of it.
 function trafficCell(t, dir) {
