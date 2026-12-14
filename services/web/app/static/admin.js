@@ -574,7 +574,7 @@ function clientDetailView(el) {
       await call('/access', { method: 'PUT', body: { guest: g } }, 'Access changed');
   };
   const enable2fa = async () => {
-    if (await confirmDialog('Enable two-factor authentication', 'Makes a new TOTP secret and adds "auth-user-pass" to the profile. Send the profile again. 2FA is checked only when the Server page enforces it.', 'Enable')) {
+    if (await confirmDialog('Enable two-factor authentication', 'Makes a new TOTP secret and adds "auth-user-pass" to the profile. Send the profile again. 2FA is checked only when the OpenVPN page enforces it.', 'Enable')) {
       const r = await withToast(api(`/api/clients/${enc}/tfa`, { method: 'POST', body: { enabled: true } }), '2FA enabled'); tfaDialog(name, r.tfa_uri); load();
     } };
   const disable2fa = async () => { if (await confirmDialog('Disable 2FA', `Remove the TOTP secret of ${name}?`, 'Disable', true)) await call('/tfa', { method: 'POST', body: { enabled: false } }, '2FA disabled'); };
@@ -689,7 +689,7 @@ function clientDetailView(el) {
         } } }, 'Revoke')));
     devicesBox.replaceChildren(h('div', { class: 'card-h' }, h('h2', null, 'Devices and keys'), h('span', { class: 'small muted' }, `${r.used} of ${r.limit} used`)),
       h('div', { class: 'card-b' }, rows.length ? h('ul', { class: 'devices-list' }, rows) : h('div', { class: 'empty' }, 'No profiles or keys'),
-        r.bound || !c.relay_available ? null : h('p', { class: 'small muted card-note' }, 'New relay profiles are not bound to a device and not counted (Settings → Apple relay).')));
+        r.bound || !c.relay_available ? null : h('p', { class: 'small muted card-note' }, 'New relay profiles are not bound to a device and not counted (Relay → Settings).')));
   }
   async function loadActivity() {
     activityBox.replaceChildren(h('div', { class: 'card-h' }, h('h2', null, 'Recent activity'), h('a', { class: 'btn sm ghost', href: `#/clients/${enc}/history` }, 'History →')),
@@ -953,15 +953,43 @@ function sessionsView(el) {
 
 /* --------------------------------------------------------------- server */
 // "1197/udp, 1196/tcp" for a list of {port, proto}.
+// A log card with one tab per source { label, url(lines), quiet(text) }, refreshed every 10 s.
+// quiet: drops the noise lines while "hide polling" is ticked. note: a line under the log.
+function logsCard(sources, note) {
+  const pre = h('pre', { class: 'log mono' });
+  const tabs = h('div', { class: 'tabs' });
+  let source = sources[0];
+  const auto = h('input', { type: 'checkbox', checked: true });
+  const quiet = sources.some(s => s.quiet) ? h('input', { type: 'checkbox', checked: true, onChange: () => load() }) : null;
+  async function load() {
+    try {
+      const hide = quiet && quiet.checked && source.quiet;
+      const text = await api(source.url(hide ? 600 : 300));
+      pre.textContent = (hide ? source.quiet(text) : text) || '(empty)'; pre.scrollTop = pre.scrollHeight;
+    } catch (e) { pre.textContent = e.message; }
+  }
+  for (const s of sources) tabs.append(h('button', { class: s === source ? 'active' : '', onClick: e => { source = s; tabs.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === e.currentTarget)); load(); } }, s.label));
+  load(); every(10000, () => { if (auto.checked) load(); });
+  return card('Logs', h('div', { class: 'stack', style: 'gap:10px' }, sources.length > 1 ? tabs : null, pre, note ? h('p', { class: 'small muted', style: 'margin:0' }, note) : null),
+    quiet ? h('label', { class: 'check small', title: 'Hide the management-interface polling lines' }, quiet, 'hide polling') : null,
+    h('label', { class: 'check small' }, auto, 'auto-refresh'), h('button', { class: 'btn sm', onClick: load }, icon('refresh')));
+}
 function socks(list, sorted) { const s = list.map(x => `${x.port}/${x.proto}`); return (sorted ? s.sort() : s).join(', '); }
-function serverView(el) {
+// The OpenVPN page: state, PKI, 2FA, the profile address and VPN network settings, config files, logs.
+function openvpnView(el) {
   const body = h('div', { class: 'stack' });
   const sub = h('span');
-  el.append(topbar('Server', sub, h('button', { class: 'btn danger', onClick: async () => { if (await confirmDialog('Restart OpenVPN', 'All clients disconnect and reconnect by themselves. Config changes apply on restart.', 'Restart', true)) await withToast(api('/api/server/restart', { method: 'POST' }), 'OpenVPN is restarting'); } }, icon('power'), 'Restart OpenVPN')), body);
+  el.append(topbar('OpenVPN', sub, h('button', { class: 'btn danger', onClick: async () => { if (await confirmDialog('Restart OpenVPN', 'All clients disconnect and reconnect by themselves. Config changes apply on restart.', 'Restart', true)) await withToast(api('/api/server/restart', { method: 'POST' }), 'OpenVPN is restarting'); } }, icon('power'), 'Restart OpenVPN')), body);
   let info = null;
   const status = h('div', { class: 'grid two' });
   const tfaCard = h('div'), ccCard = h('div');
-  body.append(status, h('div', { class: 'grid two' }, tfaCard, ccCard), configEditor(), logsCard(), eventsCard());
+  body.append(status, h('div', { class: 'grid two' }, tfaCard, ccCard),
+    networkSettingsCard([['remote', 'Profile address'], ['vpn', 'VPN network']], 'Settings'), configEditor(),
+    logsCard([{ label: 'openvpn.log', url: n => `/api/server/log?which=openvpn&lines=${n}`,
+                quiet: text => text.split('\n').filter(l => !/MANAGEMENT: (CMD '|Client (dis)?connected)/.test(l)).slice(-300).join('\n') },
+              { label: '2FA log', url: n => `/api/server/log?which=oath&lines=${n}` },
+              { label: 'status file', url: n => `/api/server/log?which=status&lines=${n}` }]),
+    eventsCard());
   const kv = pairs => h('dl', { class: 'kv' }, pairs.filter(Boolean).map(([k, v]) => [h('dt', null, k), h('dd', null, v)]));
   const expiry = (c, warnDays) => { if (!c || !c.not_after) return '—'; const d = Math.floor((c.not_after - Date.now() / 1000) / 86400); return h('span', { class: d < warnDays ? 'badge expiring' : '' }, `${fmtDate(c.not_after)} (${fmtDays(d)})`); };
 
@@ -1020,23 +1048,6 @@ function serverView(el) {
     for (const [w, label] of Object.entries(files)) tabs.append(h('button', { dataset: { w }, onClick: () => open(w) }, label));
     open('server');
     return card('Configuration', h('div', { class: 'stack', style: 'gap:10px' }, tabs, ta, h('div', { class: 'row' }, h('button', { class: 'btn primary', onClick: async () => { const r = await withToast(api('/api/server/config/' + which, { method: 'PUT', body: { content: ta.value } }), 'Saved'); if (r.restart_required) toast('Restart OpenVPN to apply server.conf'); } }, 'Save'), h('button', { class: 'btn', onClick: () => open(which) }, 'Reload'), hint)));
-  }
-  function logsCard() {
-    const pre = h('pre', { class: 'log mono' });
-    const tabs = h('div', { class: 'tabs' });
-    let which = 'openvpn';
-    const auto = h('input', { type: 'checkbox', checked: true });
-    const quiet = h('input', { type: 'checkbox', checked: true, onChange: () => load() });
-    async function load() {
-      try {
-        let text = await api(`/api/server/log?which=${which}&lines=${quiet.checked ? 600 : 300}`);
-        if (quiet.checked && which === 'openvpn') text = text.split('\n').filter(l => !/MANAGEMENT: (CMD '|Client (dis)?connected)/.test(l)).slice(-300).join('\n');
-        pre.textContent = text || '(empty)'; pre.scrollTop = pre.scrollHeight;
-      } catch (e) { pre.textContent = e.message; }
-    }
-    for (const [w, l] of [['openvpn', 'openvpn.log'], ['oath', '2FA log'], ['status', 'status file']]) tabs.append(h('button', { class: w === which ? 'active' : '', onClick: e => { which = w; tabs.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === e.currentTarget)); load(); } }, l));
-    load(); every(10000, () => { if (auto.checked) load(); });
-    return card('Logs', h('div', { class: 'stack', style: 'gap:10px' }, tabs, pre), h('label', { class: 'check small', title: 'Hide the management-interface polling lines' }, quiet, 'hide polling'), h('label', { class: 'check small' }, auto, 'auto-refresh'), h('button', { class: 'btn sm', onClick: load }, icon('refresh')));
   }
   function eventsCard() {
     const wrap = h('div');

@@ -417,6 +417,7 @@ func env(key, fallback string) string {
 }
 
 func main() {
+	log.SetOutput(io.MultiWriter(os.Stderr, relayLog))
 	maximum, err := limitEnv("RELAY_MAX_FLOWS", 2048, 65536)
 	if err != nil {
 		log.Fatal(err)

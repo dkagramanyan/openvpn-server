@@ -1,14 +1,16 @@
 'use strict';
 /* Settings page: one pane per subject (deep link #/settings/<pane>), the network form's
-   action bar with what is unsaved and what applying it takes, password, appearance. */
+   action bar with what is unsaved and what applying it takes, password, appearance.
+   The OpenVPN and Relay pages show their own panes of the same network form. */
 
 /* --------------------------------------------------------------- network */
-// One form behind four panes (addresses, relay, VPN network, reverse proxy): everything the
-// clients and the reverse proxy in front of this server need, saved with one request. `saved` is
-// GET /api/network/settings, `relay` GET /api/relay/settings and `general` GET /api/settings.
-// The form keeps what was last saved, so it can tell which panes have unsaved changes and
-// what applying them takes: a VPN restart, or nothing more.
-function networkForm(saved, relay, general) {
+// One form behind five panes (addresses, OpenVPN profile address, VPN network, relay, reverse
+// proxy): everything the clients and the reverse proxy in front of this server need, saved with
+// one request. `saved` is GET /api/network/settings, `relay` GET /api/relay/settings and
+// `general` GET /api/settings. A page shows some of the panes (`shown`); the request still
+// carries the others as they were saved. The form keeps what was last saved, so it can tell
+// which shown panes have unsaved changes and what applying them takes: a VPN restart, or nothing more.
+function networkForm(saved, relay, general, shown) {
   const gw = saved.gateway;
   const listText = list => (list || []).join(', ');
   const parseList = value => value.split(/[\s,]+/).filter(Boolean);
@@ -52,36 +54,6 @@ function networkForm(saved, relay, general) {
   };
   [domain, website].forEach(input => input.addEventListener('input', refresh));
 
-  /* -- the relay's listeners and certificate --------------------------------- */
-  const relayStatus = h('div', { class: 'status-list', role: 'status' }, h('div', { class: 'small muted' }, 'Loading…'));
-  // A status row: dot, label, the state word in its colour, then an optional detail.
-  const statusRow = (ok, label, word, detail) => h('div', { class: 'status-row ' + (ok === null ? 'unknown' : ok ? 'ok' : 'bad') },
-    h('span', { class: 'status-dot' + (ok ? ' on' : '') }), h('strong', null, label),
-    word ? h('span', { class: 'small ' + (ok === null ? 'ink2' : ok ? 'good-text' : 'bad-text') }, word) : null,
-    detail ? h('span', { class: 'small muted' }, detail) : null);
-  api('/api/relay/status').then(status => {
-    const open = status.transports || {};
-    const rows = [];
-    if (!status.ready) rows.push(statusRow(false, 'Relay', 'Unreachable'));
-    else {
-      const at = status.addresses || {};
-      const port = bind => bind && bind !== 'off' ? bind.replace(/^.*:/, '') : '?';
-      rows.push(statusRow(!!open.http3, `HTTP/3 (UDP ${port(at.http3)})`, open.http3 ? 'Open' : 'Closed'));
-      rows.push(statusRow(!!open.http2, `HTTP/2 (TCP ${port(at.http2)})`, open.http2 ? 'Open' : 'Closed'));
-      rows.push(statusRow(null, 'Router forwards', `UDP ${port(at.http3)}, TCP ${port(at.http2)}`));
-    }
-    const tls = status.tls;
-    if (tls && tls.not_after) {
-      const days = Math.floor((tls.not_after - Date.now() / 1000) / 86400);
-      const valid = tls.ok !== false && days >= 21;
-      rows.push(statusRow(valid, 'Certificate', valid ? 'Valid' : days < 0 ? 'Expired' : 'Renew soon', `${(tls.names || []).join(', ') || 'relay'} · expires ${fmtDate(tls.not_after)} (${fmtDays(days)})`
-        + (tls.issuer ? ` · ${tls.issuer}` : '')));
-    } else if (tls === null) {
-      rows.push(statusRow(false, 'Certificate', 'None'));
-    }
-    relayStatus.replaceChildren(...rows);
-  }, () => { relayStatus.replaceChildren(statusRow(false, 'Relay', 'Status unavailable')); });
-
   /* -- the request body ---------------------------------------------------- */
   const collect = () => {
     const d = defaults();
@@ -100,16 +72,18 @@ function networkForm(saved, relay, general) {
 
   /* -- what is unsaved, and what it takes ------------------------------------ */
   // Each pane's share of the request body, and the part the VPN restart carries.
-  const PARTS = {
-    addresses: b => [b.gateway.domain, b.gateway.openvpn_host, b.remote],
-    relay: b => [b.relay],
+  const ALL_PARTS = {
+    addresses: b => [b.gateway.domain, b.gateway.openvpn_host],
+    remote: b => [b.remote],
     vpn: b => [b.vpn_subnet, b.guest_subnet, b.pool_first, b.pool_last, b.dns_servers, b.routes],
+    relay: b => [b.relay],
     gateway: b => [b.proxy_cidrs, b.gateway.trusted_cidrs],
   };
+  const PARTS = Object.fromEntries(Object.entries(ALL_PARTS).filter(([k]) => shown.includes(k)));
   const snapshot = () => {
     const b = collect();
     return { parts: Object.fromEntries(Object.entries(PARTS).map(([k, f]) => [k, JSON.stringify(f(b))])),
-             restart: JSON.stringify(PARTS.vpn(b)) };
+             restart: JSON.stringify(ALL_PARTS.vpn(b)) };
   };
   let baseline = null;
   const changes = () => {
@@ -170,14 +144,15 @@ function networkForm(saved, relay, general) {
       group(null, 'Empty fields use the grey value.',
         h('div', { class: 'form cols' },
           field('Domain', domain),
-          field('Website hostname', website, 'One-time links and device enrolment (/p/, /acme/). OVPN_PROFILE_BASE_URL overrides it.'),
+          field('Website hostname', website, 'One-time links and device enrolment (/p/, /acme/). OVPN_PROFILE_BASE_URL overrides it.')))),
+    remote: h('div', { class: 'stack' },
+      group(null, 'Empty: the domain from Settings → Public addresses.',
+        h('div', { class: 'form cols' },
           field('VPN address in profiles', vpnHost, 'The server name OpenVPN profiles connect to.'),
           h('div', { class: 'form cols' }, ...vpnPorts.map(portField))))),
+    // The relay's listeners and certificate are in the tiles of the Relay page.
     relay: h('div', { class: 'stack' },
-      group('Listeners', null, relayStatus,
-        more('How devices use HTTP/3 and HTTP/2',
-          h('p', { class: 'small', style: 'margin:0' }, 'Each relay profile has two addresses on this server: HTTP/3 (UDP) first, HTTP/2 (TCP) as the fallback. Forward both ports on the router. relay-cert keeps the certificate. Profiles from before 2.4.1 use HTTP/2 only. Download them again for HTTP/3.'))),
-      group('Profiles', null,
+      group(null, null,
         h('div', { class: 'form' },
           field('Apple relay URL', relayURL, 'The address in relay profiles.'),
           h('label', { class: 'check' }, relayEnabled, 'Offer Apple relay profiles'),
@@ -185,7 +160,9 @@ function networkForm(saved, relay, general) {
           field('Configs per client', relayLimit, 'Relay devices and Xray keys together. A client page can set its own number.'),
           field('Remove devices not seen for N days', relayInactive, 'Frees the slot. 0 = never.')),
         more('How one-device profiles work',
-          h('p', { class: 'small', style: 'margin:0' }, 'The device makes its own key during the install and gets a certificate at /acme/ on the website hostname. A copied file installs nowhere else. Turning this on checks the signer and /acme/. Earlier profiles keep working until you revoke them. A new install on the same phone takes a new slot: remove the old device first.')))),
+          h('p', { class: 'small', style: 'margin:0' }, 'The device makes its own key during the install and gets a certificate at /acme/ on the website hostname. A copied file installs nowhere else. Turning this on checks the signer and /acme/. Earlier profiles keep working until you revoke them. A new install on the same phone takes a new slot: remove the old device first.')),
+        more('How devices use HTTP/3 and HTTP/2',
+          h('p', { class: 'small', style: 'margin:0' }, 'Each relay profile has two addresses on this server: HTTP/3 (UDP) first, HTTP/2 (TCP) as the fallback. Forward both ports on the router. relay-cert keeps the certificate. Profiles from before 2.4.1 use HTTP/2 only. Download them again for HTTP/3.')))),
     vpn: h('div', { class: 'stack' },
       group(null, 'Static client addresses must stay inside the subnet.',
         h('div', { class: 'form cols' },
@@ -205,21 +182,100 @@ function networkForm(saved, relay, general) {
   Object.values(panes).forEach(pane => ['input', 'change', 'click'].forEach(type => pane.addEventListener(type, changed)));
   refresh();
   baseline = snapshot();      // before detection: what it fills in counts as unsaved
-  detect();
-  return { panes, save, restartVPN, changes: () => changes(), onChange: fn => listeners.push(fn), markSaved };
+  if (shown.includes('gateway')) detect();
+  return { panes, save, restartVPN, restarts: shown.includes('vpn'), changes: () => changes(), onChange: fn => listeners.push(fn), markSaved };
+}
+
+// The network form's action bar (what is unsaved, what applying it takes, Save, Discard) and the
+// question before leaving the page with unsaved changes. `titles(ids)` names the panes,
+// `stay(href)` handles a link that stays on this page (true: handled), `onUpdate(changes)` runs
+// after each change. The VPN restart button is there only when the form shows the VPN network.
+function networkBar(form, titles, stay, onUpdate) {
+  const status = h('div', { class: 'settings-bar-status', role: 'status', 'aria-live': 'polite' });
+  let lastSaid = '';
+  const busy = fn => async event => {
+    const buttons = bar.querySelectorAll('button');
+    buttons.forEach(b => { b.disabled = true; });
+    try { const said = await fn(event); if (said) { toast(said, 'ok'); lastSaid = said; } }
+    catch (error) { toast(error.message, 'err'); lastSaid = error.message; }
+    finally { buttons.forEach(b => { b.disabled = false; }); update(form.changes()); }
+  };
+  const saveBtn = h('button', { class: 'btn', type: 'button', onClick: busy(async () => { await form.save(); return 'Saved.'; }) }, 'Save');
+  const restartBtn = form.restarts ? h('button', { class: 'btn', type: 'button', onClick: busy(form.restartVPN) }, 'Save and restart VPN') : null;
+  const discardBtn = h('button', { class: 'btn ghost', type: 'button', onClick: async () => {
+    if (!await confirmDialog('Discard changes', 'Drop unsaved changes in ' + titles(form.changes().panes) + '?', 'Discard', true)) return;
+    form.markSaved(); renderView();
+  } }, 'Discard');
+  const bar = h('div', { class: 'settings-bar' }, status, h('div', { class: 'settings-bar-actions' }, discardBtn, saveBtn, restartBtn));
+  const update = c => {
+    const dirty = c.panes.length > 0;
+    if (onUpdate) onUpdate(c);
+    bar.classList.toggle('dirty', dirty);
+    discardBtn.hidden = !dirty;
+    saveBtn.disabled = !dirty;
+    // The button that does what the changes need is the primary one.
+    saveBtn.classList.toggle('primary', dirty && !c.restart);
+    if (restartBtn) restartBtn.classList.toggle('primary', c.restart);
+    if (!dirty) {
+      setChildren(status, h('strong', null, 'All changes saved'), lastSaid ? h('span', { class: 'small muted' }, lastSaid) : null);
+      return;
+    }
+    lastSaid = '';
+    const needs = [];
+    if (c.restart) needs.push(h('span', { class: 'need-chip restart' }, 'Needs a VPN restart'));
+    if (!needs.length) needs.push(h('span', { class: 'need-chip' }, 'Save applies it'));
+    status.replaceChildren(h('strong', null, 'Unsaved: ' + titles(c.panes)), h('div', { class: 'row needs' }, needs));
+  };
+  form.onChange(update);
+  update(form.changes());
+
+  /* -- unsaved changes: ask before leaving the page -- */
+  const dirtyNow = () => bar.isConnected && form.changes().panes.length > 0;
+  const guardClick = async event => {
+    if (!bar.isConnected) { cleanup(); return; }
+    const a = event.target.closest('a[href^="#/"]');
+    if (!a || !dirtyNow()) return;
+    const href = a.getAttribute('href');
+    event.preventDefault(); event.stopPropagation();
+    if (stay && stay(href)) return;   // staying on this page keeps the changes
+    if (await confirmDialog('Leave without saving?', 'Unsaved changes in ' + titles(form.changes().panes) + ' are lost.', 'Leave', true)) {
+      cleanup(); go(href);
+    }
+  };
+  const guardUnload = event => { if (dirtyNow()) { event.preventDefault(); event.returnValue = ''; } else if (!bar.isConnected) cleanup(); };
+  const cleanup = () => { document.removeEventListener('click', guardClick, true); window.removeEventListener('beforeunload', guardUnload); };
+  document.addEventListener('click', guardClick, true);
+  window.addEventListener('beforeunload', guardUnload);
+  return bar;
+}
+
+// The network form's panes of the OpenVPN or the Relay page, in one card with the action bar.
+// panes: [[id, title], ...]
+function networkSettingsCard(panes, title) {
+  const body = h('div', { class: 'settings-pane-body network-settings' }, h('div', { class: 'small muted' }, 'Loading…'));
+  const el = h('div', { class: 'card settings-pane' }, h('div', { class: 'settings-pane-head' }, h('h2', null, title)), body);
+  (async () => {
+    let general, relay, network;
+    try {
+      [general, relay, network] = await Promise.all([api('/api/settings'), api('/api/relay/settings'), api('/api/network/settings')]);
+    } catch (e) { body.replaceChildren(h('div', { class: 'empty' }, e.message)); return; }
+    const form = networkForm(network, relay, general, panes.map(p => p[0]));
+    const titles = ids => ids.map(id => panes.find(p => p[0] === id)[1]).join(', ');
+    body.replaceChildren(h('div', { class: 'stack' }, panes.map(([id, name]) => h('section', { class: 'settings-section' }, h('h3', null, name), form.panes[id]))));
+    el.append(networkBar(form, titles, href => href === location.hash));
+  })();
+  return el;
 }
 
 
 /* ------------------------------------------------------------------ page */
 // What each pane is for, and what saving it takes ("needs"): shown in the sub-navigation and the pane header.
+// OpenVPN, relay and Xray settings are on their own pages (OpenVPN, Relay, 3x-ui).
 const SETTINGS_PANES = [
-  { id: 'addresses', title: 'Public addresses', hint: 'Domain and what profiles connect to', form: true, needs: ['profiles'] },
-  { id: 'relay', title: 'Apple relay', hint: 'Listeners, certificate, relay URL', form: true, needs: ['profiles'] },
-  { id: 'vpn', title: 'VPN network', hint: 'Subnets, pool, DNS, routes', form: true, needs: ['restart'] },
+  { id: 'addresses', title: 'Public addresses', hint: 'Domain and website hostname', form: true, needs: ['profiles'] },
   { id: 'gateway', title: 'Reverse proxy', hint: 'Proxy addresses, trusted networks', form: true, needs: [] },
   { id: 'telegram', title: 'Telegram', hint: 'Bot token and your chat', needs: ['own'] },
   { id: 'email', title: 'Email', hint: 'Mail server for sending links', needs: ['own'] },
-  { id: 'xray', title: 'Xray', hint: '3x-ui inbound for client keys', needs: ['own'] },
   { id: 'router', title: 'Router', hint: 'Traffic by podkop section', needs: ['own'] },
   { id: 'account', title: 'Account', hint: 'Password, appearance, version', needs: ['own'] },
 ];
@@ -237,12 +293,12 @@ function settingsView(el) {
     try {
       [general, relay, network] = await Promise.all([api('/api/settings'), api('/api/relay/settings'), api('/api/network/settings')]);
     } catch (e) { body.replaceChildren(h('div', { class: 'empty' }, e.message)); toast(e.message, 'err'); return; }
-    const form = networkForm(network, relay, general);
+    const form = networkForm(network, relay, general, SETTINGS_PANES.filter(p => p.form).map(p => p.id));
     const panes = {
-      ...form.panes,
+      addresses: form.panes.addresses,
+      gateway: form.panes.gateway,
       telegram: telegramCard(),
       email: mailCard(),
-      xray: xrayCard(),
       router: routerCard(),
       account: h('div', { class: 'stack' }, h('div', { class: 'grid two' }, passwordCard(), appearanceCard()),
         card('About', h('dl', { class: 'kv' },
@@ -269,44 +325,16 @@ function settingsView(el) {
     const content = h('div', { class: 'settings-pane-body network-settings' });
 
     /* -- the action bar of the network form -- */
-    const status = h('div', { class: 'settings-bar-status', role: 'status', 'aria-live': 'polite' });
-    const busy = fn => async event => {
-      const buttons = bar.querySelectorAll('button');
-      buttons.forEach(b => { b.disabled = true; });
-      try { const said = await fn(event); if (said) { toast(said, 'ok'); lastSaid = said; } }
-      catch (error) { toast(error.message, 'err'); lastSaid = error.message; }
-      finally { buttons.forEach(b => { b.disabled = false; }); update(form.changes()); }
-    };
-    let lastSaid = '';
-    const saveBtn = h('button', { class: 'btn', type: 'button', onClick: busy(async () => { await form.save(); return 'Saved.'; }) }, 'Save');
-    const restartBtn = h('button', { class: 'btn', type: 'button', onClick: busy(form.restartVPN) }, 'Save and restart VPN');
-    const discardBtn = h('button', { class: 'btn ghost', type: 'button', onClick: async () => {
-      if (!await confirmDialog('Discard changes', 'Drop unsaved changes in ' + paneTitles(form.changes().panes) + '?', 'Discard', true)) return;
-      form.markSaved(); renderView();
-    } }, 'Discard');
-    const bar = h('div', { class: 'settings-bar' }, status, h('div', { class: 'settings-bar-actions' }, discardBtn, saveBtn, restartBtn));
     const paneTitles = ids => ids.map(id => SETTINGS_PANES.find(p => p.id === id).title).join(', ');
-    const update = c => {
-      const dirty = c.panes.length > 0;
+    const staySub = href => {
+      const sub = href.match(/^#\/settings(?:\/([\w-]+))?$/);
+      if (sub && sub[1] && known(sub[1])) show(sub[1]);
+      return !!sub;
+    };
+    const bar = networkBar(form, paneTitles, staySub, c => {
       SETTINGS_PANES.forEach(p => { navButtons[p.id].querySelector('.dirty-dot').hidden = !c.panes.includes(p.id); });
       [...picker.options].forEach(o => { const p = SETTINGS_PANES.find(q => q.id === o.value); o.textContent = p.title + (c.panes.includes(p.id) ? ' •' : ''); });
-      bar.classList.toggle('dirty', dirty);
-      discardBtn.hidden = !dirty;
-      saveBtn.disabled = !dirty;
-      // The button that does what the changes need is the primary one.
-      saveBtn.classList.toggle('primary', dirty && !c.restart);
-      restartBtn.classList.toggle('primary', c.restart);
-      if (!dirty) {
-        status.replaceChildren(h('strong', null, 'All changes saved'), lastSaid ? h('span', { class: 'small muted' }, lastSaid) : null);
-        return;
-      }
-      lastSaid = '';
-      const needs = [];
-      if (c.restart) needs.push(h('span', { class: 'need-chip restart' }, 'Needs a VPN restart'));
-      if (!needs.length) needs.push(h('span', { class: 'need-chip' }, 'Save applies it'));
-      status.replaceChildren(h('strong', null, 'Unsaved: ' + paneTitles(c.panes)), h('div', { class: 'row needs' }, needs));
-    };
-    form.onChange(update);
+    });
 
     const show = id => {
       current = id;
@@ -323,26 +351,6 @@ function settingsView(el) {
     };
     body.replaceChildren(nav, h('div', { class: 'settings-main' }, picker, h('div', { class: 'card settings-pane' }, header, content, bar)));
     show(current);
-    update(form.changes());
-
-    /* -- unsaved changes: ask before leaving the page -- */
-    const dirtyNow = () => body.isConnected && form.changes().panes.length > 0;
-    const guardClick = async event => {
-      if (!body.isConnected) { cleanup(); return; }
-      const a = event.target.closest('a[href^="#/"]');
-      if (!a || !dirtyNow()) return;
-      const href = a.getAttribute('href');
-      event.preventDefault(); event.stopPropagation();
-      const sub = href.match(/^#\/settings(?:\/([\w-]+))?$/);
-      if (sub) { if (sub[1] && known(sub[1])) show(sub[1]); return; }   // staying on this page keeps the changes
-      if (await confirmDialog('Leave without saving?', 'Unsaved changes in ' + paneTitles(form.changes().panes) + ' are lost.', 'Leave', true)) {
-        cleanup(); go(href);
-      }
-    };
-    const guardUnload = event => { if (dirtyNow()) { event.preventDefault(); event.returnValue = ''; } else if (!body.isConnected) cleanup(); };
-    const cleanup = () => { document.removeEventListener('click', guardClick, true); window.removeEventListener('beforeunload', guardUnload); };
-    document.addEventListener('click', guardClick, true);
-    window.addEventListener('beforeunload', guardUnload);
   })();
   return null;
 }
@@ -373,6 +381,15 @@ function appearanceCard() {
   return card('Appearance', h('div', { class: 'row' }, theme));
 }
 
+// The 3x-ui page: the Xray settings and the panel log. The panel opens in a new tab.
+function xuiView(el) {
+  el.append(topbar('3x-ui', 'Xray keys for clients',
+    state.user.xui_url ? h('a', { class: 'btn', href: state.user.xui_url, target: '_blank', rel: 'noopener', title: 'Trusted networks only' }, 'Open the 3x-ui panel ↗') : null),
+    h('div', { class: 'stack' }, card('Settings', xrayCard()),
+      logsCard([{ label: '3x-ui', url: n => `/api/xray/log?lines=${n}` }], 'The panel log, with Xray’s start-up lines, warnings and errors. The Xray access log is off.')));
+  return null;
+}
+
 // Xray through 3x-ui: the inbound whose clients this UI keeps, one per client.
 function xrayCard() {
   const body = h('div', { class: 'stack' }, h('div', { class: 'small muted' }, 'Loading…'));
@@ -385,8 +402,6 @@ function xrayCard() {
       info.inbounds.map(i => h('option', { value: String(i.id), selected: i.id === info.inbound_id }, `${i.remark || i.tag} · ${i.protocol}${i.security ? ' + ' + i.security : ''} · port ${i.port}`)));
     setChildren(body,
       info.error ? h('div', { class: 'notice', role: 'alert' }, info.error) : null,
-      info.panel_url ? h('p', { style: 'margin:0' }, h('a', { href: info.panel_url, target: '_blank', rel: 'noopener' }, 'Open the 3x-ui panel ↗'),
-        h('span', { class: 'small muted' }, ' (trusted networks only)')) : null,
       h('p', { class: 'small muted', style: 'margin:0' }, 'Create the inbound in 3x-ui (VLESS + REALITY over TCP), forward its port on the router, then choose it here. ',
         'A key stops working when the client’s certificate ends. Xray gives internet only: private ranges and this server’s networks are blocked.'),
       h('label', { class: 'check' }, on, 'Offer Xray keys to clients'),

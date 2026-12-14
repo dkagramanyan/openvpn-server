@@ -21,7 +21,7 @@ iOS presents the certificate over HTTP/3. This test answers those questions.
 | `relay-device-acme` | 8464 tcp | a throwaway ACME server with its own test CA. It logs every request (the phone's attestation, the CSR) and serves the test profiles at `/p/...`. Its one rule: one certificate per profile. |
 
 Both use the relay's Let's Encrypt certificate from `data/relay-tls/`, and the host name
-of the relay URL saved in Settings → Apple relay (override: `RELAY_TEST_HOST=...`).
+of the relay URL saved in Relay → Settings (override: `RELAY_TEST_HOST=...`).
 
 ## Steps
 

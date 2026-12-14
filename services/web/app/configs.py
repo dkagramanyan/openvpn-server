@@ -1,6 +1,6 @@
 """How many configs a client may have: device-bound Apple relay profiles and Xray keys together.
 
-One number per client: the default of Settings → Apple relay ("Configs per client"), or the
+One number per client: the default of Relay → Settings ("Configs per client"), or the
 client's own (client page). OpenVPN is not counted (OVPN_MAX_DEVICES caps its connections).
 A relay profile holds its slot from the download on (until it is installed, expires or is
 removed), an Xray key from the moment it is issued.

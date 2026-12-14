@@ -14,11 +14,11 @@ set -eu
 cd "$(dirname "$0")/../.."
 RELAY=relay-device-test ACME=relay-device-acme VOLUME=relay-device-test
 sql() { docker compose exec -T postgres psql -U postgres -d openvpn -tAc "$1"; }
-# The host of the relay URL saved in Settings → Apple relay (what the phone already trusts).
+# The host of the relay URL saved in Relay → Settings (what the phone already trusts).
 host() {
     HOST=${RELAY_TEST_HOST:-$(sql "SELECT value FROM settings WHERE key = 'apple_relay'" 2>/dev/null \
         | python3 -c 'import json,sys,urllib.parse; s=sys.stdin.read().strip(); print(urllib.parse.urlsplit(json.loads(s)["url"]).hostname or "" if s else "")')}
-    [ -n "$HOST" ] || { echo "No relay URL in Settings → Apple relay; set RELAY_TEST_HOST=relay.example.com" >&2; exit 1; }
+    [ -n "$HOST" ] || { echo "No relay URL in Relay → Settings; set RELAY_TEST_HOST=relay.example.com" >&2; exit 1; }
 }
 # The relay's certificate folder, as docker-compose.yml finds it (.env may move it).
 TLS_DIR=${APPLE_RELAY_TLS_DIR:-$(sed -n 's/^APPLE_RELAY_TLS_DIR=//p' .env 2>/dev/null | tail -1 | tr -d '"')}

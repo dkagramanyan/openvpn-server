@@ -227,8 +227,12 @@ function applyTheme() {
 function parseRoute() {
   const [path, search] = location.hash.replace(/^#\/?/, '').split('?');
   const parts = path.split('/').filter(Boolean);
-  // Statistics is part of the Overview since 5.1: old bookmarks open the Overview.
-  return { name: (parts[0] === 'statistics' ? '' : parts[0]) || 'dashboard', param: parts[1] ? decodeURIComponent(parts[1]) : null, sub: parts[2] || null,
+  // Statistics is part of the Overview since 5.1, and the Server page is the OpenVPN page since 5.3:
+  // old bookmarks open the new place. So do the settings panes that moved to the OpenVPN, Relay and 3x-ui pages.
+  const moved = { statistics: 'dashboard', server: 'openvpn' };
+  const movedPanes = { vpn: 'openvpn', relay: 'relay', xray: 'xui' };
+  if (parts[0] === 'settings' && movedPanes[parts[1]]) parts.splice(0, 2, movedPanes[parts[1]]);
+  return { name: moved[parts[0]] || parts[0] || 'dashboard', param: parts[1] ? decodeURIComponent(parts[1]) : null, sub: parts[2] || null,
     query: Object.fromEntries(new URLSearchParams(search || '')) };
 }
 function go(hash) { location.hash = hash; }
@@ -299,9 +303,9 @@ function sidebar() {
       link('dashboard', 'Overview', 'dash', h('span', { class: 'pill', id: 'attention-pill', hidden: true })),
       link('clients', 'Clients', 'users', h('span', { class: 'pill', id: 'online-pill' }, live && (live.connected || live.relay_ready) ? [String(onlineClients(live).size), h('span', { class: 'pill-word' }, ' online')] : '…')),
       link('sessions', 'Sessions', 'sessions'),
+      link('openvpn', 'OpenVPN', 'server'),
       link('relay', 'Relay', 'lock'),
-      state.user.xui_url ? h('a', { href: state.user.xui_url, target: '_blank', rel: 'noopener', title: 'The 3x-ui panel (Xray), in a new tab' }, icon('server'), h('span', { class: 'label' }, '3x-ui ↗')) : null,
-      link('server', 'Server', 'server'),
+      link('xui', '3x-ui', 'server'),
       link('settings', 'Settings', 'settings')),
     h('div', { class: 'saved-views', id: 'saved-views', hidden: true }),
     h('div', { class: 'sidebar-foot' },
@@ -316,7 +320,7 @@ function renderView() {
   clearTimers();
   el.replaceChildren();
   document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#/' + state.route.name || (state.route.name === 'dashboard' && a.getAttribute('href') === '#/dashboard')));
-  const views = { dashboard: dashboardView, clients: clientsView, sessions: sessionsView, relay: relayView, server: serverView, settings: settingsView };
+  const views = { dashboard: dashboardView, clients: clientsView, sessions: sessionsView, openvpn: openvpnView, relay: relayView, xui: xuiView, settings: settingsView };
   const fn = state.route.name === 'clients' && state.route.param ? clientDetailView : (views[state.route.name] || dashboardView);
   state.view = fn(el) || null;
 }

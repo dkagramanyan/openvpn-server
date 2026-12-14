@@ -55,6 +55,7 @@ def scenario(browser):
                     '/api/settings':dict(remote=dict(host='example.test',remotes=[dict(proto='udp',port=21197),dict(proto='tcp',port=21196)]),listen=[dict(proto='udp',port=1197),dict(proto='tcp',port=1196)],tfa_issuer='OpenVPN',poll_interval=5,version='test'),
                     '/api/relay/settings':relay, '/api/network/settings':network,
                     '/api/xray/settings':dict(enabled=False, inbounds=[]), '/api/telegram/admins':dict(admins=[]),
+                    '/api/relay/status':dict(ready=False, message='test', events=[], active=[], clients=[]),
                 }
                 result = data.get(path,{})
             route.fulfill(content_type='application/json',body=json.dumps(result))
@@ -90,6 +91,27 @@ def scenario(browser):
     proxies.fill('192.0.2.98/32')
     page.get_by_role('button',name='Save',exact=True).click()
     page.get_by_text('Blocked.',exact=False).first.wait_for()
+    # The relay settings are on the Relay page (old bookmark #/settings/relay). Saving them sends the
+    # other panes as saved, and address detection does not run there: nothing hidden turns unsaved.
+    block_save[0]=False
+    detections = calls.count(('POST','/api/network/discovery'))
+    page.set_viewport_size({'width':1440,'height':1000})
+    page.goto('http://example.test/#/settings/relay')
+    page.reload()
+    relay_url = page.get_by_label('Apple relay URL',exact=True)
+    relay_url.wait_for()
+    page.get_by_text('All changes saved',exact=False).wait_for()
+    assert page.get_by_role('button',name='Save and restart VPN').count()==0
+    relay_url.fill('https://relay.example.test:9443')
+    page.get_by_text('Unsaved: Profiles',exact=False).wait_for()
+    page.get_by_role('button',name='Save',exact=True).click()
+    page.get_by_text('All changes saved',exact=False).wait_for()
+    body=saved[-1]
+    assert body['relay']['url']=='https://relay.example.test:9443'
+    assert body['proxy_cidrs']==['192.0.2.99/32'] and body['gateway']['trusted_cidrs']==[]
+    assert calls.count(('POST','/api/network/discovery'))==detections   # none on this page
+    assert page.locator('.nav a.active').inner_text().strip()=='Relay'
+    page.screenshot(path=os.path.join(SHOTS,'relay-desktop.png'),full_page=True)
     assert not errors,errors
     context.close()
 
@@ -98,4 +120,4 @@ with sync_playwright() as playwright:
     browser=playwright.chromium.launch(executable_path=os.environ.get('CHROME_BIN','/usr/bin/google-chrome'),headless=True)
     scenario(browser)
     browser.close()
-print('PASS: detected suggestions, kept values, the saved body, readable 403 errors and mobile layouts')
+print('PASS: detected suggestions, kept values, the saved body, readable 403 errors, mobile layouts and the Relay page settings')

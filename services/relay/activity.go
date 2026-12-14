@@ -324,8 +324,19 @@ func (f *flowLog) finish() {
 func (a *activityLog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodGet || (r.URL.Path != "/status" && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && r.URL.Path != "/metrics") {
+	if r.Method != http.MethodGet || (r.URL.Path != "/status" && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && r.URL.Path != "/metrics" && r.URL.Path != "/log") {
 		http.Error(w, "Not found", 404)
+		return
+	}
+	if r.URL.Path == "/log" {
+		lines, err := strconv.Atoi(r.URL.Query().Get("lines"))
+		if err != nil || lines <= 0 {
+			lines = 300
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		for _, line := range relayLog.tail(lines) {
+			fmt.Fprintln(w, line)
+		}
 		return
 	}
 	if r.URL.Path == "/metrics" {

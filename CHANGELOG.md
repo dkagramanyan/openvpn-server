@@ -1,6 +1,30 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 5.3.0 - 2026-12-15
+
+Nothing changes in `.env`, the database or the profiles. The relay and web
+images are rebuilt, so the relay restarts once.
+
+* **One page per service**: the sidebar has **OpenVPN**, **Relay** and
+  **3x-ui**. Each page holds the settings and the log of its service.
+  * **OpenVPN** is the old Server page. It now also has the address and
+    ports in profiles and the VPN network (subnets, pool, DNS, routes).
+  * **Relay** now also has the relay URL, the relay profile switches,
+    configs per client and the days before unused devices go.
+  * **3x-ui** is a new page with the Xray settings and the link to the panel.
+* **Settings** keeps the domain and website hostname, the reverse proxy,
+  Telegram, email, the router and the account. Old links (`#/server`,
+  `#/settings/vpn`, `#/settings/relay`, `#/settings/xray`) open the new
+  places. Needs attention buttons go to the page of the service.
+* **Relay log**: the relay keeps its last 1000 log lines in memory and serves
+  them on its loopback port (`/log`). The Relay page shows them.
+* **3x-ui log**: the 3x-ui page shows the panel log, with Xray's start-up
+  lines, warnings and errors. The Xray access log stays off.
+* The relay settings no longer repeat the listener and certificate state;
+  the tiles at the top of the Relay page show it.
+* Fix: the settings bar showed "null" under *All changes saved*.
+
 ## 5.2.0 - 2026-12-13
 
 Nothing changes in `.env` or the profiles. The database gets new columns at

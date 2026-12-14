@@ -126,7 +126,7 @@ def from_server_conf() -> dict:
     """First-time settings: what server.conf and the environment say today."""
     subnet = pki.vpn_subnet()
     if not subnet:
-        raise PkiError("Fix the server subnet and pool in Server → Configuration first")
+        raise PkiError("Fix the server subnet and pool in OpenVPN → Configuration first")
     net, (first, last) = subnet
     dns, routes = [], []
     for line in settings.server_conf.read_text().splitlines():

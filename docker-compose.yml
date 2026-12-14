@@ -100,7 +100,7 @@ services:
       PROFILE_SIGNER_CERT: /tls/fullchain.pem
       PROFILE_SIGNER_KEY: /tls/privkey.pem
       PROFILE_SIGNER_HOSTNAME: ${RELAY_CERT_DOMAIN:-}
-      # The relay URL in the profiles (Settings → Network) and the ACME directory of
+      # The relay URL in the profiles (Relay → Settings) and the ACME directory of
       # device-bound profiles; the signer signs nothing else.
       PROFILE_SIGNER_RELAY_URL: ${APPLE_RELAY_URL:-https://${RELAY_CERT_DOMAIN:-}:8443}
       PROFILE_SIGNER_ACME_DIRECTORY: ${PROFILE_SIGNER_ACME_DIRECTORY:-${OVPN_PROFILE_BASE_URL:-}/acme/directory}
@@ -114,7 +114,7 @@ services:
     restart: unless-stopped
 
   # Xray through 3x-ui. The web UI adds and removes the clients of the inbound chosen in
-  # Settings → Xray; the inbound itself is made in the 3x-ui panel. Host network: inbounds bind
+  # 3x-ui → Settings; the inbound itself is made in the 3x-ui panel. Host network: inbounds bind
   # this host's ports and leave through it like OpenVPN clients.
   xui:
     container_name: access-xui

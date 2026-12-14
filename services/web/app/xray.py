@@ -1,5 +1,5 @@
 """Xray through 3x-ui (the xui service): one 3x-ui client per issued key on the inbound chosen
-in Settings → Xray. Its email starts with the client name and its comment is MARK, so clients made in the
+on the 3x-ui page. Its email starts with the client name and its comment is MARK, so clients made in the
 3x-ui panel by hand are never touched. Xray gives internet access only: a routing rule of ours
 sends private ranges and the networks of this host to "blocked", for guests and everyone else.
 
@@ -98,6 +98,12 @@ def call(method: str, path: str, body: dict | None = None, form: dict | None = N
     return answer.get("obj")
 
 
+def panel_log(lines: int) -> str:
+    """The last lines of the 3x-ui panel log, oldest first. It holds Xray's start-up lines,
+    warnings and errors; "level" is needed, without it 3x-ui answers nothing."""
+    return "\n".join(reversed(call("POST", f"panel/api/server/logs/{int(lines)}", form={"level": "info"}) or []))
+
+
 def inbounds() -> list[dict]:
     return [{key: row.get(key) for key in ("id", "remark", "port", "protocol", "tag", "security", "network", "enable", "tlsFlowCapable")}
             for row in call("GET", "panel/api/inbounds/options") or []]
@@ -149,7 +155,7 @@ def _target(db, name: str) -> tuple[dict, dict, int]:
     """(settings, our inbound, the end of the client's certificate in ms)."""
     config = get_settings(db)
     if not config["enabled"]:
-        raise PkiError("Xray is off (Settings → Xray)")
+        raise PkiError("Xray is off (3x-ui → Settings)")
     cert = relay.eligible(name)
     if not cert:
         raise PkiError("Xray access requires a valid client certificate")

@@ -1,5 +1,5 @@
 'use strict';
-/* Apple relay page: state, profile signing and diagnostics; the profile download button. */
+/* Apple relay page: state, settings, profile signing, logs and diagnostics; the profile download button. */
 
 // The relay service itself. Each client's sessions, traffic and connection log are on the
 // Clients and Sessions pages, next to its OpenVPN ones.
@@ -11,10 +11,11 @@ function relayView(el) {
   let info = null, loading = false;
   const signingSetup = relaySigningCard();
   const sub = h('span', null, 'loading…');
-  // State first, then the signing settings, then the diagnostics.
+  // State first, then the settings, the signing settings, the log and the diagnostics.
   el.append(topbar('Apple relay', sub,
     h('button', { class: 'btn', onClick: () => { load(); loadSigning(); } }, icon('refresh'), 'Refresh')),
-    h('div', { class: 'stack' }, summary, signingSetup.card,
+    h('div', { class: 'stack' }, summary, networkSettingsCard([['relay', 'Profiles']], 'Settings'), signingSetup.card,
+      logsCard([{ label: 'relay', url: n => `/api/relay/log?lines=${n}` }]),
       h('details', { class: 'settings-details' }, h('summary', null, 'Diagnostics'), h('div', { class: 'stack' }, filter, card('Open connections', active), card('Recent activity', events),
         h('p', { class: 'small muted' }, 'The last 500 relay events since it started, including requests without a valid credential. Per-client logs are on each client\'s page.')))));
   const reason = value => (value || '').replace(/_/g, ' ');

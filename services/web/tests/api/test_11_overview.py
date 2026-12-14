@@ -24,7 +24,7 @@ def test_attention_lists_errors_first_with_one_action_each_and_keeps_the_old_war
         assert item["action"] is None or item["action"]["label"] and ("href" in item["action"]) != ("call" in item["action"])
     by_key = {i["key"]: i for i in items}
     # The test server has no management interface: broken now, so an error.
-    assert by_key["management"]["level"] == "error" and by_key["management"]["action"]["href"] == "#/server"
+    assert by_key["management"]["level"] == "error" and by_key["management"]["action"]["href"] == "#/openvpn"
     # dave expires in 10 days: a warning that names him.
     assert by_key["clients-expiring"]["level"] == "warning" and re.search(r"\bdave \((9|10) d\)", by_key["clients-expiring"]["detail"])
     # The plain lines stay for whatever still reads them.

@@ -141,3 +141,12 @@ def runtime_status(client=None, since=None):
             return json.loads(content)
     except (OSError, ValueError, URLError):
         return {"ready": False, "message": "Relay backend is unreachable on this host", "events": [], "active": [], "clients": []}
+
+
+def runtime_log(lines: int) -> str:
+    """The relay's last log lines, oldest first (it keeps 1000 in memory)."""
+    try:
+        with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:8446/log?lines={int(lines)}", timeout=2) as response:
+            return response.read(STATUS_LIMIT).decode("utf-8", "replace")
+    except (OSError, URLError) as exc:
+        raise PkiError(f"The relay is not reachable on this host: {getattr(exc, 'reason', exc)}") from None

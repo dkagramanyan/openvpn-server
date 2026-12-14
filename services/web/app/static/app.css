@@ -582,11 +582,6 @@ dialog.modal .m-f { padding: 0 18px 16px; display: flex; gap: 8px; justify-conte
 .settings-bar-status { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 260px; }
 .settings-bar-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .settings-bar-actions .btn[hidden] { display: none; }
-.status-list { display: flex; flex-direction: column; gap: 8px; }
-.status-row { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-.status-row .status-dot { align-self: center; }
-.status-row.bad .status-dot { background: var(--critical); }
-.status-row.unknown .status-dot { background: var(--muted); }
 @media (max-width: 860px) {
   .settings-layout { grid-template-columns: 1fr; }
   .settings-nav { display: none; }

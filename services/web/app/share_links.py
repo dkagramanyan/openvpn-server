@@ -22,9 +22,9 @@ def create_share_link(name: str, kind: str, hours: int, created_by: str, request
     """{"url", "import_url", "expires_at", "public"}: a one-time link to one profile of a valid client.
     label: the name of the device the relay profile or Xray key will be for."""
     if kind == "relay" and not relay.get_settings(db)["enabled"]:
-        raise HTTPException(400, "Apple relay profiles are not offered (Settings → Apple relay)")
+        raise HTTPException(400, "Apple relay profiles are not offered (Relay → Settings)")
     if kind == "xray" and not xray.enabled(db):
-        raise HTTPException(400, "Xray is off (Settings → Xray)")
+        raise HTTPException(400, "Xray is off (3x-ui → Settings)")
     if pki.is_suspended(name):
         raise HTTPException(400, "This client is suspended; resume it first")
     if kind == "xray" or (kind == "relay" and relay.get_settings(db)["devices"]):

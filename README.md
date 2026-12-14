@@ -55,8 +55,8 @@ tls-crypt key and the CRL in `data/pki/`. Then use these addresses:
 
 Sign in as `admin` with the password from `.env`. If that password is empty,
 the UI makes a random one and prints it once in `docker compose logs web`. Open
-**Settings → Network** and check the public addresses. Then create clients in
-**Clients**.
+**Settings → Public addresses** and the settings on the **OpenVPN** page, and
+check the public addresses. Then create clients in **Clients**.
 
 All containers use host networking, so the host firewall applies to these
 ports. See [Host networking](#host-networking). If the UI is reachable from
@@ -133,7 +133,7 @@ your own network: no LAN, none of your websites, no administrator page.
   ping, and this host itself. All other traffic goes out to the internet.
 * **Relay guests**: the relay resolves every destination with this host's DNS.
   It allows the destination unless it is local: private ranges, `100.64/10`,
-  the relay host's own networks and the routes in Settings → Network.
+  the relay host's own networks and the routes in OpenVPN → Settings.
 * **Your public address**: a device inside your network that opens your public
   hostname reaches the reverse proxy through your router (hairpin NAT). The
   request then comes from the router's address. Keep that address out of the
@@ -153,16 +153,16 @@ the relay has no place for them: the 2FA code and the custom rules in
 
 ## Network settings
 
-**Settings** has one form with four panes:
+One form keeps the network settings. Its parts are on three pages:
 
-* **Public addresses**: the domain, the website hostname (`access.<domain>`),
-  and the address and ports in VPN profiles. An empty field uses the value
-  shown in grey.
-* **Apple relay**: its listeners and certificate, the relay URL, whether the
-  UI offers relay profiles, and the one-device settings.
-* **VPN network**: the VPN subnet, the guest subnet, the client pool, the DNS
-  servers and the pushed routes.
-* **Reverse proxy**: the source addresses of the proxy (trusted for
+* **Settings → Public addresses**: the domain and the website hostname
+  (`access.<domain>`). An empty field uses the value shown in grey.
+* **OpenVPN → Settings**: the address and ports in VPN profiles (empty: the
+  domain), and the VPN network: the VPN subnet, the guest subnet, the client
+  pool, the DNS servers and the pushed routes.
+* **Relay → Settings**: the relay URL, whether the UI offers relay profiles,
+  the one-device settings and the configs per client.
+* **Settings → Reverse proxy**: the source addresses of the proxy (trusted for
   `X-Forwarded-For`), and the trusted networks that reach the admin pages and
   the 3x-ui panel through the proxy. **Detect addresses** suggests the proxy's
   address from the connection and from DNS. It fills only an empty field.
@@ -187,7 +187,7 @@ Setup:
 
 1. The relay's certificate and ports: see
    [HTTP/3 and HTTP/2 straight to this server](#http3-and-http2-straight-to-this-server).
-2. In **Settings → Network**, set the relay URL (e.g.
+2. In **Relay → Settings**, set the relay URL (e.g.
    `https://relay.example.com:8443`), tick **Offer Apple relay profiles** and
    save.
 3. **Profile signing** works by itself. The `profile-signer` service signs
@@ -277,10 +277,10 @@ A relay session is the connections from one profile, merged until five
 minutes pass without one. Relay sessions, relay traffic and the relay's
 connection log are on the **Clients** and **Sessions** pages, next to the
 OpenVPN data (see *Web UI*). The **Relay** page shows the service: its state,
-the open listeners, the limits, the live connections with the reason for every
-refusal or failure, and profile signing. The relay's own status endpoint
-(`127.0.0.1:8446`: `/readyz`, `/metrics`, `/status`) stays on loopback. Never
-publish it.
+the open listeners, the limits, its settings, profile signing, its log (the
+last 1000 lines) and the live connections with the reason for every refusal
+or failure. The relay's own status endpoint (`127.0.0.1:8446`: `/readyz`,
+`/metrics`, `/status`, `/log`) stays on loopback. Never publish it.
 
 If a profile installs but nothing connects, run these commands:
 
@@ -450,7 +450,7 @@ new profiles (see "The phone's own DNS" above).
 
 ### One device per profile
 
-The setting **Settings → Apple relay → Each new profile works on one device
+The setting **Relay → Settings → Each new profile works on one device
 only** makes every relay download a new *device* (client page, one-time link,
 email, Telegram bot). A copy of the file then works nowhere else:
 
@@ -599,15 +599,16 @@ issued link. It removes the keys together with the certificate.
    The first start prints the panel login and its random path once. The web
    UI serves the panel to the trusted networks at
    `https://<website hostname>/<panel path>/` (WebSockets included), and as
-   **3x-ui ↗** in the sidebar. The panel keeps its own login. It listens on
+   **Open the 3x-ui panel ↗** on the **3x-ui** page. The panel keeps its own login. It listens on
    `XUI_LISTEN` (default `127.0.0.1`, port `XUI_PORT=2053`). The value
    `0.0.0.0` also opens it on the LAN. The first start switches off its
    subscription server.
 2. In the panel, add an inbound: VLESS, TCP, security REALITY (pick a target
    with *Scan* and generate the keys), on a free port such as 8445. On the
    router, forward that TCP port to this server.
-3. In this UI, open **Settings → Xray**, tick *Offer Xray keys*, choose the
-   inbound and save.
+3. In this UI, open the **3x-ui** page, tick *Offer Xray keys*, choose the
+   inbound and save. The page also shows the 3x-ui panel log (start-up lines,
+   Xray warnings and errors). The Xray access log stays off.
 
 Clients then get a key from **Share link** (profile *Xray*) or from the
 **Xray** button of the bot. You get one from **New Xray key** on the client
@@ -640,8 +641,8 @@ device. Separate keys let you see and end each one in the panel.
 ## Configs per client
 
 A client has one number of configs, which covers device-bound Apple relay
-profiles and Xray keys together. **Configs per client** in Settings → Apple
-relay sets the default (2). The client page has the client's own number
+profiles and Xray keys together. **Configs per client** in Relay → Settings
+sets the default (2). The client page has the client's own number
 (empty = the default) and lists what is in use. OpenVPN does not count
 (`OVPN_MAX_DEVICES` limits its connections).
 
@@ -978,7 +979,7 @@ Your router must forward both ports. When you add or remove a `local` line in
 | | Set in | Meaning |
 |---|---|---|
 | `local * <port> <proto>` | `server.conf` | what OpenVPN binds on the host |
-| `remote <host> <port> <proto>` | host: **Settings** or `OVPN_PUBLIC_HOST`. Port per protocol: **Settings** | what clients dial |
+| `remote <host> <port> <proto>` | host: **OpenVPN → Settings** or `OVPN_PUBLIC_HOST`. Port per protocol: **OpenVPN → Settings** | what clients dial |
 
 The public port is the listening port by default. Change it in Settings only
 when a router forwards a different public port. The Overview flags the
@@ -990,7 +991,7 @@ Environment variables of the `openvpn` service:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| VPN and guest subnet | From `server.conf` (guests: its upper half) | set in Settings → Network |
+| VPN and guest subnet | From `server.conf` (guests: its upper half) | set in OpenVPN → Settings |
 | `OVPN_EGRESS_IFACE` | default-route interface | interface used for MASQUERADE |
 | `OVPN_STRICT_FORWARD` | `1` | only VPN-originated traffic and replies are forwarded |
 | `OVPN_MSS` | `1320` | TCP MSS clamp for tunnel traffic, `0` = off |
@@ -1099,16 +1100,19 @@ both, and the split shows next to each number.
   **Connection quality** sums it up per client for the selected range:
   sessions, median length, share under a minute, endings and share over TCP.
   See [Phones](#phones-many-short-sessions).
-* **Server**: OpenVPN version, management status, PKI expiry dates and CRL
-  regeneration. The page also has the switch to enforce 2FA and the control
-  channel key (shared or per client). It has editors for `server.conf`,
+* **OpenVPN** (the Server page before 5.3): OpenVPN version, management
+  status, PKI expiry dates and CRL regeneration. The page also has the switch
+  to enforce 2FA, the control channel key (shared or per client), and the
+  settings: the address and ports in profiles and the VPN network. It has editors for `server.conf`,
   `client.conf` and easy-rsa vars (a `.bak` is kept) and the restart button.
   It also has the log viewer (openvpn.log, 2FA log, status file), the backup
   status with a **Back up now** button, and the audit log. The audit log shows what admins did. VPN connections are sessions, not
   audit events.
-* **Settings**: the public address for profiles (host and a port per
-  protocol, the protocols follow `server.conf`), the admin password and the
-  theme.
+* **Relay**: the relay's state, settings, profile signing, log and
+  connections.
+* **3x-ui**: the Xray settings, the 3x-ui panel log and the link to the panel.
+* **Settings**: the domain and website hostname, the reverse proxy,
+  Telegram, email, the router, the admin password and the theme.
 
 The UI reads traffic every 5 s from the status file that OpenVPN writes
 (`status ... 5`, `status-version 3`). A management `status` command would be
@@ -1275,7 +1279,7 @@ included.
 
 ## Control channel key
 
-By default, every profile carries the same `tls-crypt` key. The Server page
+By default, every profile carries the same `tls-crypt` key. The OpenVPN page
 can switch to `tls-crypt-v2`: one key per client, generated into `pki/tc2/`.
 With it, a leaked profile no longer exposes a key that all clients share. The
 server also drops packets from unknown clients before any TLS work.
@@ -1288,7 +1292,7 @@ connect. The same button switches back.
 
 1. Enable 2FA per client (Clients → client → *Enable 2FA*) and let the user
    scan the QR code. The profile gets `auth-user-pass`.
-2. Enforce 2FA on the Server page and restart OpenVPN. This adds
+2. Enforce 2FA on the OpenVPN page and restart OpenVPN. This adds
    `auth-user-pass-verify /opt/app/bin/oath.sh via-file` and
    `auth-gen-token 43200` to `server.conf`.
 
@@ -1362,7 +1366,7 @@ age-keygen -o backup-key.txt          # prints "Public key: age1..."
 echo 'OVPN_BACKUP_RECIPIENT=age1...' >> .env && docker compose up -d
 ```
 
-The archives are then written as `.tar.gz.age`, and the Server page says
+The archives are then written as `.tar.gz.age`, and the OpenVPN page says
 *encrypted*. If the key in `.env` is not valid, backups fail with an error.
 They are not written unencrypted.
 

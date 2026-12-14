@@ -98,7 +98,7 @@ def revoke_relay_device(name: str, device: str, user: dict[str, Any] = Authed):
 
 
 def expire_relay_devices() -> None:
-    """Hourly: device-bound relay profiles not used for the days set in Settings → Apple relay are
+    """Hourly: device-bound relay profiles not used for the days set in Relay → Settings are
     removed as on the client page (iOS reports nothing when a profile is deleted)."""
     config = relay.get_settings(db)
     if not config["enabled"]:
