@@ -83,6 +83,16 @@ turned_away() {
     fail "client $1 was neither let in nor refused"
 }
 vpn_ip()   { docker exec "$1" ip -4 -o addr show tun0 | awk '{print $4}' | cut -d/ -f1; }
+# gave_up NAME WHAT: a refused client keeps its tunnel address (persist-tun) until AUTH_FAILED
+# reaches it and it exits; it must not still hold one 20 s after the refusal.
+gave_up() {
+    for _ in $(seq 40); do
+        docker exec "$1" ip -4 addr show tun0 2>/dev/null | has 'inet ' || return 0
+        sleep 0.5
+    done
+    docker logs "$1" 2>&1 | tail -20 >&2
+    fail "$2"
+}
 reaches()  { docker exec "$1" wget -qO /dev/null -T 4 "http://$2/" 2>/dev/null; }
 fw()       { docker exec openvpn iptables "$@"; }
 
@@ -204,7 +214,7 @@ api suspend carl on
 for _ in $(seq 30); do reaches carl-pc 198.51.100.10:8000 || break; sleep 1; done
 reaches carl-pc 198.51.100.10:8000 && fail "the suspended client still has traffic"
 api rejected carl "suspended"
-docker exec carl-pc ip -4 addr show tun0 2>/dev/null | has 'inet ' && fail "the suspended client was let in again"
+gave_up carl-pc "the suspended client was let in again"
 api suspend carl off
 docker restart carl-pc >/dev/null        # the client gives up after a refusal; a new attempt, the same profile
 for _ in $(seq 40); do reaches carl-pc 198.51.100.10:8000 && break; sleep 1; done
@@ -217,7 +227,7 @@ for _ in $(seq 30); do reaches carl-pc 198.51.100.10:8000 || break; sleep 1; don
 reaches carl-pc 198.51.100.10:8000 && fail "the revoked client still has traffic"
 docker restart carl-pc >/dev/null        # a fresh attempt with the revoked certificate
 api rejected carl "certificate revoked"
-docker exec carl-pc ip -4 addr show tun0 2>/dev/null | has 'inet ' && fail "the revoked client was let in"
+gave_up carl-pc "the revoked client was let in"
 
 say "The firewall follows server.conf when OpenVPN is restarted from the UI"
 fw -S OVPN-FORWARD | has -- '-d 192.0.2.1/32 .*--dport 53 -j ACCEPT' || fail "no DNS rule for guests"
