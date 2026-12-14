@@ -47,14 +47,14 @@ def check_browser(api_url, admin_password):
         admin.locator('input[type=password]').fill(admin_password)
         admin.get_by_role("button", name="Sign in", exact=True).click()
         admin.get_by_role("link", name="Relay", exact=True).click()
-        admin.get_by_text("Signed downloads enabled", exact=True).wait_for()
-        admin.get_by_text("Live connections and diagnostics", exact=True).click()
-        assert admin.get_by_label("Shared signing token", exact=True).input_value() == ""
-        admin.get_by_role("button", name="Save signing settings", exact=True).click()
+        admin.get_by_text("Signed downloads are on", exact=True).wait_for()
+        assert admin.get_by_label("Signing token", exact=True).input_value() == ""
+        admin.get_by_role("button", name="Save signing", exact=True).click()
         admin.get_by_text("Signing settings saved", exact=True).wait_for()
-        # Open the grouped user row; detail rows keep their destination filter.
+        # Open the grouped user row of the recent events; detail rows keep their destination filter.
+        admin.get_by_role("button", name="Recent", exact=True).click()
         admin.locator('details summary').filter(has_text='alice').first.click()
-        admin.get_by_text("Signed downloads enabled", exact=True).wait_for()
+        admin.get_by_text("Signed downloads are on", exact=True).wait_for()
         admin.screenshot(path="/tmp/ovpn-relay-activity.png", full_page=True)
         assert not errors, errors
         browser.close()

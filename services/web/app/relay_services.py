@@ -143,10 +143,13 @@ def runtime_status(client=None, since=None):
         return {"ready": False, "message": "Relay backend is unreachable on this host", "events": [], "active": [], "clients": []}
 
 
-def runtime_log(lines: int) -> str:
-    """The relay's last log lines, oldest first (it keeps 1000 in memory)."""
+def runtime_log(after: int) -> dict:
+    """The relay's log lines numbered above `after` that it still holds (1000 at most), oldest
+    first: {"instance", "next", "lines": [{"seq", "ts", "line"}]}."""
     try:
-        with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:8446/log?lines={int(lines)}", timeout=2) as response:
-            return response.read(STATUS_LIMIT).decode("utf-8", "replace")
-    except (OSError, URLError) as exc:
+        with build_opener(ProxyHandler({})).open(f"http://127.0.0.1:8446/log?after={int(after)}", timeout=2) as response:
+            content = response.read(STATUS_LIMIT + 1)
+            if len(content) > STATUS_LIMIT: raise ValueError("Oversized relay log")
+            return json.loads(content)
+    except (OSError, ValueError, URLError) as exc:
         raise PkiError(f"The relay is not reachable on this host: {getattr(exc, 'reason', exc)}") from None

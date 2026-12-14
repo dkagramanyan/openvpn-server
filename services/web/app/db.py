@@ -211,6 +211,15 @@ CREATE TABLE IF NOT EXISTS rejections (
     last_ts     BIGINT NOT NULL,
     PRIMARY KEY (day, client_name, reason, address)
 );
+-- Log lines of OpenVPN, its 2FA check, the relay and 3x-ui, as this service read them
+-- (ts: the line's own time, else when it was read). Kept LOG_RETENTION, not in backups.
+CREATE TABLE IF NOT EXISTS service_logs (
+    id     BIGSERIAL PRIMARY KEY,
+    source TEXT NOT NULL,
+    ts     BIGINT NOT NULL,
+    line   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS service_logs_source_ts ON service_logs (source, ts, id);
 -- One-time profile download links.
 CREATE TABLE IF NOT EXISTS share_tokens (
     token_hash  TEXT PRIMARY KEY,
@@ -312,6 +321,7 @@ EVENT_RETENTION = 365 * 86400     # the audit log
 RELAY_SESSION_RETENTION = 365 * 86400   # relay sessions (visits, last seen of devices)
 RELAY_FLOW_RETENTION = 7 * 86400  # relay connections with their destinations
 SECTION_DOMAIN_RETENTION = 7 * 86400   # per-domain detail of the traffic by section
+LOG_RETENTION = 14 * 86400        # service log lines
 # A phone drops the tunnel whenever it sleeps and reconnects on wake, hundreds of times a day.
 # Sessions of one client from one address that follow each other within this gap are one visit.
 MERGE_GAP = 15 * 60
@@ -616,6 +626,7 @@ class Database:
             conn.execute("DELETE FROM relay_flows WHERE ts < ?", (now - RELAY_FLOW_RETENTION,))
             conn.execute("DELETE FROM relay_sessions WHERE last_seen < ?", (now - RELAY_SESSION_RETENTION,))
             conn.execute("DELETE FROM section_domains WHERE ts < ?", (now - SECTION_DOMAIN_RETENTION,))
+            conn.execute("DELETE FROM service_logs WHERE ts < ?", (now - LOG_RETENTION,))
             # Hours older than HOUR_RETENTION become their UTC day, kept forever.
             cutoff = now - HOUR_RETENTION
             conn.execute(
@@ -653,6 +664,32 @@ class Database:
             for table, _ in _HISTORY:
                 conn.execute(f"DELETE FROM {table} WHERE client_name = ?", (name,))
             conn.execute("DELETE FROM events WHERE client_name = ?", (name,))
+
+    # -- service logs ----------------------------------------------------------
+    @staticmethod
+    def add_logs(conn: Connection, source: str, rows: list[tuple[int, str]]) -> None:
+        """Store log lines of one source: (time, line) each, in the order they were written."""
+        if rows:
+            with conn.raw.cursor() as cur:
+                cur.executemany("INSERT INTO service_logs (source, ts, line) VALUES (%s, %s, %s)",
+                                [(source, int(ts), line[:4000]) for ts, line in rows])
+
+    def logs(self, sources: list[str], since: int | None = None, until: int | None = None,
+             q: str = "", limit: int = 1000) -> list[dict[str, Any]]:
+        """Stored lines, oldest first: the newest `limit` up to `until`, or with `since` and no
+        `until` the first `limit` from `since` on."""
+        where, params = ["source = ANY(?)"], [list(sources)]
+        if since is not None:
+            where.append("ts >= ?"); params.append(int(since))
+        if until is not None:
+            where.append("ts <= ?"); params.append(int(until))
+        if q:
+            where.append("strpos(lower(line), lower(?)) > 0"); params.append(q)
+        first = since is not None and until is None
+        rows = self.query(f"""SELECT source, ts, line FROM service_logs WHERE {' AND '.join(where)}
+                              ORDER BY ts {'ASC' if first else 'DESC'}, id {'ASC' if first else 'DESC'} LIMIT ?""",
+                          params + [int(limit)])
+        return rows if first else rows[::-1]
 
     # -- rejected connection attempts ----------------------------------------
     def add_rejection(self, conn: Connection, ts: int, client: str, reason: str, address: str) -> None:

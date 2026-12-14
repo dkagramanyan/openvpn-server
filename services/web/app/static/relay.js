@@ -1,5 +1,5 @@
 'use strict';
-/* Apple relay page: state, settings, profile signing, logs and diagnostics; the profile download button. */
+/* Apple relay page: state, settings, profile signing, activity and logs; the profile download button. */
 
 // The relay service itself. Each client's sessions, traffic and connection log are on the
 // Clients and Sessions pages, next to its OpenVPN ones.
@@ -7,17 +7,28 @@ function relayView(el) {
   const summary = h('div', { class: 'grid kpi' });
   const active = h('div'), events = h('div');
   const activeExpanded = new Set(), historyExpanded = new Set();
-  const filter = h('input', { class: 'input', placeholder: 'Filter by client or destination', 'aria-label': 'Filter relay activity', onInput: () => draw() });
-  let info = null, loading = false;
+  const filter = h('input', { class: 'input', type: 'search', placeholder: 'Filter by client or destination', 'aria-label': 'Filter relay activity', style: 'width:auto;flex:1 1 200px', onInput: () => draw() });
+  let info = null, loading = false, view = 'open';
   const signingSetup = relaySigningCard();
   const sub = h('span', null, 'loading…');
-  // State first, then the settings, the signing settings, the log and the diagnostics.
+  // Open connections or the recent events, one at a time.
+  const views = h('div', { class: 'tabs', style: 'margin:0;flex:1 1 auto' }, [['open', 'Open now'], ['recent', 'Recent']].map(([id, label]) =>
+    h('button', { class: id === view ? 'active' : '', type: 'button', onClick: e => {
+      view = id; views.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === e.currentTarget));
+      active.hidden = view !== 'open'; events.hidden = view !== 'recent'; hint.hidden = view !== 'recent';
+    } }, label)));
+  const hint = h('p', { class: 'small muted', style: 'margin:0', hidden: true },
+    'The last 500 relay events since the relay started, refused requests too. A client page shows the history of that client.');
+  events.hidden = true;
+  // State first, then the settings, the signing, the activity and the log.
   el.append(topbar('Apple relay', sub,
     h('button', { class: 'btn', onClick: () => { load(); loadSigning(); } }, icon('refresh'), 'Refresh')),
-    h('div', { class: 'stack' }, summary, networkSettingsCard([['relay', 'Profiles']], 'Settings'), signingSetup.card,
-      logsCard([{ label: 'relay', url: n => `/api/relay/log?lines=${n}` }]),
-      h('details', { class: 'settings-details' }, h('summary', null, 'Diagnostics'), h('div', { class: 'stack' }, filter, card('Open connections', active), card('Recent activity', events),
-        h('p', { class: 'small muted' }, 'The last 500 relay events since it started, including requests without a valid credential. Per-client logs are on each client\'s page.')))));
+    h('div', { class: 'stack' }, summary,
+      networkSettingsCard([['relayAddress', 'Profile address'], ['relayNetwork', 'Relay network'], ['relay', 'Profiles']], 'Settings'),
+      signingSetup.card,
+      card('Activity', h('div', { class: 'stack', style: 'gap:12px' },
+        h('div', { class: 'row', style: 'gap:12px;flex-wrap:wrap;align-items:flex-end' }, views, filter), active, events, hint)),
+      logsCard([{ label: 'relay', source: 'relay' }])));
   const reason = value => (value || '').replace(/_/g, ' ');
   function table(rows, current) {
     const text = filter.value.toLowerCase();
@@ -67,7 +78,7 @@ function relayView(el) {
       tile('Certificate', !info.ready ? '—' : !info.tls ? 'none' : `${Math.max(0, Math.floor((info.tls.not_after - Date.now() / 1000) / 86400))} days left`,
         !info.tls ? 'data/relay-tls/ is empty' : `${(info.tls.names || []).join(', ')} · ${info.tls.issuer || ''} · until ${fmtDate(info.tls.not_after)}`),
       tile('Open connections', info.ready ? fmtNum(info.active.length) : '—', limits ? `limit ${fmtNum(limits.flows)} · ${fmtNum(limits.per_client)} per client` : ''),
-      tile('Since it started', info.ready ? fmtNum(info.total || 0) : '—', `accepted · ${fmtNum(info.failed || 0)} failed · ${fmtNum(info.denied || 0)} denied`
+      tile('Since the relay started', info.ready ? fmtNum(info.total || 0) : '—', `accepted · ${fmtNum(info.failed || 0)} failed · ${fmtNum(info.denied || 0)} denied`
         + ((info.metrics || {}).udp_oversize_drops_total ? ` · ${fmtNum(info.metrics.udp_oversize_drops_total)} oversize UDP dropped` : '')));
     active.replaceChildren(groups(true));
     events.replaceChildren(groups(false));
@@ -85,9 +96,9 @@ function relayView(el) {
 
 function relaySigningCard() {
   const status = h('div', { class: 'stack', style: 'gap:6px' });
-  const url = h('input', { class: 'input', type: 'url', placeholder: 'http://127.0.0.1:8085/internal/relay-sign', 'aria-label': 'Profile signer URL' });
-  const token = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', 'aria-label': 'Shared signing token' });
-  const required = h('input', { type: 'checkbox', checked: true, 'aria-label': 'Require signed relay profiles' });
+  const url = h('input', { class: 'input', type: 'url', placeholder: 'http://127.0.0.1:8085/internal/relay-sign' });
+  const token = h('input', { class: 'input', type: 'password', autocomplete: 'new-password' });
+  const required = h('input', { type: 'checkbox', checked: true });
   let initialized = false;
   function show(s) {
     if (!initialized) {
@@ -95,28 +106,29 @@ function relaySigningCard() {
       required.checked = s.required; initialized = true;
     }
     token.placeholder = s.token_configured ? 'Saved. Leave empty to keep it.' : 'Signing token';
-    status.replaceChildren(h('strong', null, s.ready ? good('Signed downloads enabled') : h('span', { class: s.required || s.configured ? 'bad-text' : 'warn-text' },
-      s.configured ? 'Signer unavailable. Downloads blocked.' : s.required ? 'Downloads blocked: signing not set up' : 'Unsigned downloads allowed')),
+    status.replaceChildren(h('strong', null, s.ready ? good('Signed downloads are on') : h('span', { class: s.required || s.configured ? 'bad-text' : 'warn-text' },
+      s.configured ? 'The signer does not answer. Downloads are blocked.' : s.required ? 'Downloads are blocked: signing is not set up.' : 'Unsigned downloads are allowed.')),
       h('span', { class: 'small muted' }, s.ready ? `${s.subject} · expires ${fmtDateTime(s.expires_at)}` : s.message));
   }
   async function load() { try { show(await api('/api/relay/signing')); } catch(e) { status.textContent = e.message; } }
-  const result = card('Profile signing', h('div', { class: 'form' }, status,
-    field('Profile signer URL', url, 'The signer of this server: http://127.0.0.1:8085/internal/relay-sign'),
-    field('Shared signing token', token, 'RELAY_PROFILE_SIGNING_TOKEN from .env. Never shown here.'),
-    h('label', { class: 'check' }, required, 'Require signed relay profiles'),
-    h('p', { class: 'small muted' }, 'Installed unsigned profiles keep working. Download again for a signed one.'),
+  const result = card('Profile signing', h('div', { class: 'stack' }, status,
+    h('div', { class: 'form cols' },
+      field('Signer URL', url, 'The signer on this server: http://127.0.0.1:8085/internal/relay-sign'),
+      field('Signing token', token, 'RELAY_PROFILE_SIGNING_TOKEN in .env. This page never shows it.')),
+    h('div', { class: 'field' }, h('label', { class: 'check' }, required, 'Block unsigned downloads'),
+      h('div', { class: 'help' }, 'Installed unsigned profiles keep working. Download a profile again to get a signed one.')),
     h('div', { class: 'row' }, h('button', { class: 'btn primary', onClick: async () => {
       try {
         const s = await withToast(api('/api/relay/signing', { method: 'PUT', body: { url: url.value.trim(), token: token.value.trim() || null, required: required.checked } }), 'Signing settings saved');
         token.value = ''; show(s);
       } catch (_) {}
-    } }, 'Save signing settings'), h('button', { class: 'btn', onClick: load }, 'Check signing'),
-    h('button', { class: 'btn', onClick: async () => {
+    } }, 'Save signing'), h('button', { class: 'btn', onClick: load, title: 'Ask the signer again' }, 'Check signer'),
+    h('button', { class: 'btn', title: 'Forget the values saved here and use the ones in .env', onClick: async () => {
       try {
-        const s = await withToast(api('/api/relay/signing', { method: 'PUT', body: { use_environment: true } }), 'Using environment signing settings');
+        const s = await withToast(api('/api/relay/signing', { method: 'PUT', body: { use_environment: true } }), 'Using the values in .env');
         initialized = false; token.value = ''; show(s);
       } catch (_) {}
-    } }, 'Use environment settings'))));
+    } }, 'Use .env values'))));
   return { card: result, load };
 }
 

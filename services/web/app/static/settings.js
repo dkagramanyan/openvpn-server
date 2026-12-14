@@ -4,8 +4,8 @@
    The OpenVPN and Relay pages show their own panes of the same network form. */
 
 /* --------------------------------------------------------------- network */
-// One form behind five panes (addresses, OpenVPN profile address, VPN network, relay, reverse
-// proxy): everything the clients and the reverse proxy in front of this server need, saved with
+// One form behind seven panes (addresses, OpenVPN profile address, VPN network, relay profile
+// address, relay network, relay profiles, reverse proxy): everything the clients and the reverse proxy in front of this server need, saved with
 // one request. `saved` is GET /api/network/settings, `relay` GET /api/relay/settings and
 // `general` GET /api/settings. A page shows some of the panes (`shown`); the request still
 // carries the others as they were saved. The form keeps what was last saved, so it can tell
@@ -17,7 +17,7 @@ function networkForm(saved, relay, general, shown) {
   const text = (value, attrs = {}) => h('input', { class: 'input', value: value || '', autocomplete: 'off', spellcheck: 'false', ...attrs });
   const group = (title, help, ...children) =>
     h('section', { class: 'settings-section' }, title ? h('h3', null, title) : null, help ? h('p', { class: 'small muted' }, help) : null, ...children);
-  const more = (summary, ...children) => h('details', { class: 'settings-details' }, h('summary', null, summary), h('div', { class: 'form' }, ...children));
+  const checkField = (input, label, help) => h('div', { class: 'field' }, h('label', { class: 'check' }, input, label), help ? h('div', { class: 'help' }, help) : null);
 
   /* -- inputs ------------------------------------------------------------ */
   const domain = text(gw.domain, { placeholder: 'example.com' });
@@ -32,7 +32,15 @@ function networkForm(saved, relay, general, shown) {
   const relayPhoneDNS = h('input', { type: 'checkbox', checked: !!relay.phone_dns });
   const relayLimit = text(relay.device_limit || 2, { type: 'number', min: 1, max: 100 });
   const relayInactive = text(String(relay.inactive_days ?? 30), { type: 'number', min: 0, max: 365 });
-  const relayURL = text(relay.url);
+  // The relay URL as its host and port (one port for UDP and TCP).
+  const relayAt = (() => { try { return relay.url ? new URL(relay.url) : null; } catch (_) { return null; } })();
+  const relayHost = text(relayAt ? relayAt.hostname : '');
+  const relayPort = text(relayAt ? (relayAt.port || '443') : '', { type: 'number', min: 1, max: 65535, placeholder: '8443' });
+  // The relay's own DNS servers and guest-closed networks; null: OpenVPN's, shown as they are.
+  const ownDNS = relay.dns_servers != null, ownBlocked = relay.guest_blocked != null;
+  const relayDNS = text(listText(ownDNS ? relay.dns_servers : saved.dns_servers));
+  const relayBlocked = text(listText(ownBlocked ? relay.guest_blocked : saved.routes));
+  const sameAs = (input, own, inherited) => own || input.value.trim() !== listText(inherited) ? parseList(input.value) : null;
   const proxies = text(listText(saved.proxy_cidrs));
   const trusted = text(listText(gw.trusted_cidrs), { placeholder: 'e.g. 192.168.1.0/24, 10.8.0.0/24' });
   const vpn = {
@@ -44,28 +52,30 @@ function networkForm(saved, relay, general, shown) {
   // An empty field means "the usual value", shown as its placeholder.
   const defaults = () => {
     const d = domain.value.trim();
-    return { website: d ? 'openvpn.' + d : '', vpnHost: d, relayURL: d ? `https://${d}:8443` : '' };
+    return { website: d ? 'openvpn.' + d : '', vpnHost: d };
   };
   const value = (input, fallback) => input.value.trim() || fallback || '';
   const refresh = () => {
     const d = defaults();
     website.placeholder = d.website || 'openvpn.example.com';
     vpnHost.placeholder = d.vpnHost || 'vpn.example.com';
-    relayURL.placeholder = d.relayURL || 'https://example.com:8443';
+    relayHost.placeholder = d.vpnHost || 'relay.example.com';
   };
   [domain, website].forEach(input => input.addEventListener('input', refresh));
 
   /* -- the request body ---------------------------------------------------- */
   const collect = () => {
     const d = defaults();
-    const websiteHost = value(website, d.website), relayOrigin = value(relayURL, d.relayURL), profileHost = value(vpnHost, d.vpnHost);
+    const websiteHost = value(website, d.website), profileHost = value(vpnHost, d.vpnHost);
+    const relayName = value(relayHost, d.vpnHost), relayOrigin = relayName ? `https://${relayName}:${relayPort.value.trim() || '8443'}` : '';
     return {
       vpn_subnet: vpn.vpn_subnet.value.trim(), guest_subnet: vpn.guest_subnet.value.trim(),
       pool_first: vpn.pool_first.value.trim(), pool_last: vpn.pool_last.value.trim(),
       dns_servers: parseList(vpn.dns_servers.value), routes: parseList(vpn.routes.value),
       proxy_cidrs: parseList(proxies.value),
       gateway: { domain: domain.value.trim(), openvpn_host: websiteHost, trusted_cidrs: parseList(trusted.value) },
-      relay: { enabled: relayEnabled.checked, url: relayOrigin, devices: relayDevices.checked, phone_dns: relayPhoneDNS.checked, device_limit: Number(relayLimit.value) || 2,
+      relay: { enabled: relayEnabled.checked, url: relayOrigin, devices: relayDevices.checked, phone_dns: relayPhoneDNS.checked,
+               dns_servers: sameAs(relayDNS, ownDNS, saved.dns_servers), guest_blocked: sameAs(relayBlocked, ownBlocked, saved.routes), device_limit: Number(relayLimit.value) || 2,
                inactive_days: relayInactive.value.trim() === '' ? 30 : Number(relayInactive.value) },
       remote: profileHost ? { host: profileHost, ports: Object.fromEntries(vpnPorts.map(p => [p.proto, Number(p.input.value)])) } : null,
     };
@@ -77,7 +87,9 @@ function networkForm(saved, relay, general, shown) {
     addresses: b => [b.gateway.domain, b.gateway.openvpn_host],
     remote: b => [b.remote],
     vpn: b => [b.vpn_subnet, b.guest_subnet, b.pool_first, b.pool_last, b.dns_servers, b.routes],
-    relay: b => [b.relay],
+    relayAddress: b => [b.relay.url],
+    relayNetwork: b => [b.relay.dns_servers, b.relay.guest_blocked, b.relay.phone_dns],
+    relay: b => [b.relay.enabled, b.relay.devices, b.relay.device_limit, b.relay.inactive_days],
     gateway: b => [b.proxy_cidrs, b.gateway.trusted_cidrs],
   };
   const PARTS = Object.fromEntries(Object.entries(ALL_PARTS).filter(([k]) => shown.includes(k)));
@@ -152,21 +164,27 @@ function networkForm(saved, relay, general, shown) {
           field('VPN address in profiles', vpnHost, 'The server name OpenVPN profiles connect to.'),
           h('div', { class: 'form cols' }, ...vpnPorts.map(portField))))),
     // The relay's listeners and certificate are in the tiles of the Relay page.
+    relayAddress: h('div', { class: 'stack' },
+      group(null, 'Empty: the domain from Settings → Public addresses.',
+        h('div', { class: 'form cols' },
+          field('Relay address in profiles', relayHost, 'The server name relay profiles connect to. The relay certificate must include it.'),
+          field('Public port (UDP and TCP)', relayPort, 'Forward this port on the router, UDP for HTTP/3 and TCP for HTTP/2.')))),
+    relayNetwork: h('div', { class: 'stack' },
+      group(null, 'Until you change them, these are the values of OpenVPN → VPN network.',
+        h('div', { class: 'form cols' },
+          field('DNS servers', relayDNS, 'The relay asks the first one for every name. Empty: the resolver of this server.'),
+          field('Networks guests cannot reach', relayBlocked, 'Guests get the internet only. Private networks are always closed to them.')),
+        checkField(relayPhoneDNS, 'Phones look up names through the relay',
+          'New profiles only. The phone then does not use the DNS of its Wi-Fi or mobile network. On iOS before 26, names do not resolve while the relay is down.'))),
     relay: h('div', { class: 'stack' },
       group(null, null,
         h('div', { class: 'form' },
-          field('Apple relay URL', relayURL, 'The address in relay profiles.'),
-          h('label', { class: 'check' }, relayEnabled, 'Offer Apple relay profiles'),
-          h('label', { class: 'check' }, relayDevices, 'Each new profile works on one device only'),
-          h('label', { class: 'check' }, relayPhoneDNS, 'Phones look up names through the relay (the DNS servers of OpenVPN)'),
-          field('Configs per client', relayLimit, 'Relay devices and Xray keys together. A client page can set its own number.'),
-          field('Remove devices not seen for N days', relayInactive, 'Frees the slot. 0 = never.')),
-        more('How phones look up names',
-          h('p', { class: 'small', style: 'margin:0' }, 'The relay always asks the DNS servers of OpenVPN (OpenVPN → VPN network), the first one; without any, this server’s resolver. With the switch on, new profiles make the phone ask the relay too (DNS over HTTPS), not the DNS of the Wi-Fi or mobile network it is on. Installed profiles do not change: download a new one. On iOS before 26, names do not resolve while the relay is unreachable.')),
-        more('How one-device profiles work',
-          h('p', { class: 'small', style: 'margin:0' }, 'The device makes its own key during the install and gets a certificate at /acme/ on the website hostname. A copied file installs nowhere else. Turning this on checks the signer and /acme/. Earlier profiles keep working until you revoke them. A new install on the same phone takes a new slot: remove the old device first.')),
-        more('How devices use HTTP/3 and HTTP/2',
-          h('p', { class: 'small', style: 'margin:0' }, 'Each relay profile has two addresses on this server: HTTP/3 (UDP) first, HTTP/2 (TCP) as the fallback. Forward both ports on the router. relay-cert keeps the certificate. Profiles from before 2.4.1 use HTTP/2 only. Download them again for HTTP/3.')))),
+          checkField(relayEnabled, 'Offer relay profiles', 'Clients can download a relay profile on their page, by link, email or the Telegram bot.'),
+          checkField(relayDevices, 'One device per profile',
+            'A copied profile does not work on another device. A new install takes a new slot, so remove the old device first.')),
+        h('div', { class: 'form cols' },
+          field('Configs per client', relayLimit, 'Relay devices and Xray keys together. A client page can change it.'),
+          field('Remove devices not used for (days)', relayInactive, 'This frees the slot. 0: never.')))),
     vpn: h('div', { class: 'stack' },
       group(null, 'Static client addresses must stay inside the subnet.',
         h('div', { class: 'form cols' },
@@ -390,7 +408,7 @@ function xuiView(el) {
   el.append(topbar('3x-ui', 'Xray keys for clients',
     state.user.xui_url ? h('a', { class: 'btn', href: state.user.xui_url, target: '_blank', rel: 'noopener', title: 'Trusted networks only' }, 'Open the 3x-ui panel ↗') : null),
     h('div', { class: 'stack' }, card('Settings', xrayCard()),
-      logsCard([{ label: '3x-ui', url: n => `/api/xray/log?lines=${n}` }], 'The panel log, with Xray’s start-up lines, warnings and errors. The Xray access log is off.')));
+      logsCard([{ label: '3x-ui', source: 'xui' }], 'The 3x-ui panel log, with the warnings and errors of Xray. The Xray access log is off. Times are when this service read the lines.')));
   return null;
 }
 

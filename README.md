@@ -131,9 +131,11 @@ your own network: no LAN, none of your websites, no administrator page.
   `172.16/12`, `192.168/16`, `100.64/10`, link-local), the networks of this
   host's interfaces, the routes pushed in `server.conf`, other VPN clients,
   ping, and this host itself. All other traffic goes out to the internet.
-* **Relay guests**: the relay resolves every destination with this host's DNS.
-  It allows the destination unless it is local: private ranges, `100.64/10`,
-  the relay host's own networks and the routes in OpenVPN → Settings.
+* **Relay guests**: the relay resolves every destination with its DNS servers
+  (Relay → Settings → Relay network). It allows the destination unless it is
+  local: private ranges, `100.64/10`, the relay host's own networks and the
+  networks in **Networks guests cannot reach**. Until you change that list,
+  it is the routes in OpenVPN → Settings.
 * **Your public address**: a device inside your network that opens your public
   hostname reaches the reverse proxy through your router (hairpin NAT). The
   request then comes from the router's address. Keep that address out of the
@@ -160,8 +162,11 @@ One form keeps the network settings. Its parts are on three pages:
 * **OpenVPN → Settings**: the address and ports in VPN profiles (empty: the
   domain), and the VPN network: the VPN subnet, the guest subnet, the client
   pool, the DNS servers and the pushed routes.
-* **Relay → Settings**: the relay URL, whether the UI offers relay profiles,
-  the one-device settings and the configs per client.
+* **Relay → Settings**: the address and port in relay profiles (empty: the
+  domain), the relay network (its DNS servers, the networks guests cannot
+  reach and the phone DNS switch), and the profiles: whether the UI offers
+  them, one device per profile, the configs per client and when unused
+  devices go.
 * **Settings → Reverse proxy**: the source addresses of the proxy (trusted for
   `X-Forwarded-For`), and the trusted networks that reach the admin pages and
   the 3x-ui panel through the proxy. **Detect addresses** suggests the proxy's
@@ -234,16 +239,17 @@ How it behaves:
   that name. The Relay page shows it with `sni=<name>`. Without such a name,
   the relay closes the connection. The relay refuses UDP to such an address at
   once ("no route").
-* **DNS**: the relay asks the DNS servers of OpenVPN (**OpenVPN → VPN
-  network → DNS servers**), the first one, as an OpenVPN phone does. Without
-  any, it asks this server's resolver (the first `nameserver` in
+* **DNS**: the relay asks the first of its DNS servers (**Relay → Settings
+  → Relay network**). Until you change them there, these are the DNS servers
+  of OpenVPN (**OpenVPN → VPN network**), so the relay asks what an OpenVPN
+  phone asks. With an empty list, it asks this server's resolver (the first `nameserver` in
   `/etc/resolv.conf`). This applies to the relay's own lookups for a
   connection by name, and to DNS to port 53 at any address (8.8.8.8, an IPv6
   server, a name), over UDP or TCP. This applies to guests too. An app that
   asks a public DNS server gets the same answers as on the VPN. It shows as
   `dns=local`.
-* **The phone's own DNS** (**Relay → Settings → Phones look up names through
-  the relay**): iOS resolves a name with the network's DNS before it relays
+* **The phone's own DNS** (**Relay → Settings → Relay network → Phones look
+  up names through the relay**): iOS resolves a name with the network's DNS before it relays
   the connection. On another Wi-Fi or on mobile data, a network that refuses
   or redirects a name thus breaks the connection before the relay sees it.
   With the switch on, every new relay profile also carries DNS settings
@@ -282,9 +288,9 @@ A relay session is the connections from one profile, merged until five
 minutes pass without one. Relay sessions, relay traffic and the relay's
 connection log are on the **Clients** and **Sessions** pages, next to the
 OpenVPN data (see *Web UI*). The **Relay** page shows the service: its state,
-the open listeners, the limits, its settings, profile signing, its log (the
-last 1000 lines) and the live connections with the reason for every refusal
-or failure. The relay's own status endpoint (`127.0.0.1:8446`: `/readyz`,
+the open listeners, the limits, its settings, profile signing, the open
+connections and the recent events (the reason for every refusal or failure)
+and its log. The relay's own status endpoint (`127.0.0.1:8446`: `/readyz`,
 `/metrics`, `/status`, `/log`) stays on loopback. Never publish it.
 
 When the policy refuses a relay profile, it tells the relay why: unknown
@@ -464,8 +470,7 @@ new profiles (see "The phone's own DNS" above).
 
 ### One device per profile
 
-The setting **Relay → Settings → Each new profile works on one device
-only** makes every relay download a new *device* (client page, one-time link,
+The setting **Relay → Settings → Profiles → One device per profile** makes every relay download a new *device* (client page, one-time link,
 email, Telegram bot). A copy of the file then works nowhere else:
 
 * The profile carries an ACME payload (`com.apple.security.acme`) with a
@@ -622,7 +627,7 @@ issued link. It removes the keys together with the certificate.
    router, forward that TCP port to this server.
 3. In this UI, open the **3x-ui** page, tick *Offer Xray keys*, choose the
    inbound and save. The page also shows the 3x-ui panel log (start-up lines,
-   Xray warnings and errors). The Xray access log stays off.
+   Xray warnings and errors, see *Logs*). The Xray access log stays off.
 
 Clients then get a key from **Share link** (profile *Xray*) or from the
 **Xray** button of the bot. You get one from **New Xray key** on the client
@@ -1119,12 +1124,32 @@ both, and the split shows next to each number.
   to enforce 2FA, the control channel key (shared or per client), and the
   settings: the address and ports in profiles and the VPN network. It has editors for `server.conf`,
   `client.conf` and easy-rsa vars (a `.bak` is kept) and the restart button.
-  It also has the log viewer (openvpn.log, 2FA log, status file), the backup
+  It also has the logs (openvpn.log, 2FA log, status file, see *Logs*), the backup
   status with a **Back up now** button, and the audit log. The audit log shows what admins did. VPN connections are sessions, not
   audit events.
-* **Relay**: the relay's state, settings, profile signing, log and
-  connections.
+* **Relay**: the relay's state, settings, profile signing, activity and log.
 * **3x-ui**: the Xray settings, the 3x-ui panel log and the link to the panel.
+
+### Logs
+
+The OpenVPN, Relay and 3x-ui pages show the log of their service. The web
+service reads new lines every few seconds and stores them in the database
+for 14 days: openvpn.log and the 2FA log, the relay's log and the 3x-ui panel
+log. Pick **From** and **to** to see the lines of a time range, search them,
+or **Download** them as a text file (20000 lines at most). Without a range,
+the card shows the newest 1000 lines. The times are in the browser's time
+zone.
+
+* OpenVPN lines keep the time they start with. The relay's lines have the
+  time the relay wrote them. 3x-ui lines have the time this service read
+  them, because 3x-ui can use another time zone.
+* The management lines of the UI's own polling (`status 3`, `load-stats`,
+  `version`, client connected and disconnected) are not stored.
+* Backups do not include the stored lines.
+* The history starts with version 5.6.0. Lines from before the upgrade are
+  not stored.
+* The OpenVPN status file is a snapshot, not a log. Its tab shows the file
+  as it is now.
 * **Settings**: the domain and website hostname, the reverse proxy,
   Telegram, email, the router, the admin password and the theme.
 

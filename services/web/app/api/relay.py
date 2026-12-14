@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse
 
 from .. import relay, relay_history, relay_services
 from ..core import db
@@ -22,11 +22,6 @@ def get_relay_settings(user: dict[str, Any] = Authed):
 def relay_status(user: dict[str, Any] = Authed):
     return {**relay_services.runtime_status(), "sessions": relay_history.sessions(db),
             "session_idle_seconds": relay_history.IDLE_SECONDS}
-
-
-@router.get("/api/relay/log")
-def relay_log(lines: int = 300, user: dict[str, Any] = Authed):
-    return PlainTextResponse(relay_services.runtime_log(max(10, min(lines, 1000))))
 
 
 @router.get("/api/relay/signing")

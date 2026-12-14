@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import hmac
 import json
 import plistlib
@@ -37,8 +38,12 @@ class RelaySettings(BaseModel):
     # a profile is deleted). 0 = never.
     inactive_days: int = Field(default=30, ge=0, le=365)
     # 5.5: new profiles send the phone's own lookups to the relay (DNS over HTTPS), which answers
-    # with OpenVPN's DNS servers. Until saved once, APPLE_RELAY_DNS decides.
+    # with the relay's DNS servers. Until saved once, APPLE_RELAY_DNS decides.
     phone_dns: bool = Field(default_factory=lambda: settings.relay_dns)
+    # 5.6: the relay's own network settings. None: OpenVPN's (its DNS servers, and its pushed
+    # routes as the networks closed to guests), until the Relay page saves its own.
+    dns_servers: list[str] | None = Field(default=None, max_length=10)
+    guest_blocked: list[str] | None = Field(default=None, max_length=100)
 
 
 def get_settings(db) -> dict:
@@ -63,6 +68,13 @@ def validate_url(url: str) -> str:
 def validate_settings(body: RelaySettings) -> dict:
     config = body.model_dump()
     config["url"] = validate_url(body.url) if body.url.strip() else ""
+    if config["dns_servers"] is not None:
+        try:
+            config["dns_servers"] = list(dict.fromkeys(str(ipaddress.ip_address(v.strip())) for v in config["dns_servers"]))
+        except ValueError:
+            raise PkiError("Enter DNS servers as IP addresses, such as 192.0.2.1") from None
+    if config["guest_blocked"] is not None:
+        config["guest_blocked"] = network.cidrs(config["guest_blocked"])
     if body.enabled and not config["url"]:
         raise PkiError("Enabling Apple relay profiles requires the relay's public HTTPS URL")
     return config
@@ -419,8 +431,10 @@ def check(db, authorization: str, *, device: str = "", strict_state: bool = Fals
         return None, "suspended", name
     guest = is_guest(name)
     try:
-        routes = guest_routes(db) if guest else []
-        dns_servers = vpn_dns_servers(db)
+        # The Relay page's own lists, else OpenVPN's.
+        own_blocked, own_dns = config.get("guest_blocked"), config.get("dns_servers")
+        routes = (own_blocked if own_blocked is not None else guest_routes(db)) if guest else []
+        dns_servers = own_dns if own_dns is not None else vpn_dns_servers(db)
     except (OSError, ValueError):
         if strict_state:
             raise   # the policy service answers 503: state unavailable, not "denied"
@@ -433,5 +447,5 @@ def check(db, authorization: str, *, device: str = "", strict_state: bool = Fals
             # (the relay answers a guest's IPv6 with "no route", as block-ipv6 does).
             "allowed_cidrs": ["0.0.0.0/0"] if guest else ["0.0.0.0/0", "::/0"],
             "blocked_cidrs": routes,
-            # Lookups for this client go to OpenVPN's DNS servers (the first), as over the VPN.
+            # Lookups for this client go to the first of these DNS servers.
             "dns_servers": dns_servers}, "", name

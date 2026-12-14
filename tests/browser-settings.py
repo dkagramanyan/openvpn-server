@@ -23,7 +23,7 @@ def scenario(browser):
     context = browser.new_context(viewport={'width': 1440, 'height': 1000},
         user_agent='Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1')
     page = context.new_page()
-    errors, saved, calls = [], [], []
+    errors, saved, calls, log_queries = [], [], [], []
     page.on('pageerror', lambda error: errors.append(str(error)))
     network = copy.deepcopy(BASE_NETWORK)
     relay = dict(enabled=True, url='https://example.test:9444', transport='http2')
@@ -35,6 +35,10 @@ def scenario(browser):
             calls.append((method, path))
             if path == '/api/clients/alice/relay-download':
                 route.fulfill(status=403, content_type='text/plain', body='Forbidden')
+                return
+            if path == '/api/logs':
+                log_queries.append(urlsplit(route.request.url).query)
+                route.fulfill(content_type='application/json', body=json.dumps([dict(source='relay', ts=1765800000, line='relay line')]))
                 return
             if path == '/api/network/discovery':
                 result = dict(server_ipv4='192.0.2.20', gateway_ipv4='192.0.2.10', website_ipv4s=['192.0.2.10'],
@@ -98,17 +102,32 @@ def scenario(browser):
     page.set_viewport_size({'width':1440,'height':1000})
     page.goto('http://example.test/#/settings/relay')
     page.reload()
-    relay_url = page.get_by_label('Apple relay URL',exact=True)
-    relay_url.wait_for()
+    relay_host = page.get_by_label('Relay address in profiles',exact=True)
+    relay_host.wait_for()
     page.get_by_text('All changes saved',exact=False).wait_for()
     assert page.get_by_role('button',name='Save and restart VPN').count()==0
-    relay_url.fill('https://relay.example.test:9443')
-    page.get_by_text('Unsaved: Profiles',exact=False).wait_for()
+    assert relay_host.input_value()=='example.test' and page.get_by_label('Public port (UDP and TCP)').input_value()=='9444'
+    dns = page.get_by_label('DNS servers',exact=True)
+    assert dns.input_value()=='1.1.1.1'                  # OpenVPN's until changed here
+    relay_host.fill('relay.example.test')
+    page.get_by_label('Public port (UDP and TCP)').fill('9443')
+    page.get_by_text('Unsaved: Profile address',exact=False).wait_for()
     page.get_by_role('button',name='Save',exact=True).click()
     page.get_by_text('All changes saved',exact=False).wait_for()
     body=saved[-1]
     assert body['relay']['url']=='https://relay.example.test:9443'
+    assert body['relay']['dns_servers'] is None and body['relay']['guest_blocked'] is None   # still OpenVPN's
     assert body['proxy_cidrs']==['192.0.2.99/32'] and body['gateway']['trusted_cidrs']==[]
+    dns.fill('192.0.2.53')
+    page.get_by_text('Unsaved: Relay network',exact=False).wait_for()
+    page.get_by_role('button',name='Save',exact=True).click()
+    page.get_by_text('All changes saved',exact=False).wait_for()
+    assert saved[-1]['relay']['dns_servers']==['192.0.2.53'] and saved[-1]['relay']['guest_blocked'] is None
+    # The log: stored lines, then a time range.
+    page.get_by_text('relay line',exact=False).wait_for()
+    page.get_by_label('From',exact=True).fill('2026-12-15T10:00')
+    page.get_by_role('button',name='Newest',exact=True).wait_for()
+    assert any('since=' in q and 'source=relay' in q for q in log_queries), log_queries
     assert calls.count(('POST','/api/network/discovery'))==detections   # none on this page
     assert page.locator('.nav a.active').inner_text().strip()=='Relay'
     page.screenshot(path=os.path.join(SHOTS,'relay-desktop.png'),full_page=True)

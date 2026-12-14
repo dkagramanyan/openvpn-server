@@ -4,7 +4,6 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter
-from fastapi.responses import PlainTextResponse
 
 from .. import network, xray
 from ..core import db
@@ -34,7 +33,3 @@ def set_xray_settings(body: XrayBody, user: dict[str, Any] = Authed):
     return saved
 
 
-@router.get("/api/xray/log")
-def xray_log(lines: int = 300, user: dict[str, Any] = Authed):
-    """The 3x-ui panel log (Xray's warnings and errors included). The Xray access log stays off."""
-    return PlainTextResponse(xray.panel_log(max(10, min(lines, 2000))))

@@ -331,14 +331,12 @@ func (a *activityLog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/log" {
-		lines, err := strconv.Atoi(r.URL.Query().Get("lines"))
-		if err != nil || lines <= 0 {
-			lines = 300
-		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		for _, line := range relayLog.tail(lines) {
-			fmt.Fprintln(w, line)
-		}
+		// The lines numbered above "after"; "instance" changes when the relay restarts
+		// and numbering starts again.
+		after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
+		lines, next := relayLog.after(after)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"instance": a.instance, "next": next, "lines": lines})
 		return
 	}
 	if r.URL.Path == "/metrics" {

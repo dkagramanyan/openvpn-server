@@ -3,17 +3,24 @@ package main
 import (
 	"strings"
 	"sync"
+	"time"
 )
 
-// The relay's own log lines are also kept in memory: the admin UI shows the last
-// ones (GET /log on the loopback diagnostics listener). Only Docker reads stderr.
+// The relay's own log lines are also kept in memory, numbered: the web service
+// reads the new ones (GET /log?after=N on the loopback diagnostics listener)
+// and stores them. Only Docker reads stderr.
 const logLines = 1000
+
+type logEntry struct {
+	Seq  uint64 `json:"seq"`
+	TS   int64  `json:"ts"`
+	Line string `json:"line"`
+}
 
 type logRing struct {
 	mu    sync.Mutex
-	lines [logLines]string
-	next  int
-	count int
+	lines [logLines]logEntry
+	last  uint64 // the number of the newest line; the first is 1
 }
 
 var relayLog = &logRing{}
@@ -21,24 +28,28 @@ var relayLog = &logRing{}
 // Write takes what the log package writes: one or more whole lines.
 func (r *logRing) Write(p []byte) (int, error) {
 	text := strings.TrimRight(string(p), "\n")
+	now := time.Now().Unix()
 	r.mu.Lock()
 	for _, line := range strings.Split(text, "\n") {
-		r.lines[r.next] = line
-		r.next = (r.next + 1) % logLines
-		r.count = min(r.count+1, logLines)
+		r.last++
+		r.lines[r.last%logLines] = logEntry{Seq: r.last, TS: now, Line: line}
 	}
 	r.mu.Unlock()
 	return len(p), nil
 }
 
-// tail is the last n lines, oldest first.
-func (r *logRing) tail(n int) []string {
+// after is the lines numbered above n that the ring still holds, oldest first,
+// and the number of the newest line.
+func (r *logRing) after(n uint64) ([]logEntry, uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	n = max(0, min(n, r.count))
-	out := make([]string, 0, n)
-	for i := r.next - n; i < r.next; i++ {
-		out = append(out, r.lines[(i+logLines)%logLines])
+	first := max(n+1, r.last-min(r.last, logLines-1))
+	if r.last == 0 || first > r.last {
+		return []logEntry{}, r.last
 	}
-	return out
+	out := make([]logEntry, 0, r.last-first+1)
+	for seq := first; seq <= r.last; seq++ {
+		out = append(out, r.lines[seq%logLines])
+	}
+	return out, r.last
 }

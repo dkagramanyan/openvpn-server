@@ -26,7 +26,9 @@ def client_environment(dsn=""):
 
 
 def dump_postgres(path: Path | None, dsn=None, schema=None):
-    args = ["pg_dump", "--format=custom", "--no-owner", "--no-privileges", "--schema", schema or settings.database_schema]
+    args = ["pg_dump", "--format=custom", "--no-owner", "--no-privileges", "--schema", schema or settings.database_schema,
+            # log lines are not kept in backups (the table is, empty)
+            f"--exclude-table-data={schema or settings.database_schema}.service_logs"]
     if path: args += ["--file", str(path)]
     subprocess.run(args, env=client_environment(settings.database_url if dsn is None else dsn),
                    check=True, stderr=subprocess.PIPE)

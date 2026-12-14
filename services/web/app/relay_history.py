@@ -4,6 +4,7 @@ import threading
 import time
 
 from . import relay_services
+from .pki import PkiError
 from .relay import DENY_REASONS
 from .db import RELAY_FLOW_RETENTION
 
@@ -168,6 +169,21 @@ def count_between(db, start, end):
     return int(row['n']) if row else 0
 
 
+def store_log(db):
+    """The relay's new log lines into service_logs (source "relay"). The position (the relay's
+    instance and the number of the last stored line) survives restarts of this service; a new
+    relay process numbers its lines from 1 again."""
+    instance, _, after = (db.get_setting('logpos:relay') or '').partition(' ')
+    data = relay_services.runtime_log(int(after or 0) if instance else 0)
+    if data.get('instance') != instance and instance:
+        data = relay_services.runtime_log(0)
+    lines = [(int(e.get('ts') or time.time()), str(e.get('line', ''))) for e in data.get('lines') or []]
+    with db.tx() as conn:
+        db.add_logs(conn, 'relay', [row for row in lines if row[1].strip()])
+        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                     ('logpos:relay', f"{data.get('instance') or ''} {int(data.get('next') or 0)}"))
+
+
 class RelayCollector(threading.Thread):
     def __init__(self, db, on_live=None):
         super().__init__(name='relay-history', daemon=True)
@@ -181,6 +197,10 @@ class RelayCollector(threading.Thread):
 
     def poll(self, now=None):
         clock = time.monotonic() if now is None else now
+        try:
+            store_log(self.db)          # also while the relay is not ready: then the log matters most
+        except PkiError:
+            pass                        # the relay is down: runtime_status says so below
         status = relay_services.runtime_status(since=self._cursor)
         if not status.get('ready'):
             self._live([], False)

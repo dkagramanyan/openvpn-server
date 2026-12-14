@@ -54,6 +54,19 @@ _END_REASONS = {
     "ping-restart": "timed out", "ovpn-dco: ping expired": "timed out",  # it vanished: no keepalive
     "connection-reset": "closed", "ovpn-dco: transport disconnected": "closed",   # TCP connection ended
 }
+# The management lines of this service's own polling: not stored with the log (a kill is).
+_POLLING = re.compile(_TS + r"MANAGEMENT: (?:CMD '(?:status 3|load-stats|version)'|Client (?:dis)?connected)")
+
+
+def line_time(line: str, default: int) -> int:
+    """The time an OpenVPN or 2FA log line starts with, else `default`."""
+    m = re.match(_TS, line)
+    try:
+        return int(time.mktime(time.strptime(m[1], "%Y-%m-%d %H:%M:%S"))) if m else default
+    except ValueError:
+        return default
+
+
 PENDING_MAX_AGE = 600       # a handshake seen in the log whose session never showed up in the status
 
 
@@ -189,7 +202,8 @@ class Collector(threading.Thread):
 
     def read_logs(self, max_bytes: int = 4 << 20) -> None:
         """Take from the lines appended to the logs since the last call: rejected connection attempts,
-        and for every session its device, protocol and the way it ended.
+        for every session its device, protocol and the way it ended, and the lines themselves
+        (service_logs, source "openvpn" or "oath").
         The position survives restarts; a rotated (truncated or replaced) file is read from the start."""
         for path in self.logs:
             try:
@@ -205,8 +219,12 @@ class Collector(threading.Thread):
             end = data.rfind(b"\n") + 1          # only whole lines; the rest is read next time
             if not end:
                 continue
+            now = int(time.time())
             with self.db.tx() as conn:
-                for line in data[:end].decode("utf-8", "replace").splitlines():
+                lines = data[:end].decode("utf-8", "replace").splitlines()
+                self.db.add_logs(conn, path.stem, [(line_time(line, now), line) for line in lines
+                                                   if line.strip() and not _POLLING.match(line)])
+                for line in lines:
                     hit = parse_rejection(line)
                     if hit:
                         self.db.add_rejection(conn, *hit)

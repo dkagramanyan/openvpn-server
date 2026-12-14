@@ -411,6 +411,26 @@ def online_keys() -> set | None:
     return _online["keys"] if online() is not None else None
 
 
+LOG_READ = 500                       # 3x-ui log lines read per look
+
+
+def store_log(db) -> None:
+    """New lines of the 3x-ui panel log into service_logs (source "xui"). 3x-ui gives only its last
+    lines, so the new ones are those after the last one stored. They are stamped with the time
+    they were read: 3x-ui's own clock may be in another time zone."""
+    lines = [line for line in panel_log(LOG_READ).splitlines() if line.strip()]
+    marker = db.get_setting("logpos:xui")
+    if marker is not None and marker in lines:
+        lines = lines[len(lines) - lines[::-1].index(marker):]
+    if not lines:
+        return
+    now = int(time.time())
+    with db.tx() as conn:
+        db.add_logs(conn, "xui", [(now, line) for line in lines])
+        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                     ("logpos:xui", lines[-1]))
+
+
 class OnlineWatcher(threading.Thread):
     def __init__(self, db) -> None:
         super().__init__(name="xray-online", daemon=True)
@@ -431,6 +451,12 @@ class OnlineWatcher(threading.Thread):
                 pass        # 3x-ui not answering: poll_online has said so once
             except Exception:
                 log.exception("xray: traffic not read")
+            try:
+                store_log(self.db)
+            except PkiError:
+                pass
+            except Exception:
+                log.exception("xray: panel log not read")
             self._stop.wait(ONLINE_EVERY)
 
 

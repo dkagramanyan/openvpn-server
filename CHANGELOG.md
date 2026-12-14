@@ -1,6 +1,36 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 5.6.0 - 2026-12-15
+
+The database gets a new table (`service_logs`). Nothing changes in `.env`.
+The relay, web and relay-policy images are rebuilt, so the relay restarts
+once. Installed profiles do not change.
+
+* **Logs by date**: the OpenVPN, Relay and 3x-ui pages show stored log lines.
+  The web service reads new lines every few seconds (openvpn.log, the 2FA
+  log, the relay's log, the 3x-ui panel log) and keeps them 14 days. Each log
+  card has **From** and **to**, a search and **Download** (a text file, 20000
+  lines at most). The history starts with the upgrade. Backups do not
+  include the lines. The management lines of the UI's own polling are not
+  stored, so the "hide polling" switch is gone.
+* The relay numbers the lines of its log, and `/log?after=<number>` on its
+  loopback status port answers with the newer ones as JSON. The web service
+  reads them once each, also across restarts of either. `/api/relay/log` and
+  `/api/xray/log` are gone (`/api/logs` and `/api/logs.txt` replace them).
+* **Relay settings like OpenVPN's**: **Relay → Settings** has three sections.
+  *Profile address*: the relay address in profiles (empty: the domain) and
+  its public port, in place of the relay URL. *Relay network*: the relay's
+  own DNS servers and the networks guests cannot reach, and the phone DNS
+  switch. Until you change them, the lists are OpenVPN's (its DNS servers
+  and pushed routes), as in 5.5.0. *Profiles*: offer profiles, one device per
+  profile, configs per client, remove unused devices.
+* The Relay page: shorter texts with one hint per field in place of the
+  "How ... works" folds. **Profile signing** has its fields side by side
+  and **Block unsigned downloads** in place of "Require signed relay
+  profiles" (the same setting). The open connections and the recent events
+  are one **Activity** card with two tabs, no longer folded away.
+
 ## 5.5.0 - 2026-12-15
 
 Nothing changes in `.env` or the database. The relay, web and relay-policy

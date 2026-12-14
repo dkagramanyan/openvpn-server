@@ -96,6 +96,35 @@ def test_guest_relay_policy_is_internet_without_lan(config, monkeypatch):
     assert policy["dns_servers"] == ["192.0.2.53", "198.51.100.53"]
 
 
+def test_relay_network_of_its_own_wins_over_openvpns(config, monkeypatch):
+    """The Relay page's own DNS servers and guest-closed networks; None: OpenVPN's."""
+    from app import relay
+    from app.pki import PkiError
+    config["routes"], config["dns_servers"] = ["203.0.113.0/24"], ["192.0.2.53"]
+    network.save_settings(network.NetworkSettings(**config))
+    monkeypatch.setattr(relay, "eligible", lambda name: {"serial": "01"})
+    monkeypatch.setattr(relay, "is_guest", lambda name: True)
+    own = relay.validate_settings(relay.RelaySettings(enabled=True, url="https://relay.example.test",
+                                                      dns_servers=[" 2001:db8::53", "198.51.100.53", "198.51.100.53"],
+                                                      guest_blocked=["198.51.100.0/24"]))
+    assert own["dns_servers"] == ["2001:db8::53", "198.51.100.53"] and own["guest_blocked"] == ["198.51.100.0/24"]
+    db = SavedSettings(apple_relay=own, **{"relay_client:alice": {"secret": "token", "serial": "01"}})
+    policy = relay.authorize(db, "Bearer alice:token")
+    assert policy["dns_servers"] == ["2001:db8::53", "198.51.100.53"] and policy["blocked_cidrs"] == ["198.51.100.0/24"]
+    db = SavedSettings(apple_relay={**own, "dns_servers": [], "guest_blocked": []}, **{"relay_client:alice": {"secret": "token", "serial": "01"}})
+    policy = relay.authorize(db, "Bearer alice:token")
+    assert policy["dns_servers"] == [] and policy["blocked_cidrs"] == []          # empty: this host's resolver, nothing extra
+    db = SavedSettings(apple_relay={**own, "dns_servers": None, "guest_blocked": None}, **{"relay_client:alice": {"secret": "token", "serial": "01"}})
+    policy = relay.authorize(db, "Bearer alice:token")
+    assert policy["dns_servers"] == ["192.0.2.53"] and policy["blocked_cidrs"] == ["203.0.113.0/24"]
+    for bad in ({"dns_servers": ["dns.example"]}, {"guest_blocked": ["0.0.0.0/0"]}, {"guest_blocked": ["198.51.100.1/24"]}):
+        try:
+            relay.validate_settings(relay.RelaySettings(**bad))
+        except PkiError:
+            continue
+        raise AssertionError(bad)
+
+
 def test_relay_dns_servers_before_the_network_settings_were_saved(config, monkeypatch):
     """What server.conf pushes, remembered at start-up for the policy service."""
     from app import relay

@@ -953,26 +953,66 @@ function sessionsView(el) {
 
 /* --------------------------------------------------------------- server */
 // "1197/udp, 1196/tcp" for a list of {port, proto}.
-// A log card with one tab per source { label, url(lines), quiet(text) }, refreshed every 10 s.
-// quiet: drops the noise lines while "hide polling" is ticked. note: a line under the log.
+// The stored log lines of one or more sources (GET /api/logs), newest at the bottom, with a time
+// range, a search and a download. A source with `url` instead of `source` is a file read now
+// (the OpenVPN status file): no filters.
 function logsCard(sources, note) {
   const pre = h('pre', { class: 'log mono' });
   const tabs = h('div', { class: 'tabs' });
-  let source = sources[0];
+  const foot = h('p', { class: 'small muted', style: 'margin:0' });
+  let source = sources[0], asked = 0, qTimer = null;
   const auto = h('input', { type: 'checkbox', checked: true });
-  const quiet = sources.some(s => s.quiet) ? h('input', { type: 'checkbox', checked: true, onChange: () => load() }) : null;
+  const search = h('input', { class: 'input', type: 'search', placeholder: 'Search', 'aria-label': 'Search the log', style: 'width:auto;flex:1 1 160px',
+    onInput: () => { clearTimeout(qTimer); qTimer = setTimeout(load, 300); } });
+  const date = label => h('input', { class: 'input', type: 'datetime-local', 'aria-label': label, style: 'width:auto', onChange: () => { draw(); load(); } });
+  const from = date('From'), to = date('To');
+  const newest = h('button', { class: 'btn sm', type: 'button', onClick: () => { from.value = to.value = ''; draw(); load(); } }, 'Newest');
+  const download = h('a', { class: 'btn sm', download: '', title: 'The lines these filters show, 20000 at most, as a text file' }, icon('download'), 'Download');
+  const tools = h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;align-items:center' }, search,
+    h('span', { class: 'small muted' }, 'From'), from, h('span', { class: 'small muted' }, 'to'), to, newest, download);
+  const secs = input => input.value ? String(Math.floor(new Date(input.value).getTime() / 1000)) : null;
+  const query = () => {
+    const qs = new URLSearchParams({ source: source.source });
+    if (search.value.trim()) qs.set('q', search.value.trim());
+    if (secs(from)) qs.set('since', secs(from));
+    if (secs(to)) qs.set('until', secs(to));
+    return qs;
+  };
+  const stamp = ts => {
+    const d = new Date(ts * 1000), p = n => String(n).padStart(2, '0');
+    return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  };
+  function draw() {
+    const stored = !source.url;
+    tools.hidden = !stored;
+    newest.hidden = !from.value && !to.value;
+    download.href = stored ? '/api/logs.txt?' + query() : '#';
+    foot.textContent = !stored ? 'The file as it is now.'
+      : from.value || to.value ? `Stored lines ${from.value ? 'from ' + from.value.replace('T', ' ') : ''}${to.value ? ' to ' + to.value.replace('T', ' ') : ' on'}, 5000 at most. Kept for 14 days.`
+      : 'The newest 1000 stored lines. Kept for 14 days. Times are your browser’s.';
+    if (note) foot.textContent += ' ' + note;
+  }
   async function load() {
+    const mine = ++asked;          // an older, slower answer must not replace a newer one
+    draw();
     try {
-      const hide = quiet && quiet.checked && source.quiet;
-      const text = await api(source.url(hide ? 600 : 300));
-      pre.textContent = (hide ? source.quiet(text) : text) || '(empty)'; pre.scrollTop = pre.scrollHeight;
-    } catch (e) { pre.textContent = e.message; }
+      let text;
+      if (source.url) text = await api(source.url);
+      else {
+        const qs = query();
+        qs.set('limit', from.value || to.value ? '5000' : '1000');
+        const rows = await api('/api/logs?' + qs);
+        text = rows.map(r => `${stamp(r.ts)}  ${r.line}`).join('\n');
+      }
+      if (mine !== asked) return;
+      pre.textContent = text || (search.value || from.value || to.value ? 'No line matches.' : '(empty)');
+      pre.scrollTop = pre.scrollHeight;
+    } catch (e) { if (mine === asked) pre.textContent = e.message; }
   }
   for (const s of sources) tabs.append(h('button', { class: s === source ? 'active' : '', onClick: e => { source = s; tabs.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === e.currentTarget)); load(); } }, s.label));
-  load(); every(10000, () => { if (auto.checked) load(); });
-  return card('Logs', h('div', { class: 'stack', style: 'gap:10px' }, sources.length > 1 ? tabs : null, pre, note ? h('p', { class: 'small muted', style: 'margin:0' }, note) : null),
-    quiet ? h('label', { class: 'check small', title: 'Hide the management-interface polling lines' }, quiet, 'hide polling') : null,
-    h('label', { class: 'check small' }, auto, 'auto-refresh'), h('button', { class: 'btn sm', onClick: load }, icon('refresh')));
+  load(); every(10000, () => { if (auto.checked && !to.value) load(); });
+  return card('Logs', h('div', { class: 'stack', style: 'gap:10px' }, sources.length > 1 ? tabs : null, tools, pre, foot),
+    h('label', { class: 'check small', title: 'Read new lines every 10 seconds (not while a "to" time is set)' }, auto, 'auto-refresh'), h('button', { class: 'btn sm', onClick: load, 'aria-label': 'Refresh the log' }, icon('refresh')));
 }
 function socks(list, sorted) { const s = list.map(x => `${x.port}/${x.proto}`); return (sorted ? s.sort() : s).join(', '); }
 // The OpenVPN page: state, PKI, 2FA, the profile address and VPN network settings, config files, logs.
@@ -985,10 +1025,9 @@ function openvpnView(el) {
   const tfaCard = h('div'), ccCard = h('div');
   body.append(status, h('div', { class: 'grid two' }, tfaCard, ccCard),
     networkSettingsCard([['remote', 'Profile address'], ['vpn', 'VPN network']], 'Settings'), configEditor(),
-    logsCard([{ label: 'openvpn.log', url: n => `/api/server/log?which=openvpn&lines=${n}`,
-                quiet: text => text.split('\n').filter(l => !/MANAGEMENT: (CMD '|Client (dis)?connected)/.test(l)).slice(-300).join('\n') },
-              { label: '2FA log', url: n => `/api/server/log?which=oath&lines=${n}` },
-              { label: 'status file', url: n => `/api/server/log?which=status&lines=${n}` }]),
+    logsCard([{ label: 'openvpn.log', source: 'openvpn' }, { label: '2FA log', source: 'oath' },
+              { label: 'status file', url: '/api/server/log?which=status&lines=300' }],
+             'OpenVPN lines of this service’s own polling (status, load-stats, version) are not stored.'),
     eventsCard());
   const kv = pairs => h('dl', { class: 'kv' }, pairs.filter(Boolean).map(([k, v]) => [h('dt', null, k), h('dd', null, v)]));
   const expiry = (c, warnDays) => { if (!c || !c.not_after) return '—'; const d = Math.floor((c.not_after - Date.now() / 1000) / 86400); return h('span', { class: d < warnDays ? 'badge expiring' : '' }, `${fmtDate(c.not_after)} (${fmtDays(d)})`); };
