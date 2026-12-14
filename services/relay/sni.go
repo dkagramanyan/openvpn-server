@@ -112,15 +112,15 @@ func (s *relayServer) literalByName(target string) bool {
 	return err == nil && addr.Is4() && port == literalPort && len(s.proxied) > 0 && !s.inProxied(addr)
 }
 
-// proxiedName reports whether this host's resolver answers the name with an
-// address in the proxied range.
-func (s *relayServer) proxiedName(ctx context.Context, name string) bool {
+// proxiedName reports whether the client's DNS server (policy.upstream)
+// answers the name with an address in the proxied range.
+func (s *relayServer) proxiedName(ctx context.Context, p policy, name string) bool {
 	if _, err := netip.ParseAddr(name); name == "" || err == nil || len(s.proxied) == 0 {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	addrs, err := lookup.resolve(ctx, name)
+	addrs, err := lookup.resolve(ctx, p.upstream(), name)
 	return err == nil && slices.ContainsFunc(addrs, s.inProxied)
 }
 

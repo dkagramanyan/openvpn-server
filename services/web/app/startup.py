@@ -43,5 +43,7 @@ def bootstrap() -> None:
 
 def remember_pushed_routes() -> None:
     """For the relay's policy service, which cannot read server.conf: the routes it pushes are closed
-    to guests there as in the OpenVPN firewall, also before the network settings were ever saved."""
+    to guests there as in the OpenVPN firewall, and its DNS servers answer the relay's lookups, also
+    before the network settings were ever saved."""
     db.set_setting("pushed_routes", json.dumps(network.pushed_routes()))
+    db.set_setting("pushed_dns", json.dumps(network.pushed_dns()))   # the relay asks these too

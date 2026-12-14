@@ -23,7 +23,8 @@ import (
 // follow the router's rules for those names. An app that asks a public server
 // through the relay (Instagram: 8.8.8.8, 2001:4860:4860::8888) would get real
 // addresses instead. So a flow to port 53 at any address, UDP or TCP, goes to
-// this host's resolver; the client's messages and the answers pass unchanged.
+// the first of OpenVPN's DNS servers (policy.dnsAt), or this host's resolver
+// without one; the client's messages and the answers pass unchanged.
 // Guests get DNS too, as on the VPN. It is still a flow like any other: the
 // client's own limits, UDP's idle timeout and datagram size limit; a TCP one
 // is closed after dnsIdle without a byte either way.
@@ -87,10 +88,11 @@ func dnsFlow(ctx context.Context) bool {
 // DNS over HTTPS (RFC 8484) for the phone's own lookups. On mobile data a phone
 // resolves a name with the carrier's DNS before it relays the connection, and a
 // carrier that refuses a name stops that connection before the relay sees it.
-// A profile with DNS settings (APPLE_RELAY_DNS) asks here instead and gets this
-// host's resolver, as over OpenVPN. The credential is the last part of the path,
-// what follows "Bearer " in a CONNECT, and is checked the same way, the device's
-// certificate included. The path is never logged.
+// A profile with DNS settings (the Relay page's phone DNS switch) asks here
+// instead and gets the answers of OpenVPN's DNS server (policy.dnsAt), as over
+// OpenVPN. The credential is the last part of the path, what follows "Bearer "
+// in a CONNECT, and is checked the same way, the device's certificate
+// included. The path is never logged.
 const dohPath = "/dns-query/"
 
 var dohTimeout = 3 * time.Second
@@ -146,7 +148,7 @@ func (s *relayServer) serveDNS(w http.ResponseWriter, r *http.Request) {
 		fail(400, "doh_failures", "Invalid DNS message")
 		return
 	}
-	answer, err := dnsExchange(query)
+	answer, err := dnsExchange(query, p.dnsAt())
 	if err != nil {
 		fail(502, "doh_failures", "DNS unavailable")
 		return
@@ -159,10 +161,10 @@ func (s *relayServer) serveDNS(w http.ResponseWriter, r *http.Request) {
 	w.Write(answer)
 }
 
-// dnsExchange sends one message to this host's resolver over UDP, and again
-// over TCP when the answer came truncated.
-func dnsExchange(query []byte) ([]byte, error) {
-	server := dnsServer().String()
+// dnsExchange sends one message to the DNS server over UDP, and again over TCP
+// when the answer came truncated.
+func dnsExchange(query []byte, at netip.AddrPort) ([]byte, error) {
+	server := at.String()
 	conn, err := net.DialTimeout("udp", server, dohTimeout)
 	if err != nil {
 		return nil, err

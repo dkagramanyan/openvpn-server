@@ -206,7 +206,7 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if dns {
 		// Port 53 at any address: this host's resolver answers (dns.go).
 		ctx = context.WithValue(ctx, dnsFlowKey{}, true)
-		addresses = []netip.AddrPort{dnsServer()}
+		addresses = []netip.AddrPort{p.dnsAt()}
 		s.metrics.observe("dns_local", time.Time{})
 	} else {
 		resolved := time.Now()
@@ -266,7 +266,7 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// QUIC to an IPv4 address on 443 waits for its server name (quic.go).
 		var gate *quicGate
 		if !dns && s.literalByName(target) {
-			gate = &quicGate{conn: conn, proxied: func(name string) bool { return s.proxiedName(ctx, name) }}
+			gate = &quicGate{conn: conn, proxied: func(name string) bool { return s.proxiedName(ctx, p, name) }}
 		}
 		if r.ProtoMajor == 2 {
 			s.proxyHTTP2UDP(w, r, conn, token, addr.Addr(), p.URL, gate)
@@ -320,7 +320,7 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, port, _ := net.SplitHostPort(target)
 		status, reason, proxyError := 502, unusable, "destination_ip_unroutable"
 		looked := time.Now()
-		proxied := literal && s.proxiedName(ctx, name)
+		proxied := literal && s.proxiedName(ctx, p, name)
 		flow.took(stepDNS, looked)
 		if literal && !proxied {
 			name = "" // the address as asked

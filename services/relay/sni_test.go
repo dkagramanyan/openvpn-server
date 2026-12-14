@@ -64,7 +64,7 @@ func TestIPv6LiteralGoesByServerName(t *testing.T) {
 	helloWait = 400 * time.Millisecond
 	fx := newRelayFixture(t, nil)
 	echoIP, echoPort, _ := net.SplitHostPort(fx.tcp)
-	lookup = &dnsCache{query: func(_ context.Context, host string) ([]netip.Addr, error) {
+	lookup = &dnsCache{query: func(_ context.Context, _ netip.AddrPort, host string) ([]netip.Addr, error) {
 		switch host {
 		case "echo.test":
 			return []netip.Addr{netip.MustParseAddr(echoIP)}, nil
@@ -170,7 +170,7 @@ func TestIPv4LiteralGoesByProxiedName(t *testing.T) {
 	savedLookup, savedPort := lookup, literalPort
 	t.Cleanup(func() { lookup, literalPort = savedLookup, savedPort }) // after the relays below have stopped
 	ip := localIP(t)
-	lookup = &dnsCache{query: func(_ context.Context, host string) ([]netip.Addr, error) {
+	lookup = &dnsCache{query: func(_ context.Context, _ netip.AddrPort, host string) ([]netip.Addr, error) {
 		switch host {
 		case "proxied.test":
 			return []netip.Addr{netip.MustParseAddr(ip)}, nil

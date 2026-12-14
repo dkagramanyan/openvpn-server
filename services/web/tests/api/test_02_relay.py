@@ -36,7 +36,7 @@ def test_full_access_relay_routes_internet_and_lan(client, configured):
     assert "Internet and LAN" in profile["PayloadDescription"]
     policy = client.post("/api/relay/authorize", headers={"Authorization": token}).json()
     assert policy == {"client": "alice", "guest": False, "allowed_cidrs": ["0.0.0.0/0", "::/0"],
-                      "blocked_cidrs": [], "url": configured["url"],
+                      "blocked_cidrs": [], "url": configured["url"], "dns_servers": relay.vpn_dns_servers(db),
                       "credential_id": hashlib.sha256(token.removeprefix("Bearer ").partition(":")[2].encode()).hexdigest()}
 
 
@@ -53,13 +53,12 @@ def test_profile_transport_follows_service_mode(client, configured, monkeypatch)
     assert "HTTP3RelayURL" in endpoint and "HTTP2RelayURL" not in endpoint
 
 
-def test_dns_settings_in_the_profile_only_when_switched_on(client, configured, monkeypatch):
+def test_dns_settings_in_the_profile_only_when_switched_on(client, configured):
     from urllib.parse import quote
 
-    from app.settings import settings
     profile, token = download(client)
     assert len(profile["PayloadContent"]) == 1 and "ExcludedDomains" not in profile["PayloadContent"][0]
-    monkeypatch.setattr(settings, "relay_dns", True)
+    assert client.put("/api/relay/settings", json={"phone_dns": True}, headers=H).status_code == 200
     profile, new_token = download(client)
     relay_payload, dns = profile["PayloadContent"]
     assert new_token == token and relay_payload["PayloadType"] == "com.apple.relay.managed"
@@ -69,6 +68,21 @@ def test_dns_settings_in_the_profile_only_when_switched_on(client, configured, m
     assert ":" not in dns["DNSSettings"]["ServerURL"].rpartition("/")[2]
     from urllib.parse import urlsplit
     assert relay_payload["ExcludedDomains"] == [urlsplit(configured["url"]).hostname]
+
+
+def test_phone_dns_switch_on_the_relay_page_wins_over_the_environment(client, configured, monkeypatch):
+    from app.settings import settings
+    monkeypatch.setattr(settings, "relay_dns", True)
+    saved = json.loads(db.get_setting("apple_relay"))
+    saved.pop("phone_dns")                                                    # saved before 5.5
+    db.set_setting("apple_relay", json.dumps(saved))
+    assert client.get("/api/relay/settings").json()["phone_dns"] is True      # never saved: APPLE_RELAY_DNS
+    assert client.put("/api/relay/settings", json={"phone_dns": False}, headers=H).json()["phone_dns"] is False
+    assert len(download(client)[0]["PayloadContent"]) == 1
+    monkeypatch.setattr(settings, "relay_dns", False)
+    assert client.put("/api/relay/settings", json={"phone_dns": True}, headers=H).status_code == 200
+    relay_payload, dns = download(client)[0]["PayloadContent"]
+    assert dns["PayloadType"] == "com.apple.dnsSettings.managed" and relay_payload["ExcludedDomains"]
 
 
 def test_auth_and_csrf(client, configured):

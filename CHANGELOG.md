@@ -1,6 +1,25 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 5.5.0 - 2026-12-15
+
+Nothing changes in `.env` or the database. The relay, web and relay-policy
+images are rebuilt, so the relay restarts once. Installed profiles do not
+change.
+
+* **The relay uses the DNS servers of OpenVPN**: the policy service gives the
+  relay OpenVPN's DNS servers (**OpenVPN → VPN network**, saved, or what
+  `server.conf` pushes). The relay asks the first one for its own lookups,
+  for DNS to port 53 and for the phone's DNS over HTTPS, as an OpenVPN phone
+  does. Without any, it asks this server's resolver, as before.
+* **Phones look up names through the relay**: a switch in **Relay →
+  Settings** in place of `APPLE_RELAY_DNS`. New profiles then carry DNS
+  settings, and the phone no longer uses the DNS of the Wi-Fi or mobile
+  network it is on. Until the relay settings are saved once,
+  `APPLE_RELAY_DNS=1` turns it on. Download a new profile to get the DNS
+  settings. On iOS before 26 names do not resolve while the relay is
+  unreachable (no fallback).
+
 ## 5.4.0 - 2026-12-15
 
 Nothing changes in `.env`, the database or the profiles. The relay, web and

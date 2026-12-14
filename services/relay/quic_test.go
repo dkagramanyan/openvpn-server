@@ -201,7 +201,7 @@ func TestQUICToLiteralByServerName(t *testing.T) {
 	}()
 	savedLookup, savedPort := lookup, literalPort
 	t.Cleanup(func() { lookup, literalPort = savedLookup, savedPort }) // after the relays below have stopped
-	lookup = &dnsCache{query: func(_ context.Context, host string) ([]netip.Addr, error) {
+	lookup = &dnsCache{query: func(_ context.Context, _ netip.AddrPort, host string) ([]netip.Addr, error) {
 		switch host {
 		case "i.instagram.com":
 			return []netip.Addr{netip.MustParseAddr(ip)}, nil

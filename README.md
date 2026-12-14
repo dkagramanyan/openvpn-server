@@ -234,18 +234,23 @@ How it behaves:
   that name. The Relay page shows it with `sni=<name>`. Without such a name,
   the relay closes the connection. The relay refuses UDP to such an address at
   once ("no route").
-* **DNS**: this server's resolver (the first `nameserver` in
-  `/etc/resolv.conf`) answers DNS to port 53 at any address (8.8.8.8, an IPv6
+* **DNS**: the relay asks the DNS servers of OpenVPN (**OpenVPN → VPN
+  network → DNS servers**), the first one, as an OpenVPN phone does. Without
+  any, it asks this server's resolver (the first `nameserver` in
+  `/etc/resolv.conf`). This applies to the relay's own lookups for a
+  connection by name, and to DNS to port 53 at any address (8.8.8.8, an IPv6
   server, a name), over UDP or TCP. This applies to guests too. An app that
-  asks a public DNS server gets the LAN router's answers, as on the VPN. It
-  shows as `dns=local`.
-* **The phone's own DNS** (`APPLE_RELAY_DNS=1` in `.env`, off by default): iOS
-  resolves a name with the network's DNS before it relays the connection. On
-  mobile data, a carrier that refuses a name thus stops the connection before
-  the relay sees it. With this setting, every new relay profile also carries
-  DNS settings (`com.apple.dnsSettings.managed`). The phone then asks the relay
-  over HTTPS (`<relay URL>/dns-query/<credential>`, RFC 8484) and gets the
-  answers of this server's resolver, as over OpenVPN. No public DNS server is
+  asks a public DNS server gets the same answers as on the VPN. It shows as
+  `dns=local`.
+* **The phone's own DNS** (**Relay → Settings → Phones look up names through
+  the relay**): iOS resolves a name with the network's DNS before it relays
+  the connection. On another Wi-Fi or on mobile data, a network that refuses
+  or redirects a name thus breaks the connection before the relay sees it.
+  With the switch on, every new relay profile also carries DNS settings
+  (`com.apple.dnsSettings.managed`). The phone then asks the relay over HTTPS
+  (`<relay URL>/dns-query/<credential>`, RFC 8484) and gets the answers of
+  the same DNS server, as over OpenVPN. Until the relay settings are saved
+  once, `APPLE_RELAY_DNS=1` in `.env` turns the switch on. No public DNS server is
   involved. The credential is the profile's own, and the relay checks it as
   for a connection (a device-bound profile needs its certificate). The Relay
   page's list does not show the queries. `/metrics` counts them
@@ -454,7 +459,7 @@ The **Relay** page shows which listeners are open, and the names and days left
 of the certificate. Every relay session shows `h3` or `h2`.
 `APPLE_RELAY_TRANSPORT=http2` or `http3` serves one transport only.
 `APPLE_RELAY_HTTP2_TLS_BIND=off` turns HTTP/2 off (HTTP/3 only). Profiles that
-know only HTTP/2 then stop working. `APPLE_RELAY_DNS=1` adds DNS settings to
+know only HTTP/2 then stop working. The switch **Phones look up names through the relay** adds DNS settings to
 new profiles (see "The phone's own DNS" above).
 
 ### One device per profile

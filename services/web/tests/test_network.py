@@ -32,6 +32,9 @@ class SavedSettings:
     def get_setting(self, key, default=None):
         return self.values.get(key, default)
 
+    def set_setting(self, key, value):
+        self.values[key] = value
+
 
 def test_network_saved_privately(config):
     result = network.save_settings(network.NetworkSettings(**config))
@@ -76,6 +79,7 @@ def test_saved_settings_reach_firewall_and_unprivileged_relay(config):
 def test_guest_relay_policy_is_internet_without_lan(config, monkeypatch):
     from app import relay
     config["routes"] = ["203.0.113.0/24"]
+    config["dns_servers"] = ["192.0.2.53", "198.51.100.53"]
     network.save_settings(network.NetworkSettings(**config))
     monkeypatch.setattr(relay, "eligible", lambda name: {"serial": "01"})
     guest = {"value": True}
@@ -85,9 +89,24 @@ def test_guest_relay_policy_is_internet_without_lan(config, monkeypatch):
     assert policy["guest"] and policy["allowed_cidrs"] == ["0.0.0.0/0"]
     assert policy["blocked_cidrs"] == ["203.0.113.0/24"]   # the relay adds private ranges and its own networks
     assert "portal" not in policy
+    assert policy["dns_servers"] == ["192.0.2.53", "198.51.100.53"]   # OpenVPN's: the relay asks the first
     guest["value"] = False
     policy = relay.authorize(db, "Bearer alice:token")
     assert policy["allowed_cidrs"] == ["0.0.0.0/0", "::/0"] and policy["blocked_cidrs"] == []
+    assert policy["dns_servers"] == ["192.0.2.53", "198.51.100.53"]
+
+
+def test_relay_dns_servers_before_the_network_settings_were_saved(config, monkeypatch):
+    """What server.conf pushes, remembered at start-up for the policy service."""
+    from app import relay
+    from app.startup import remember_pushed_routes
+    settings.server_conf.write_text(settings.server_conf.read_text()
+                                    + 'push "dhcp-option DNS 192.0.2.1"\npush "dhcp-option DNS bad"\npush "dns server 0 address 192.0.2.1"\n')
+    assert network.pushed_dns() == ["1.1.1.1", "192.0.2.1"]   # the template's, then ours; never a bad one twice
+    db = SavedSettings()
+    monkeypatch.setattr("app.startup.db", db)
+    remember_pushed_routes()
+    assert relay.vpn_dns_servers(db) == ["1.1.1.1", "192.0.2.1"]
 
 
 def test_unreadable_network_settings_fail_closed_for_guests(config, monkeypatch):

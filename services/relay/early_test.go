@@ -23,7 +23,7 @@ func TestBytesAfterTheClientHelloArrive(t *testing.T) {
 	savedLookup, savedPort := lookup, literalPort
 	t.Cleanup(func() { lookup, literalPort = savedLookup, savedPort })
 	ip := localIP(t)
-	lookup = &dnsCache{query: func(_ context.Context, host string) ([]netip.Addr, error) {
+	lookup = &dnsCache{query: func(_ context.Context, _ netip.AddrPort, host string) ([]netip.Addr, error) {
 		switch host {
 		case "proxied.test", "echo.test":
 			return []netip.Addr{netip.MustParseAddr(ip)}, nil

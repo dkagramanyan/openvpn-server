@@ -23,6 +23,7 @@ type policy struct {
 	BlockedCIDRs    []string `json:"blocked_cidrs"` // guests: the routes the VPN pushes
 	URL             string   `json:"url"`
 	Guest           bool     `json:"guest"`
+	DNSServers      []string `json:"dns_servers"` // OpenVPN's: the relay asks the first one
 	compiled        bool
 	allowedPrefixes []netip.Prefix
 	blockedPrefixes []netip.Prefix
@@ -100,6 +101,29 @@ func (p *policy) compile() error {
 	return nil
 }
 
+// upstream is where this client's lookups go: the first of OpenVPN's DNS
+// servers, as an OpenVPN phone asks them; without one, this host's resolver
+// (the zero value). An address may carry a port (tests); 53 otherwise.
+func (p policy) upstream() netip.AddrPort {
+	for _, value := range p.DNSServers {
+		if server, err := netip.ParseAddrPort(value); err == nil {
+			return netip.AddrPortFrom(server.Addr().Unmap(), server.Port())
+		}
+		if addr, err := netip.ParseAddr(value); err == nil {
+			return netip.AddrPortFrom(addr.Unmap(), 53)
+		}
+	}
+	return netip.AddrPort{}
+}
+
+// dnsAt is the DNS server a client's own DNS messages go to.
+func (p policy) dnsAt() netip.AddrPort {
+	if server := p.upstream(); server.IsValid() {
+		return server
+	}
+	return dnsServer()
+}
+
 // allows checks a resolved destination address; for a guest, anything local is refused.
 func (p policy) allows(addr netip.Addr) bool {
 	if !p.compiled {
@@ -134,7 +158,7 @@ func (p policy) allows(addr netip.Addr) bool {
 type dnsCache struct {
 	mu      sync.Mutex
 	entries map[string]*dnsEntry
-	query   func(ctx context.Context, host string) ([]netip.Addr, error)
+	query   func(ctx context.Context, server netip.AddrPort, host string) ([]netip.Addr, error)
 }
 
 type dnsEntry struct {
@@ -146,17 +170,28 @@ type dnsEntry struct {
 
 const dnsLifetime, dnsEntries = 20 * time.Second, 4096
 
-var lookup = &dnsCache{query: func(ctx context.Context, host string) ([]netip.Addr, error) {
-	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+// The zero server is this host's resolver.
+var lookup = &dnsCache{query: func(ctx context.Context, server netip.AddrPort, host string) ([]netip.Addr, error) {
+	if !server.IsValid() {
+		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	}
+	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var dialer net.Dialer
+		return dialer.DialContext(ctx, network, server.String())
+	}}
+	return resolver.LookupNetIP(ctx, "ip", host)
 }}
 
 func normalHost(host string) string { return strings.ToLower(strings.TrimSuffix(host, ".")) }
 
-func (c *dnsCache) resolve(ctx context.Context, host string) ([]netip.Addr, error) {
+func (c *dnsCache) resolve(ctx context.Context, server netip.AddrPort, host string) ([]netip.Addr, error) {
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return []netip.Addr{addr}, nil
 	}
 	key := normalHost(host)
+	if server.IsValid() { // one name asked of two servers: two answers
+		key = server.String() + " " + key
+	}
 	c.mu.Lock()
 	entry := c.entries[key]
 	if entry == nil || (!entry.expires.IsZero() && time.Now().After(entry.expires)) {
@@ -171,7 +206,7 @@ func (c *dnsCache) resolve(ctx context.Context, host string) ([]netip.Addr, erro
 			}
 			if len(c.entries) >= dnsEntries {
 				c.mu.Unlock()
-				return c.query(ctx, host)
+				return c.query(ctx, server, host)
 			}
 		}
 		entry = &dnsEntry{ready: make(chan struct{})}
@@ -180,7 +215,7 @@ func (c *dnsCache) resolve(ctx context.Context, host string) ([]netip.Addr, erro
 		go func() {
 			lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			addrs, err := c.query(lookupCtx, host)
+			addrs, err := c.query(lookupCtx, server, host)
 			c.mu.Lock()
 			entry.addrs, entry.err, entry.expires = addrs, err, time.Now().Add(dnsLifetime)
 			if err != nil && c.entries[key] == entry {
@@ -213,7 +248,7 @@ func resolveAll(ctx context.Context, target string, p policy) ([]netip.AddrPort,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	addrs, err := lookup.resolve(ctx, host)
+	addrs, err := lookup.resolve(ctx, p.upstream(), host)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errDNSFailed, err)
 	}

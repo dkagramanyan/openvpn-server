@@ -29,6 +29,7 @@ function networkForm(saved, relay, general, shown) {
   });
   const relayEnabled = h('input', { type: 'checkbox', checked: relay.enabled });
   const relayDevices = h('input', { type: 'checkbox', checked: !!relay.devices });
+  const relayPhoneDNS = h('input', { type: 'checkbox', checked: !!relay.phone_dns });
   const relayLimit = text(relay.device_limit || 2, { type: 'number', min: 1, max: 100 });
   const relayInactive = text(String(relay.inactive_days ?? 30), { type: 'number', min: 0, max: 365 });
   const relayURL = text(relay.url);
@@ -64,7 +65,7 @@ function networkForm(saved, relay, general, shown) {
       dns_servers: parseList(vpn.dns_servers.value), routes: parseList(vpn.routes.value),
       proxy_cidrs: parseList(proxies.value),
       gateway: { domain: domain.value.trim(), openvpn_host: websiteHost, trusted_cidrs: parseList(trusted.value) },
-      relay: { enabled: relayEnabled.checked, url: relayOrigin, devices: relayDevices.checked, device_limit: Number(relayLimit.value) || 2,
+      relay: { enabled: relayEnabled.checked, url: relayOrigin, devices: relayDevices.checked, phone_dns: relayPhoneDNS.checked, device_limit: Number(relayLimit.value) || 2,
                inactive_days: relayInactive.value.trim() === '' ? 30 : Number(relayInactive.value) },
       remote: profileHost ? { host: profileHost, ports: Object.fromEntries(vpnPorts.map(p => [p.proto, Number(p.input.value)])) } : null,
     };
@@ -157,8 +158,11 @@ function networkForm(saved, relay, general, shown) {
           field('Apple relay URL', relayURL, 'The address in relay profiles.'),
           h('label', { class: 'check' }, relayEnabled, 'Offer Apple relay profiles'),
           h('label', { class: 'check' }, relayDevices, 'Each new profile works on one device only'),
+          h('label', { class: 'check' }, relayPhoneDNS, 'Phones look up names through the relay (the DNS servers of OpenVPN)'),
           field('Configs per client', relayLimit, 'Relay devices and Xray keys together. A client page can set its own number.'),
           field('Remove devices not seen for N days', relayInactive, 'Frees the slot. 0 = never.')),
+        more('How phones look up names',
+          h('p', { class: 'small', style: 'margin:0' }, 'The relay always asks the DNS servers of OpenVPN (OpenVPN → VPN network), the first one; without any, this server’s resolver. With the switch on, new profiles make the phone ask the relay too (DNS over HTTPS), not the DNS of the Wi-Fi or mobile network it is on. Installed profiles do not change: download a new one. On iOS before 26, names do not resolve while the relay is unreachable.')),
         more('How one-device profiles work',
           h('p', { class: 'small', style: 'margin:0' }, 'The device makes its own key during the install and gets a certificate at /acme/ on the website hostname. A copied file installs nowhere else. Turning this on checks the signer and /acme/. Earlier profiles keep working until you revoke them. A new install on the same phone takes a new slot: remove the old device first.')),
         more('How devices use HTTP/3 and HTTP/2',
@@ -168,7 +172,7 @@ function networkForm(saved, relay, general, shown) {
         h('div', { class: 'form cols' },
           field('VPN subnet', vpn.vpn_subnet), field('Guest subnet', vpn.guest_subnet, 'Inside the VPN subnet. One address per guest device.'),
           field('First pool address', vpn.pool_first), field('Last pool address', vpn.pool_last),
-          field('DNS servers', vpn.dns_servers, 'Guests can reach these for name lookups.'),
+          field('DNS servers', vpn.dns_servers, 'Guests can reach these for name lookups. The relay asks the first one.'),
           field('Pushed routes', vpn.routes, 'Networks full-access clients reach through the VPN.')))),
     gateway: h('div', { class: 'stack' },
       group(null, 'The proxy in front of port 8080 (Zoraxy, nginx).',

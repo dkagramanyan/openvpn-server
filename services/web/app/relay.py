@@ -36,6 +36,9 @@ class RelaySettings(BaseModel):
     # 2.13: a device-bound profile not used for this many days is removed (iOS reports nothing when
     # a profile is deleted). 0 = never.
     inactive_days: int = Field(default=30, ge=0, le=365)
+    # 5.5: new profiles send the phone's own lookups to the relay (DNS over HTTPS), which answers
+    # with OpenVPN's DNS servers. Until saved once, APPLE_RELAY_DNS decides.
+    phone_dns: bool = Field(default_factory=lambda: settings.relay_dns)
 
 
 def get_settings(db) -> dict:
@@ -198,7 +201,7 @@ def profile(db, name: str, label: str | None = None) -> bytes:
     relay.update({"Relays": [{**urls, "AdditionalHTTPHeaderFields": {"Authorization": "Bearer " + token}}],
                   "MatchDomains": []})   # everything goes through the relay
     content = [relay]
-    if settings.relay_dns:
+    if config["phone_dns"]:
         # The DNS server is this relay's own address: reached directly, never through the relay.
         relay["ExcludedDomains"] = [urlsplit(config["url"]).hostname]
         dns = payload("com.apple.dnsSettings.managed", ".dns", title)
@@ -281,7 +284,7 @@ def bound_profile(db, name: str, config: dict, *, device: str, code: str) -> byt
                               "AdditionalHTTPHeaderFields": {"Authorization": "Bearer device:" + device}}],
                   "MatchDomains": []})
     content = [acme, relay]
-    if settings.relay_dns:
+    if config["phone_dns"]:
         relay["ExcludedDomains"] = [urlsplit(config["url"]).hostname]
         dns = payload("com.apple.dnsSettings.managed", ".dns", str(uuid.uuid5(uuid.NAMESPACE_URL, identifier + ".dns")).upper())
         dns["DNSSettings"] = {**dns_settings(config, "device:" + device), "PayloadCertificateUUID": acme["PayloadUUID"]}
@@ -316,6 +319,15 @@ def guest_routes(db) -> list[str]:
     if "routes" in network_settings:
         return network_settings["routes"]
     return json.loads(db.get_setting("pushed_routes") or "[]")
+
+
+def vpn_dns_servers(db) -> list[str]:
+    """The DNS servers OpenVPN gives its clients: the relay asks them too, as an OpenVPN phone
+    would. From the saved network settings, or what server.conf pushed at the web service's start."""
+    network_settings = settings.read_network()
+    if "dns_servers" in network_settings:
+        return network_settings["dns_servers"]
+    return json.loads(db.get_setting("pushed_dns") or "[]")
 
 
 def device_grant(db, device_id: str, fingerprint: str):
@@ -408,6 +420,7 @@ def check(db, authorization: str, *, device: str = "", strict_state: bool = Fals
     guest = is_guest(name)
     try:
         routes = guest_routes(db) if guest else []
+        dns_servers = vpn_dns_servers(db)
     except (OSError, ValueError):
         if strict_state:
             raise   # the policy service answers 503: state unavailable, not "denied"
@@ -419,4 +432,6 @@ def check(db, authorization: str, *, device: str = "", strict_state: bool = Fals
             # OpenVPN carries no IPv6 for anyone and the guest rules are IPv4: a guest gets none here either
             # (the relay answers a guest's IPv6 with "no route", as block-ipv6 does).
             "allowed_cidrs": ["0.0.0.0/0"] if guest else ["0.0.0.0/0", "::/0"],
-            "blocked_cidrs": routes}, "", name
+            "blocked_cidrs": routes,
+            # Lookups for this client go to OpenVPN's DNS servers (the first), as over the VPN.
+            "dns_servers": dns_servers}, "", name

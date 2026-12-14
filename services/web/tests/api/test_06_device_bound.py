@@ -44,10 +44,9 @@ def test_bound_profile_works_on_one_device_only(client, bound, tmp_path):
     assert client.get("/api/clients/alice/relay-devices").json()["devices"][0]["state"] == "revoked"
 
 
-def test_bound_profile_dns_settings_use_the_device_identity(client, bound, monkeypatch):
-    from app.settings import settings
+def test_bound_profile_dns_settings_use_the_device_identity(client, bound):
     assert len(bound_download(client)[0]["PayloadContent"]) == 2
-    monkeypatch.setattr(settings, "relay_dns", True)
+    assert client.put("/api/relay/settings", json={"phone_dns": True}, headers=H).status_code == 200
     response = client.post("/api/clients/alice/relay.mobileconfig", headers=H)
     assert response.status_code == 200, response.text
     identity, relay_payload, dns = plistlib.loads(response.content)["PayloadContent"]

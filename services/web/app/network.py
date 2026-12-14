@@ -122,6 +122,24 @@ def pushed_routes() -> list[str]:
     return list(dict.fromkeys(routes))
 
 
+def pushed_dns() -> list[str]:
+    """The DNS servers server.conf pushes (dhcp-option DNS)."""
+    servers = []
+    try:
+        lines = settings.server_conf.read_text().splitlines()
+    except OSError:
+        return servers
+    for line in lines:
+        try:
+            words = shlex.split(line, comments=True)
+            pushed = shlex.split(words[1]) if len(words) > 1 and words[0] == "push" else []
+            if pushed[:2] == ["dhcp-option", "DNS"] and len(pushed) > 2:
+                servers.append(str(ipaddress.IPv4Address(pushed[2])))
+        except ValueError:
+            continue
+    return list(dict.fromkeys(servers))
+
+
 def from_server_conf() -> dict:
     """First-time settings: what server.conf and the environment say today."""
     subnet = pki.vpn_subnet()
