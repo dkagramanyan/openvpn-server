@@ -22,8 +22,8 @@ def test_bound_profile_works_on_one_device_only(client, bound, tmp_path):
     policy = relay.authorize(db, token, device=fp)
     assert policy["client"] == "alice" and policy["credential_id"] == "device:" + device
     # The header lifted from the file, without that phone's certificate, is refused.
-    assert relay.authorize(db, token, device="") is None
-    assert relay.authorize(db, token, device="ab" * 32) is None
+    assert relay.check(db, token, device="") == (None, "no_device_certificate", "alice")
+    assert relay.check(db, token, device="ab" * 32) == (None, "device_certificate_mismatch", "alice")
     assert client.post("/api/relay/authorize", headers={"Authorization": token}).status_code == 403
     # A copy of the file on a second phone: refused at the order, so iOS installs nothing.
     other = Phone(client, tmp_path / "other")
@@ -39,7 +39,8 @@ def test_bound_profile_works_on_one_device_only(client, bound, tmp_path):
     assert [d["state"] for d in listed["devices"]] == ["active"] and listed["bound"] is True
     # Revoking the device closes it for good.
     assert client.delete(f"/api/clients/alice/relay-devices/{device}", headers=H).status_code == 200
-    assert relay.authorize(db, token, device=fp) is None
+    assert relay.check(db, token, device=fp) == (None, "device_removed", "alice")
+    assert relay.check(db, "Bearer device:" + "0" * len(device), device=fp)[1:] == ("unknown_device", "")
     assert client.get("/api/clients/alice/relay-devices").json()["devices"][0]["state"] == "revoked"
 
 

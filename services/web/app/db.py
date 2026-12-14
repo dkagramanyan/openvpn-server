@@ -201,7 +201,7 @@ CREATE TABLE IF NOT EXISTS archived_clients (
     name        TEXT NOT NULL,
     archived_at BIGINT NOT NULL
 );
--- Connection attempts OpenVPN rejected, counted per day, client, reason and source.
+-- Connection attempts OpenVPN or the relay rejected, counted per day, client, reason and source.
 CREATE TABLE IF NOT EXISTS rejections (
     day         BIGINT NOT NULL,
     client_name TEXT NOT NULL,

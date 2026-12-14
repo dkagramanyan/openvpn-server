@@ -639,7 +639,7 @@ function clientDetailView(el) {
       sections.load();
     } else if (id === 'sessions') {
       panes.sessions.replaceChildren(card('Last 100 sessions', sessionsTable(c.sessions, false), h('a', { class: 'btn sm', href: '#/sessions/' + enc }, 'All sessions')),
-        c.rejections.length ? card('Rejected OpenVPN connections, 30 days', rejectionsTable(c.rejections, false)) : '');
+        c.rejections.length ? card('Rejected connections, 30 days', rejectionsTable(c.rejections, false)) : '');
     } else if (id === 'relay') {
       panes.relay.replaceChildren(relayFlowsCard(name));
     } else if (id === 'history') {

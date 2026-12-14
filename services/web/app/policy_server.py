@@ -139,10 +139,12 @@ class PolicyHandler(BaseHTTPRequestHandler):
 
         def check(db):
             check_metadata()
-            return relay.authorize(db, authorization, device=device, strict_state=True)
+            return relay.check(db, authorization, device=device, strict_state=True)
         try:
-            policy = with_settings(check)
-            self.reply(200 if policy is not None else 403, policy or {"detail": "Relay access denied"})
+            policy, reason, client = with_settings(check)
+            # A refusal tells the relay why, and whose credential it was when the client is known.
+            self.reply(200 if policy is not None else 403,
+                       policy or {"detail": "Relay access denied", "reason": reason, "client": client})
         except (OSError, psycopg.Error, ValueError, KeyError, TypeError):
             self.reply(503, {"detail": "Policy state unavailable"})
 

@@ -23,9 +23,9 @@ def service(monkeypatch):
         return connection
     monkeypatch.setattr(policy_server.ReadOnlySettings, "_connect", classmethod(counted))
     monkeypatch.setattr(policy_server, "check_metadata", lambda: None)
-    monkeypatch.setattr(policy_server.relay, "authorize", lambda db, token, device="", strict_state=False:
-                        {"client": "alice", "relay": db.get_setting("apple_relay", "{}"), "device": device}
-                        if token == "Bearer alice:secret" else None)
+    monkeypatch.setattr(policy_server.relay, "check", lambda db, token, device="", strict_state=False:
+                        ({"client": "alice", "relay": db.get_setting("apple_relay", "{}"), "device": device}, "", "alice")
+                        if token == "Bearer alice:secret" else (None, "wrong_secret", "alice"))
     policy_server.ReadOnlySettings.discard_idle()
     server = policy_server.PolicyServer(("127.0.0.1", 0), policy_server.PolicyHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -47,7 +47,8 @@ def test_checks_share_one_http_and_database_connection(service):
     for _ in range(5):
         status, body, _ = ask(connection)
         assert status == 200 and body["client"] == "alice"
-    assert ask(connection, "Bearer alice:wrong")[0] == 403
+    # A refusal says why, and whose credential it was.
+    assert ask(connection, "Bearer alice:wrong")[:2] == (403, {"detail": "Relay access denied", "reason": "wrong_secret", "client": "alice"})
     connection.request("GET", "/healthz")
     assert connection.getresponse().read() == b'{"ok": true}'
     assert len(logins) == 1

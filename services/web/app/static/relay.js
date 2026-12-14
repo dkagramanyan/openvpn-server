@@ -28,7 +28,7 @@ function relayView(el) {
       h('tbody', null, rows.map(r => h('tr', null,
         h('td', { class: 'nowrap' }, fmtDateTime(r.ts)),
         h('td', null, r.protocol || '—', r.transport ? h('span', { class: 'muted small' }, ' · ' + ({ http2: 'h2', http3: 'h3' }[r.transport] || r.transport)) : null),
-        h('td', { class: 'mono small' }, r.target || '—'), h('td', null, r.status ? `${r.status} · ${r.kind}` : r.kind, h('div', { class: 'small muted' }, reason(r.reason)), r.upstream_error ? h('div', { class: 'small muted' }, reason(r.upstream_error)) : null),
+        h('td', { class: 'mono small' }, r.target || '—'), h('td', null, r.status ? `${r.status} · ${r.kind}` : r.kind, h('div', { class: 'small muted' }, reason(r.reason), r.deny_reason ? ` · ${reason(r.deny_reason)}${r.deny_client ? ' (' + r.deny_client + ')' : ''}` : ''), r.upstream_error ? h('div', { class: 'small muted' }, reason(r.upstream_error)) : null),
         h('td', null, fmtDur(r.duration_ms / 1000)), h('td', { class: 'r num' }, r.bytes_counted ? fmtBytes(r.bytes_down) : '—'),
         h('td', { class: 'r num' }, r.bytes_counted ? fmtBytes(r.bytes_up) : '—'))))));
   }

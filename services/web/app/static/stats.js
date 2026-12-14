@@ -137,7 +137,7 @@ function trafficPanel() {
       bars([['OpenVPN', t.vpn], ['Apple relay', t.relay], ['Xray', t.xray]].map(([label, v]) => ({ label, value: v.bytes_in + v.bytes_out, title: `↓ ${fmtBytes(v.bytes_out)} · ↑ ${fmtBytes(v.bytes_in)}` + share(v.bytes_in + v.bytes_out, all) })), { empty: 'No traffic in this period' }),
       h('p', { class: 'small muted card-note' }, `${plural(t.clients, 'active client')}: OpenVPN ${fmtNum(t.vpn_clients)}, relay ${fmtNum(t.relay_clients)}, Xray ${fmtNum(t.xray_clients)}. ${plural(t.vpn_visits, 'OpenVPN visit')}, ${plural(t.relay_sessions, 'relay session')}.`));
     top.replaceChildren(bars(data.top.map(c => ({ label: clientLabel(c.name), value: pick(c, 'in') + pick(c, 'out'), href: c.name.includes('#') ? null : '#/clients/' + encodeURIComponent(c.name), title: `↓ ${fmtBytes(pick(c, 'out'))} · ↑ ${fmtBytes(pick(c, 'in'))}` + (src === 'all' ? ` · of it relay ↓ ${fmtBytes(trafficOf(c, 'out', 'relay'))} ↑ ${fmtBytes(trafficOf(c, 'in', 'relay'))}` : '') })).filter(r => r.value > 0).sort((a, b) => b.value - a.value)));
-    rej.replaceChildren(data.rejections.length ? card('Rejected OpenVPN connections, 24 h', rejectionsTable(data.rejections, true)) : '');
+    rej.replaceChildren(data.rejections.length ? card('Rejected connections, 24 h', rejectionsTable(data.rejections, true)) : '');
   }
   async function load() {
     body.classList.add('loading');

@@ -186,7 +186,7 @@ def attention_report(live: dict[str, Any], now: int, services: list[dict[str, An
     attempts = sum(r["count"] for r in rejected)
     if attempts >= REJECTION_WARN:
         sources = len({r["address"] for r in rejected})
-        items.append(_item("warning", "rejections", f"{attempts} rejected OpenVPN attempts in 24 h",
+        items.append(_item("warning", "rejections", f"{attempts} rejected connection attempts in 24 h",
                            f"From {sources} address{'es' if sources != 1 else ''}. The list is at the bottom of the Overview."))
     items.sort(key=lambda i: i["level"] != "error")      # stable: errors first, each in the order above
     return {"attention": [{k: v for k, v in i.items() if k != "warning"} for i in items],

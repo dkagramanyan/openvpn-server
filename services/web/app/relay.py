@@ -321,54 +321,97 @@ def guest_routes(db) -> list[str]:
 def device_grant(db, device_id: str, fingerprint: str):
     """(client, credential id) of an enrolled, unrevoked device whose certificate the relay saw
     in this connection's TLS handshake, else None."""
-    if not re.fullmatch(r"[0-9a-f]{64}", fingerprint or "") or not relay_devices.ID_RE.match(device_id):
-        return None
+    return _device_check(db, device_id, fingerprint)[0]
+
+
+def _device_check(db, device_id: str, fingerprint: str):
+    """(grant or None, why not, client): device_grant with the reason of a refusal and, when the
+    device is known, its client."""
+    if not relay_devices.ID_RE.match(device_id):
+        return None, "unknown_device", ""
     getter = getattr(db, "get_device", None)
     row = getter(device_id) if getter else db.one(
         "SELECT id, client_name, fingerprint, revoked_at FROM relay_policy_devices WHERE id = ?", (device_id,))
-    if not row or row["revoked_at"] or not row["fingerprint"] or not hmac.compare_digest(row["fingerprint"], fingerprint):
-        return None
-    return row["client_name"], "device:" + device_id
+    if not row:
+        return None, "unknown_device", ""
+    name = row["client_name"]
+    if row["revoked_at"]:
+        return None, "device_removed", name
+    if not re.fullmatch(r"[0-9a-f]{64}", fingerprint or ""):
+        return None, "no_device_certificate", name     # the phone sent no client certificate
+    if not row["fingerprint"] or not hmac.compare_digest(row["fingerprint"], fingerprint):
+        return None, "device_certificate_mismatch", name
+    return (name, "device:" + device_id), "", name
+
+
+# Why check() refused a credential: the relay logs it, and the UI lists it with the rejections.
+DENY_REASONS = {
+    "malformed": "not a relay credential",
+    "unknown_device": "unknown device",
+    "device_removed": "device removed",
+    "no_device_certificate": "no device certificate",
+    "device_certificate_mismatch": "other device certificate",
+    "unknown_credential": "unknown profile",
+    "wrong_secret": "wrong profile secret",
+    "relay_off": "relay profiles off",
+    "certificate_not_valid": "certificate expired or revoked",
+    "certificate_renewed": "profile older than the certificate",
+    "suspended": "suspended",
+    "state_unavailable": "policy state unavailable",
+}
 
 
 def authorize(db, authorization: str, *, device: str = "", strict_state: bool = False) -> dict | None:
     """The policy for a relay request. device: the SHA-256 of the client certificate the relay
     saw in the TLS handshake (never a request header of the phone's)."""
+    return check(db, authorization, device=device, strict_state=strict_state)[0]
+
+
+def check(db, authorization: str, *, device: str = "", strict_state: bool = False) -> tuple[dict | None, str, str]:
+    """(policy or None, why not, client): authorize with the reason of a refusal (a DENY_REASONS
+    key) and the client. The client is given only when the credential names one that this server
+    knows, so a made-up name never reaches the logs."""
     if not authorization.startswith("Bearer ") or len(authorization) > 512:
-        return None
+        return None, "malformed", ""
     name, sep, secret = authorization[7:].partition(":")
     if not sep:
-        return None
+        return None, "malformed", ""
     if name == "device" and relay_devices.ID_RE.match(secret):
-        found = device_grant(db, secret, device)
+        found, why, name = _device_check(db, secret, device)
         if not found:
-            return None
+            return None, why, name
         name, credential = found
         cert = eligible(name)
         config = get_settings(db)
-        if not config["enabled"] or not cert:
-            return None
+        if not config["enabled"]:
+            return None, "relay_off", name
+        if not cert:
+            return None, "certificate_not_valid", name
     else:
         raw = db.get_setting("relay_client:" + name)
         if not raw:
-            return None
+            return None, "unknown_credential", ""
         grant = json.loads(raw)
         if not hmac.compare_digest(secret.encode(), grant["secret"].encode()):
-            return None
+            return None, "wrong_secret", name
         cert = eligible(name)
         config = get_settings(db)
-        if not config["enabled"] or not cert or cert["serial"] != grant["serial"]:
-            return None
+        if not config["enabled"]:
+            return None, "relay_off", name
+        if not cert:
+            return None, "certificate_not_valid", name
+        if cert["serial"] != grant["serial"]:
+            return None, "certificate_renewed", name
         credential = hashlib.sha256(grant["secret"].encode()).hexdigest()
     if pki.is_suspended(name):          # suspended by an admin: every credential of the client waits
-        return None
+        return None, "suspended", name
     guest = is_guest(name)
     try:
         routes = guest_routes(db) if guest else []
     except (OSError, ValueError):
         if strict_state:
             raise   # the policy service answers 503: state unavailable, not "denied"
-        return None
+        return None, "state_unavailable", name
     # Full access: internet and LAN. Guests: the internet without anything local
     # (the relay also refuses private ranges and its host's own networks).
     return {"client": name, "credential_id": credential,
@@ -376,4 +419,4 @@ def authorize(db, authorization: str, *, device: str = "", strict_state: bool = 
             # OpenVPN carries no IPv6 for anyone and the guest rules are IPv4: a guest gets none here either
             # (the relay answers a guest's IPv6 with "no route", as block-ipv6 does).
             "allowed_cidrs": ["0.0.0.0/0"] if guest else ["0.0.0.0/0", "::/0"],
-            "blocked_cidrs": routes}
+            "blocked_cidrs": routes}, "", name

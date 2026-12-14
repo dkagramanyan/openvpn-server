@@ -282,6 +282,15 @@ last 1000 lines) and the live connections with the reason for every refusal
 or failure. The relay's own status endpoint (`127.0.0.1:8446`: `/readyz`,
 `/metrics`, `/status`, `/log`) stays on loopback. Never publish it.
 
+When the policy refuses a relay profile, it tells the relay why: unknown
+profile, wrong profile secret, profile older than the certificate,
+certificate expired or revoked, suspended, relay profiles off, unknown
+device, device removed, no device certificate or other device certificate.
+It names the client only when this server knows the credential. The reason
+shows on the Relay page and in the relay's log line, and the refusal joins
+*Rejected connections* (Overview and the client's page) as `relay: <reason>`.
+A request with no credential at all (a scanner) is not listed.
+
 If a profile installs but nothing connects, run these commands:
 
 ```shell
@@ -1044,7 +1053,7 @@ both, and the split shows next to each number.
     download speed and the fastest minute of each channel, and per client.
     Only minutes with at least 1 MB downloaded over one channel count.
   * Traffic by podkop section.
-  * Rejected connection attempts of the last 24 h.
+  * Rejected connection attempts of the last 24 h, OpenVPN and the relay.
 
   Xray traffic comes from the per-key counters of 3x-ui, read every 20
   seconds.

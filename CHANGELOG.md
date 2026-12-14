@@ -1,6 +1,25 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 5.4.0 - 2026-12-15
+
+Nothing changes in `.env`, the database or the profiles. The relay, web and
+relay-policy images are rebuilt, so the relay restarts once.
+
+* **Why the relay refused a profile**: the policy service now tells the relay
+  the reason of each refusal: unknown profile, wrong profile secret, profile
+  older than the certificate, certificate expired or revoked, suspended,
+  relay profiles off, unknown device, device removed, no device certificate
+  or other device certificate. It names the client only when this server
+  knows the credential. Before, the relay logged only `authorization_denied`
+  with no client.
+* The reason shows on the Relay page (Recent activity) and in the relay's
+  log line (`deny_reason`, `deny_client`). A refused profile does not count
+  as a relay session of its client.
+* **Rejected connections** now list relay refusals next to OpenVPN ones, as
+  `relay: <reason>`, on the Overview and on the client's page. Requests
+  without any credential (scanners) are not listed.
+
 ## 5.3.0 - 2026-12-15
 
 Nothing changes in `.env`, the database or the profiles. The relay and web

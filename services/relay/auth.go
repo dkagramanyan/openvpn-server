@@ -135,11 +135,11 @@ func (s *relayServer) authorizeBackend(ctx context.Context, token string) (polic
 				}
 				return p, nil
 			}
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 				s.metrics.observe("authorization_denials", time.Time{})
-				return p, errAccessDenied
+				return p, deniedBy(body)
 			}
 			if resp.StatusCode != 502 && resp.StatusCode != 503 && resp.StatusCode != 504 {
 				return p, errAuthUnavailable

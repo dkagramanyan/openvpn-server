@@ -71,6 +71,8 @@ type flowEvent struct {
 	Target        string `json:"target"`
 	Address       string `json:"address,omitempty"` // the numeric destination dialled (ip:port)
 	Reason        string `json:"reason"`
+	DenyReason    string `json:"deny_reason,omitempty"` // authorization_denied: why the policy refused the credential
+	DenyClient    string `json:"deny_client,omitempty"` // ... and whose it was, when known (never sets Client)
 	Duration      int64  `json:"duration_ms"`
 	BytesUp       int64  `json:"bytes_up"`
 	BytesDown     int64  `json:"bytes_down"`

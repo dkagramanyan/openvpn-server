@@ -135,6 +135,11 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p, err := s.authorize(r.Context(), token)
 	if err != nil {
 		if errors.Is(err, errAccessDenied) {
+			// The refused client is not this flow's client: no session or traffic is counted for it.
+			var denied accessDenied
+			if errors.As(err, &denied) && flow != nil {
+				flow.event.DenyReason, flow.event.DenyClient = denied.reason, denied.client
+			}
 			reject(w, r, 403, "authorization_denied", "Relay access denied", "http_request_denied")
 		} else {
 			w.Header().Set("Retry-After", "1")

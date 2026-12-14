@@ -4,6 +4,7 @@ import threading
 import time
 
 from . import relay_services
+from .relay import DENY_REASONS
 from .db import RELAY_FLOW_RETENTION
 
 IDLE_SECONDS = 300
@@ -88,6 +89,21 @@ def record_flows(db, instance, events, default_transport=None, now=None):
                  e.get('upstream_error') or None, e.get('status') or None, int(e.get('duration_ms') or 0),
                  int(e.get('bytes_up') or 0), int(e.get('bytes_down') or 0), (e.get('address') or '')[:64] or None)).rowcount
     return saved
+
+
+def record_denials(db, events, after):
+    """Relay credentials the policy refused, with its reason, to the rejections next to OpenVPN's:
+    the events after seq `after` only, so each is counted once. A request without a credential the
+    policy read (a scanner) has no reason and is left out."""
+    rows = [e for e in events if e.get('kind') == 'denied' and e.get('deny_reason') and int(e.get('seq') or 0) > after]
+    if not rows:
+        return 0
+    with db.tx() as conn:
+        for e in rows:
+            host = (e.get('remote') or '').rpartition(':')[0].strip('[]')
+            reason = DENY_REASONS.get(e['deny_reason'], e['deny_reason'].replace('_', ' '))
+            db.add_rejection(conn, int(e.get('ts') or time.time()), e.get('deny_client') or '', 'relay: ' + reason, host)
+    return len(rows)
 
 
 def flows(db, client, *, credential=None, q='', limit=100, offset=0):
@@ -187,6 +203,7 @@ class RelayCollector(threading.Thread):
         events = status.get('events', [])
         transport = status.get('transport') if status.get('transport') in ('http2', 'http3') else None
         record_flows(self.db, instance, events, transport)
+        record_denials(self.db, events, self._cursor)
         # Events of an older relay have no "seq": every poll then reads the last 500 again and
         # the (instance, id) key drops what is already stored.
         self._cursor = max([self._cursor] + [int(e['seq']) for e in events if e.get('seq') is not None])
