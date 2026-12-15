@@ -23,8 +23,8 @@ import (
 // follow the router's rules for those names. An app that asks a public server
 // through the relay (Instagram: 8.8.8.8, 2001:4860:4860::8888) would get real
 // addresses instead. So a flow to port 53 at any address, UDP or TCP, goes to
-// the first of OpenVPN's DNS servers (policy.dnsAt), or this host's resolver
-// without one; the client's messages and the answers pass unchanged.
+// the first of OpenVPN's DNS servers that has not failed lately (policy.dnsAt),
+// or this host's resolver without one; the client's messages and the answers pass unchanged.
 // Guests get DNS too, as on the VPN. It is still a flow like any other: the
 // client's own limits, UDP's idle timeout and datagram size limit; a TCP one
 // is closed after dnsIdle without a byte either way.
@@ -89,7 +89,7 @@ func dnsFlow(ctx context.Context) bool {
 // resolves a name with the carrier's DNS before it relays the connection, and a
 // carrier that refuses a name stops that connection before the relay sees it.
 // A profile with DNS settings (the Relay page's phone DNS switch) asks here
-// instead and gets the answers of OpenVPN's DNS server (policy.dnsAt), as over
+// instead and gets the answers of OpenVPN's DNS servers (dnsCache.exchange), as over
 // OpenVPN. The credential is the last part of the path, what follows "Bearer "
 // in a CONNECT, and is checked the same way, the device's certificate
 // included. The path is never logged.
@@ -117,8 +117,14 @@ func (s *relayServer) serveDNS(w http.ResponseWriter, r *http.Request) {
 		fail(503, "doh_failures", "Relay busy")
 		return
 	}
-	// r.URL.Path is unescaped already.
-	p, err := s.authorize(r.Context(), withDevice("Bearer "+strings.TrimPrefix(r.URL.Path, dohPath), requestDevice(r)))
+	// r.URL.Path is unescaped already. A NUL (%00) would split the credential
+	// from the device fingerprint the way withDevice joins them: refused.
+	credential := strings.TrimPrefix(r.URL.Path, dohPath)
+	var p policy
+	err := errAccessDenied
+	if !strings.ContainsRune(credential, 0) {
+		p, err = s.authorize(r.Context(), withDevice("Bearer "+credential, requestDevice(r)))
+	}
 	if errors.Is(err, errAccessDenied) {
 		fail(403, "doh_denied", "Relay access denied")
 		return
@@ -148,7 +154,7 @@ func (s *relayServer) serveDNS(w http.ResponseWriter, r *http.Request) {
 		fail(400, "doh_failures", "Invalid DNS message")
 		return
 	}
-	answer, err := dnsExchange(query, p.dnsAt())
+	answer, err := lookup.exchange(query, p.upstreams())
 	if err != nil {
 		fail(502, "doh_failures", "DNS unavailable")
 		return

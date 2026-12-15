@@ -11,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[3]
 
 
-@pytest.mark.parametrize('failure', ['', 'build', 'restore'])
+@pytest.mark.parametrize('failure', ['', 'build', 'restore', 'web'])
 def test_upgrade_orders_database_migration_before_recreation_and_recovers(failure, tmp_path):
     (tmp_path / 'scripts').mkdir()
     shutil.copytree(ROOT / 'services/openvpn/defaults', tmp_path / 'services/openvpn/defaults')
@@ -27,7 +27,8 @@ args = sys.argv[1:]
 with open(os.environ['COMMAND_LOG'], 'a') as out: out.write(json.dumps(args) + '\\n')
 if args[:3] == ['compose','ps','-q']:
     print('old-vpn' if args[3:] == ['openvpn'] else 'old-ui\\nold-relay')
-if (os.environ['FAIL_STAGE'] == 'build' and args[:2] == ['compose','build']) or (os.environ['FAIL_STAGE'] == 'restore' and args[-1:] == ['restore']):
+if (os.environ['FAIL_STAGE'] == 'build' and args[:2] == ['compose','build']) or (os.environ['FAIL_STAGE'] == 'restore' and args[-1:] == ['restore']) \\
+        or (os.environ['FAIL_STAGE'] == 'web' and '--wait' in args and args[-1:] == ['web']):
     sys.exit(1)
 ''')
     fake.chmod(0o755)
@@ -44,6 +45,8 @@ if (os.environ['FAIL_STAGE'] == 'build' and args[:2] == ['compose','build']) or 
     elif failure == 'restore':
         assert ['start','old-ui','old-relay'] in commands
         assert not any('--force-recreate' in row for row in commands)
+    elif failure == 'web':          # the relay is not left stopped behind an unhealthy UI
+        assert commands[-1] == ['compose', 'up', '-d', '--no-deps', 'web', 'relay-policy', 'apple-relay']
     else:
         imported = next(i for i,row in enumerate(commands) if row[-1:] == ['restore'])
         recreated = next(i for i,row in enumerate(commands) if '--force-recreate' in row)

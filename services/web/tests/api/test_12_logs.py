@@ -32,6 +32,16 @@ def test_openvpn_lines_are_stored_without_the_polling(client):
     assert row["ts"] == int(time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M:%S")))   # the line's own time
 
 
+def test_a_nul_byte_does_not_stop_the_log_reader(client):
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    with open(TMP / "log" / "openvpn.log", "a") as fh:
+        fh.write(f"\n\x00\x00\x00\n{stamp} after\x00 the crash\n")
+    collector.read_logs()
+    collector.read_logs()
+    assert lines("openvpn")[-1] == f"{stamp} after the crash"
+    assert db.logs(["openvpn"], q="\x00crash")                # a NUL in the search is ignored too
+
+
 def test_relay_lines_are_read_once_per_relay_process(client, monkeypatch):
     asked, answers = [], []
 
@@ -91,6 +101,21 @@ def test_time_range_search_download_and_retention(client):
         db.add_logs(conn, "xui", [(now - LOG_RETENTION - 10, "too old"), (now, "kept")])
     db.rollup(now)
     assert "too old" not in lines("xui") and "kept" in lines("xui") and not db.logs(["relay"], q="range ")
+
+
+def test_two_logs_without_a_search_are_one_list_by_time(client):
+    with db.tx() as conn:
+        db.add_logs(conn, "openvpn", [(1_800_000_000 + i, f"vpn {i}") for i in (0, 2, 4)])
+        db.add_logs(conn, "oath", [(1_800_000_000 + i, f"otp {i}") for i in (1, 3)])
+    try:
+        get = lambda qs: [r["line"] for r in client.get("/api/logs?source=openvpn,oath&" + qs).json()]  # noqa: E731
+        assert get("since=1800000000&limit=10") == ["vpn 0", "otp 1", "vpn 2", "otp 3", "vpn 4"]
+        both = lambda **kw: [r["line"] for r in db.logs(["openvpn", "oath"], **kw)]                   # noqa: E731
+        assert both(since=1_800_000_001, limit=2) == ["otp 1", "vpn 2"]               # the first ones from "since"
+        assert both(until=1_800_000_004, limit=3) == ["vpn 2", "otp 3", "vpn 4"]      # the newest up to "until"
+        assert get("since=1800000001&until=1800000003") == ["otp 1", "vpn 2", "otp 3"]
+    finally:
+        db.execute("DELETE FROM service_logs WHERE ts BETWEEN 1800000000 AND 1800000004")
 
 
 def test_logs_need_an_admin_session(client):

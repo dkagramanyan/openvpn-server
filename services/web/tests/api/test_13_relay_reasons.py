@@ -37,10 +37,12 @@ def test_refusals_join_the_rejections_once(client):
               event(4),                                          # no credential the policy read: a scanner
               {**event(5, deny_reason="suspended"), "kind": "closed"}]
     try:
-        assert relay_history.record_denials(db, events, after=0) == 3
-        assert relay_history.record_denials(db, events, after=5) == 0      # the next poll: nothing new
+        db.set_setting("relaydeny", "")
+        assert relay_history.record_denials(db, events, "a") == 3
+        assert relay_history.record_denials(db, events, "a") == 0          # the next poll, or a restart of this service: nothing new
+        assert relay_history.record_denials(db, events[:1], "b") == 1      # another relay process numbers from 1 again
         rows = {(r["client"], r["reason"], r["address"]): r["count"] for r in db.rejections(1_900_000_000, None)}
-        assert rows == {("alice", "relay: suspended", "203.0.113.7"): 1,
+        assert rows == {("alice", "relay: suspended", "203.0.113.7"): 2,
                         ("", "relay: unknown profile", "203.0.113.7"): 1,
                         ("alice", "relay: profile older than the certificate", "2001:db8::7"): 1}
         assert [r["reason"] for r in db.rejections(1_900_000_000, "alice")] == [

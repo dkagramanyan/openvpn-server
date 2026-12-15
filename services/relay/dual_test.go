@@ -308,7 +308,7 @@ func TestLookupsAreSharedAndExpire(t *testing.T) {
 	results := make(chan error, 20)
 	for range 20 {
 		go func() {
-			addrs, err := cache.resolve(context.Background(), netip.AddrPort{}, "Example.COM.")
+			addrs, err := cache.resolve(context.Background(), nil, "Example.COM.")
 			if err == nil && (len(addrs) != 1 || addrs[0].String() != "203.0.113.7") {
 				err = errors.New("wrong answer")
 			}
@@ -325,25 +325,25 @@ func TestLookupsAreSharedAndExpire(t *testing.T) {
 	if queries.Load() != 1 {
 		t.Fatalf("%d lookups for 20 simultaneous flows", queries.Load())
 	}
-	if _, err := cache.resolve(context.Background(), netip.AddrPort{}, "example.com"); err != nil || queries.Load() != 1 {
+	if _, err := cache.resolve(context.Background(), nil, "example.com"); err != nil || queries.Load() != 1 {
 		t.Fatal("cached answer not reused")
 	}
 	cache.mu.Lock()
 	cache.entries["example.com"].expires = time.Now().Add(-time.Second)
 	cache.mu.Unlock()
-	if _, err := cache.resolve(context.Background(), netip.AddrPort{}, "example.com"); err != nil || queries.Load() != 2 {
+	if _, err := cache.resolve(context.Background(), nil, "example.com"); err != nil || queries.Load() != 2 {
 		t.Fatal("expired answer reused")
 	}
 	// Failures are not kept; literal addresses need no lookup.
 	for range 2 {
-		if _, err := cache.resolve(context.Background(), netip.AddrPort{}, "missing.example"); err == nil {
+		if _, err := cache.resolve(context.Background(), nil, "missing.example"); err == nil {
 			t.Fatal("failure expected")
 		}
 	}
 	if queries.Load() != 4 {
 		t.Fatalf("failed lookup was cached: %d", queries.Load())
 	}
-	if addrs, err := cache.resolve(context.Background(), netip.AddrPort{}, "192.0.2.1"); err != nil || len(addrs) != 1 || queries.Load() != 4 {
+	if addrs, err := cache.resolve(context.Background(), nil, "192.0.2.1"); err != nil || len(addrs) != 1 || queries.Load() != 4 {
 		t.Fatal("literal address was looked up")
 	}
 }

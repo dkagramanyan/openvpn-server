@@ -1,6 +1,40 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 5.6.1 - 2026-12-15
+
+Nothing changes in `.env` or the database. The OpenVPN, relay, web and
+relay-policy images are rebuilt, so OpenVPN and the relay restart once.
+Installed profiles do not change.
+
+* **OpenVPN 2.7.10**: it fixes a crash on malformed UDP packets and a crash
+  of the management `status` command during a reconnect with kernel offload
+  (DCO). The UI sends that command when the status file is missing or stale.
+* **The relay asks the next DNS server** of its list when one gives no answer
+  within 2 seconds, or answers with an error, as an OpenVPN phone does.
+  Before, it asked only the first one, and with that server down every new
+  connection by name waited 5 seconds and failed. A server that gave no
+  answer to 3 lookups in a row is asked last for 30 seconds. This
+  applies to the relay's own lookups, to DNS over HTTPS and to DNS to port 53.
+* **Security**: on DNS over HTTPS, a `%00` in the path could make the relay
+  take a device-bound profile without its certificate, because the
+  certificate's fingerprint is not secret. The relay now refuses such a path.
+  This affected DNS lookups only. Connections (CONNECT) were never affected.
+* After a database error while no VPN client was connected, the OpenVPN
+  collector failed on every turn until a client connected. Sessions left open
+  are now closed on the next turn.
+* A NUL byte in a log line (a crash can leave them in `openvpn.log`) stopped
+  the stored logs and the reading of rejections and session details. NUL
+  bytes are now dropped.
+* Relay refusals were counted again after each restart of the web service.
+  The last counted refusal is now kept in the database.
+* **Faster log cards**: a log card without a search reads each log with its
+  own index. With 3 million stored lines, its refresh every 10 seconds took
+  170 to 340 ms and now takes under 1 ms.
+* `scripts/upgrade.sh`: when the new web container does not become healthy,
+  the relay and its policy service are started anyway. Before, the script
+  stopped and left them stopped.
+
 ## 5.6.0 - 2026-12-15
 
 The database gets a new table (`service_logs`). Nothing changes in `.env`.

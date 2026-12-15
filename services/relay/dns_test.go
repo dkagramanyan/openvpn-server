@@ -371,5 +371,10 @@ func TestDNSOverHTTPSDeviceBound(t *testing.T) {
 		if status, _ := fx.doh(path, "POST", "device:abcdefgh12", query, &other); status != 403 {
 			t.Fatalf("%s with another certificate: status %d", path, status)
 		}
+		// The fingerprint is public (the certificate travels in clear on TLS 1.2): a
+		// NUL in the path must not let it pass for the certificate's own.
+		if status, _ := fx.doh(path, "POST", "device:abcdefgh12\x00"+fingerprint, query, nil); status != 403 {
+			t.Fatalf("%s with the fingerprint after a NUL in the path: status %d", path, status)
+		}
 	}
 }

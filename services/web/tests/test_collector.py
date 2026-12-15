@@ -291,3 +291,19 @@ def test_a_failed_database_write_does_not_stop_the_collector(tmp_path):
     assert rows["bob"]["disconnected_at"] is not None
     assert db.totals(0, int(time.time()) + 1, "alice") == (150, 260)
     assert not c.alive()                        # stopped: /healthz would say so
+
+
+def test_resync_with_nobody_connected_closes_what_was_left_open(tmp_path):
+    db = Database(tmp_path / "e.db")
+    mgmt = FakeMgmt()
+    since = int(time.time()) - 100
+    mgmt.clients = [client("alice", 0, since, 100, 200)]
+    c = Collector(db, mgmt, 5)
+    c.poll()
+    # a failed turn while alice was still connected; she has left before the next one
+    c._active.clear()
+    c._resync = True
+    mgmt.clients = []
+    c.poll()
+    assert not c._resync
+    assert db.one("SELECT disconnected_at FROM vpn_sessions WHERE client_name = 'alice'")["disconnected_at"] is not None

@@ -6,7 +6,7 @@ statistics and a Telegram bot. Clients use the bot to get and manage their own
 access. Clients have no website. They use the bot, or one-time links that an
 administrator sends by email.
 
-* **OpenVPN 2.7.9** and **easy-rsa 3.2.7**, built on Alpine 3.24 from the
+* **OpenVPN 2.7.10** and **easy-rsa 3.2.7**, built on Alpine 3.24 from the
   signed upstream release tarballs.
 * **Apple Network Relay** (`services/relay/`): the relay built into iOS/iPadOS
   17+ and macOS 14+. Each client gets it as a `.mobileconfig` profile next to
@@ -239,10 +239,13 @@ How it behaves:
   that name. The Relay page shows it with `sni=<name>`. Without such a name,
   the relay closes the connection. The relay refuses UDP to such an address at
   once ("no route").
-* **DNS**: the relay asks the first of its DNS servers (**Relay → Settings
-  → Relay network**). Until you change them there, these are the DNS servers
-  of OpenVPN (**OpenVPN → VPN network**), so the relay asks what an OpenVPN
-  phone asks. With an empty list, it asks this server's resolver (the first `nameserver` in
+* **DNS**: the relay asks its DNS servers (**Relay → Settings → Relay
+  network**) in their order. When a server gives no answer within 2 seconds,
+  or answers with an error, the relay asks the next one. A server that gave
+  no answer to 3 lookups in a row is asked last for the next 30 seconds. "No such name" is an answer: the next server is not asked.
+  Until you change the list there, these are the DNS servers of OpenVPN
+  (**OpenVPN → VPN network**), so the relay asks what an OpenVPN phone asks.
+  With an empty list, it asks this server's resolver (the first `nameserver` in
   `/etc/resolv.conf`). This applies to the relay's own lookups for a
   connection by name, and to DNS to port 53 at any address (8.8.8.8, an IPv6
   server, a name), over UDP or TCP. This applies to guests too. An app that

@@ -221,7 +221,7 @@ class Collector(threading.Thread):
                 continue
             now = int(time.time())
             with self.db.tx() as conn:
-                lines = data[:end].decode("utf-8", "replace").splitlines()
+                lines = data[:end].replace(b"\x00", b"").decode("utf-8", "replace").splitlines()
                 self.db.add_logs(conn, path.stem, [(line_time(line, now), line) for line in lines
                                                    if line.strip() and not _POLLING.match(line)])
                 for line in lines:
@@ -368,8 +368,9 @@ class Collector(threading.Thread):
             self._close_sessions(conn, [k for k in self._active if k not in seen], now)
             if self._resync:        # sessions that ended while _active was lost
                 ids = [e["session_id"] for e in self._active.values()]
-                conn.execute("UPDATE vpn_sessions SET disconnected_at = last_seen WHERE disconnected_at IS NULL "
-                             f"AND id NOT IN ({', '.join('?' * len(ids))})", ids)
+                keep = f" AND id NOT IN ({', '.join('?' * len(ids))})" if ids else ""
+                conn.execute("UPDATE vpn_sessions SET disconnected_at = last_seen WHERE disconnected_at IS NULL"
+                             + keep, ids)
         self._resync = False
 
         live_clients.sort(key=lambda c: (c["cn"], c["connected_since"]))

@@ -101,25 +101,32 @@ func (p *policy) compile() error {
 	return nil
 }
 
-// upstream is where this client's lookups go: the first of OpenVPN's DNS
-// servers, as an OpenVPN phone asks them; without one, this host's resolver
-// (the zero value). An address may carry a port (tests); 53 otherwise.
-func (p policy) upstream() netip.AddrPort {
+// upstreams are where this client's lookups go: OpenVPN's DNS servers, in the
+// order an OpenVPN phone asks them; none means this host's resolver. An address
+// may carry a port (tests); 53 otherwise.
+func (p policy) upstreams() []netip.AddrPort {
+	var servers []netip.AddrPort
 	for _, value := range p.DNSServers {
-		if server, err := netip.ParseAddrPort(value); err == nil {
-			return netip.AddrPortFrom(server.Addr().Unmap(), server.Port())
+		var server netip.AddrPort
+		if found, err := netip.ParseAddrPort(value); err == nil {
+			server = netip.AddrPortFrom(found.Addr().Unmap(), found.Port())
+		} else if addr, err := netip.ParseAddr(value); err == nil {
+			server = netip.AddrPortFrom(addr.Unmap(), 53)
+		} else {
+			continue
 		}
-		if addr, err := netip.ParseAddr(value); err == nil {
-			return netip.AddrPortFrom(addr.Unmap(), 53)
+		if !slices.Contains(servers, server) {
+			servers = append(servers, server)
 		}
 	}
-	return netip.AddrPort{}
+	return servers
 }
 
-// dnsAt is the DNS server a client's own DNS messages go to.
+// dnsAt is the DNS server a client's own DNS messages to port 53 go to: the
+// first of its servers that has not failed lately, or this host's resolver.
 func (p policy) dnsAt() netip.AddrPort {
-	if server := p.upstream(); server.IsValid() {
-		return server
+	if servers := lookup.order(p.upstreams()); len(servers) > 0 {
+		return servers[0]
 	}
 	return dnsServer()
 }
@@ -155,10 +162,113 @@ func (p policy) allows(addr netip.Addr) bool {
 // lookup between them and keep the answer briefly. Go's resolver exposes no
 // TTL, so the lifetime is short; failures are never kept. The policy is
 // applied to the cached addresses on every flow.
+//
+// A client's DNS servers are asked in their order, as a phone on OpenVPN asks
+// them: the next one when a server does not answer within dnsTry, or answers
+// with an error. A server that gave no answer dnsStrikes times in a row is
+// asked last for dnsDown, so a dead first server costs a few timeouts, not one
+// on every lookup; one slow name does not move every client elsewhere.
 type dnsCache struct {
 	mu      sync.Mutex
 	entries map[string]*dnsEntry
+	silent  map[netip.AddrPort]*dnsSilence
 	query   func(ctx context.Context, server netip.AddrPort, host string) ([]netip.Addr, error)
+}
+
+type dnsSilence struct {
+	times int       // lookups in a row without an answer
+	last  time.Time // the latest of them
+}
+
+var dnsTry = 2 * time.Second
+
+const dnsDown, dnsStrikes = 30 * time.Second, 3
+
+// order: the servers that answer first, the silent ones last, each group in the given order.
+func (c *dnsCache) order(servers []netip.AddrPort) []netip.AddrPort {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var up, down []netip.AddrPort
+	for _, server := range servers {
+		if s := c.silent[server]; s != nil && s.times >= dnsStrikes && time.Since(s.last) < dnsDown {
+			down = append(down, server)
+		} else {
+			up = append(up, server)
+		}
+	}
+	return append(up, down...)
+}
+
+// answered records whether a server answered at all (an error answer is one).
+func (c *dnsCache) answered(server netip.AddrPort, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ok {
+		delete(c.silent, server)
+		return
+	}
+	if c.silent == nil {
+		c.silent = make(map[netip.AddrPort]*dnsSilence)
+	}
+	s := c.silent[server]
+	if s == nil {
+		s = &dnsSilence{}
+		c.silent[server] = s
+	}
+	s.times++
+	s.last = time.Now()
+}
+
+// noAnswer: the server did not answer (a timeout, or nothing listening), as
+// opposed to an answer that the name has no address or that it failed.
+func noAnswer(err error) bool {
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return dnsErr.IsTimeout || (!dnsErr.IsNotFound && !strings.Contains(dnsErr.Err, "misbehaving"))
+	}
+	return true
+}
+
+// ask looks a name up with the client's servers in turn; "no such name" is an
+// answer and is not asked again elsewhere.
+func (c *dnsCache) ask(ctx context.Context, servers []netip.AddrPort, host string) ([]netip.Addr, error) {
+	if len(servers) == 0 {
+		return c.query(ctx, netip.AddrPort{}, host)
+	}
+	servers = c.order(servers)
+	var err error
+	for i, server := range servers {
+		try, cancel := ctx, context.CancelFunc(func() {})
+		if i < len(servers)-1 {
+			try, cancel = context.WithTimeout(ctx, dnsTry)
+		}
+		var addrs []netip.Addr
+		addrs, err = c.query(try, server, host)
+		cancel()
+		c.answered(server, err == nil || !noAnswer(err))
+		var dnsErr *net.DNSError
+		if err == nil || (errors.As(err, &dnsErr) && dnsErr.IsNotFound) || ctx.Err() != nil {
+			return addrs, err
+		}
+	}
+	return nil, err
+}
+
+// exchange sends a client's DNS message to its servers in the same way.
+func (c *dnsCache) exchange(query []byte, servers []netip.AddrPort) ([]byte, error) {
+	if len(servers) == 0 {
+		return dnsExchange(query, dnsServer())
+	}
+	var err error
+	for _, server := range c.order(servers) {
+		var answer []byte
+		answer, err = dnsExchange(query, server)
+		c.answered(server, err == nil || errors.Is(err, errDNSFailed)) // a short message is still an answer
+		if err == nil {
+			return answer, nil
+		}
+	}
+	return nil, err
 }
 
 type dnsEntry struct {
@@ -184,12 +294,12 @@ var lookup = &dnsCache{query: func(ctx context.Context, server netip.AddrPort, h
 
 func normalHost(host string) string { return strings.ToLower(strings.TrimSuffix(host, ".")) }
 
-func (c *dnsCache) resolve(ctx context.Context, server netip.AddrPort, host string) ([]netip.Addr, error) {
+func (c *dnsCache) resolve(ctx context.Context, servers []netip.AddrPort, host string) ([]netip.Addr, error) {
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return []netip.Addr{addr}, nil
 	}
 	key := normalHost(host)
-	if server.IsValid() { // one name asked of two servers: two answers
+	for _, server := range servers { // one name asked of other servers: other answers
 		key = server.String() + " " + key
 	}
 	c.mu.Lock()
@@ -206,7 +316,7 @@ func (c *dnsCache) resolve(ctx context.Context, server netip.AddrPort, host stri
 			}
 			if len(c.entries) >= dnsEntries {
 				c.mu.Unlock()
-				return c.query(ctx, server, host)
+				return c.ask(ctx, servers, host)
 			}
 		}
 		entry = &dnsEntry{ready: make(chan struct{})}
@@ -215,7 +325,7 @@ func (c *dnsCache) resolve(ctx context.Context, server netip.AddrPort, host stri
 		go func() {
 			lookupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			addrs, err := c.query(lookupCtx, server, host)
+			addrs, err := c.ask(lookupCtx, servers, host)
 			c.mu.Lock()
 			entry.addrs, entry.err, entry.expires = addrs, err, time.Now().Add(dnsLifetime)
 			if err != nil && c.entries[key] == entry {
@@ -248,7 +358,7 @@ func resolveAll(ctx context.Context, target string, p policy) ([]netip.AddrPort,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	addrs, err := lookup.resolve(ctx, p.upstream(), host)
+	addrs, err := lookup.resolve(ctx, p.upstreams(), host)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errDNSFailed, err)
 	}

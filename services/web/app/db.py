@@ -668,27 +668,37 @@ class Database:
     # -- service logs ----------------------------------------------------------
     @staticmethod
     def add_logs(conn: Connection, source: str, rows: list[tuple[int, str]]) -> None:
-        """Store log lines of one source: (time, line) each, in the order they were written."""
+        """Store log lines of one source: (time, line) each, in the order they were written.
+        PostgreSQL text cannot hold NUL, which a crash can leave in a log file: it is dropped."""
         if rows:
             with conn.raw.cursor() as cur:
                 cur.executemany("INSERT INTO service_logs (source, ts, line) VALUES (%s, %s, %s)",
-                                [(source, int(ts), line[:4000]) for ts, line in rows])
+                                [(source, int(ts), line.replace("\x00", "")[:4000]) for ts, line in rows])
 
     def logs(self, sources: list[str], since: int | None = None, until: int | None = None,
              q: str = "", limit: int = 1000) -> list[dict[str, Any]]:
         """Stored lines, oldest first: the newest `limit` up to `until`, or with `since` and no
         `until` the first `limit` from `since` on."""
-        where, params = ["source = ANY(?)"], [list(sources)]
+        where, params = [], []
         if since is not None:
             where.append("ts >= ?"); params.append(int(since))
         if until is not None:
             where.append("ts <= ?"); params.append(int(until))
-        if q:
-            where.append("strpos(lower(line), lower(?)) > 0"); params.append(q)
         first = since is not None and until is None
-        rows = self.query(f"""SELECT source, ts, line FROM service_logs WHERE {' AND '.join(where)}
-                              ORDER BY ts {'ASC' if first else 'DESC'}, id {'ASC' if first else 'DESC'} LIMIT ?""",
-                          params + [int(limit)])
+        order = f"ORDER BY ts {'ASC' if first else 'DESC'}, id {'ASC' if first else 'DESC'} LIMIT ?"
+        if q:
+            # A search reads every line of the range anyway: one scan, in parallel.
+            where += ["source = ANY(?)", "strpos(lower(line), lower(?)) > 0"]
+            rows = self.query(f"SELECT source, ts, line FROM service_logs WHERE {' AND '.join(where)} {order}",
+                              params + [list(sources), q.replace("\x00", ""), int(limit)])
+        else:
+            # One ordered index scan per source: "source = ANY(...)" would read and sort all of them.
+            part = f"(SELECT source, ts, id, line FROM service_logs WHERE {' AND '.join(['source = ?'] + where)} {order})"
+            args = []
+            for source in sources:
+                args += [source, *params, int(limit)]
+            rows = self.query(f"SELECT source, ts, line FROM ({' UNION ALL '.join([part] * len(sources))}) u {order}",
+                              args + [int(limit)])
         return rows if first else rows[::-1]
 
     # -- rejected connection attempts ----------------------------------------

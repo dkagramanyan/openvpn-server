@@ -24,8 +24,17 @@ fi
 if [[ -z $("${DOCKER[@]}" compose ps -q openvpn) ]]; then
     "${DOCKER[@]}" compose up -d --no-deps openvpn
 fi
-"${DOCKER[@]}" compose up -d --no-deps --force-recreate --wait --wait-timeout 120 web
-"${DOCKER[@]}" compose up -d --no-deps --force-recreate --wait --wait-timeout 60 relay-policy
-"${DOCKER[@]}" compose up -d --no-deps --force-recreate --wait --wait-timeout 60 apple-relay
+# A service that does not become healthy must not leave the others stopped: the relay and its
+# policy keep working without a healthy UI.
+recreate() {
+    if ! "${DOCKER[@]}" compose up -d --no-deps --force-recreate --wait --wait-timeout "$2" "$1"; then
+        echo "$1 did not become healthy; starting the other services anyway. See: docker compose logs $1" >&2
+        "${DOCKER[@]}" compose up -d --no-deps web relay-policy apple-relay || true
+        exit 1
+    fi
+}
+recreate web 120
+recreate relay-policy 60
+recreate apple-relay 60
 "${DOCKER[@]}" compose exec -T apple-relay wget -qO- http://127.0.0.1:8446/readyz
 printf '\nRelay upgrade completed. Existing profiles remain valid; OpenVPN was not restarted.\n'
