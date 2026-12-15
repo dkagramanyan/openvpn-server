@@ -20,6 +20,18 @@ def client():
     shutil.rmtree(TMP, ignore_errors=True)
 
 
+@pytest.fixture(autouse=True)
+def relay_dns(monkeypatch):
+    """The DNS servers the relay settings checks ask: answers[server] = (rcode, addresses), or
+    None for no answer; any other server answers with a public address."""
+    from app import relay_checks
+    answers = {}
+    public = (0, ["93.184.215.14"])
+    monkeypatch.setattr(relay_checks, "ask", lambda server, name: answers.get(server, public))
+    monkeypatch.setattr(relay_checks, "system_lookup", lambda host: answers.get("system", public))
+    return answers
+
+
 # Relay API behavior, including identity lifecycle and credential boundaries.
 
 

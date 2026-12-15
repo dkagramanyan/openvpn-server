@@ -34,6 +34,8 @@ def put_network_settings(body: NetworkUpdate, user: dict[str, Any] = Authed):
     if (relay_config is not None and body.relay_settings.devices and "devices" in body.relay_settings.model_fields_set
             and not relay.get_settings(db)["devices"]):
         relay.device_self_test(db, {**relay.get_settings(db), **body.relay_settings.model_dump(exclude_unset=True)})
+    if relay_config is not None:
+        relay.check_settings(db, body.relay_settings, vpn_dns=body.dns_servers)
     if body.remote is not None:
         pki.validate_remote(body.remote.host, body.remote.ports)
     result = network.save_settings(network.NetworkSettings(**body.model_dump(exclude={"relay_settings", "remote"})))

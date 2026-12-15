@@ -441,3 +441,63 @@ def test_complete_relay_log_is_switched_from_the_ui(client, monkeypatch):
         assert sent == [True, False] and db.get_setting("relay_debug") == "0"
     finally:
         db.set_setting("relay_debug", "0")
+
+
+def test_relay_settings_that_would_cut_phones_off_are_refused(client, configured, relay_dns, monkeypatch):
+    from app import relay_services
+    saved = db.get_setting("apple_relay")
+    put = lambda body: client.put("/api/relay/settings", json=body, headers=H)
+    try:
+        # Phone DNS: the relay's DNS servers must answer the relay's own name with a public address.
+        for answer, words in (((0, ["192.168.1.10"]), "192.168.1.10"), ((0, ["198.18.0.5"]), "198.18.0.5"),
+                              ((3, []), "does not know relay.example.com")):
+            relay_dns["192.0.2.53"] = answer
+            response = put({"phone_dns": True, "dns_servers": ["192.0.2.53"]})
+            assert response.status_code == 400 and words in response.json()["detail"], response.text
+            assert db.get_setting("apple_relay") == saved
+        relay_dns["192.0.2.53"] = None                       # silent: the next one answers
+        assert put({"phone_dns": True, "dns_servers": ["192.0.2.53", "192.0.2.54"]}).status_code == 200
+        # A DNS server that stops answering later does not block an unrelated save.
+        relay_dns["192.0.2.54"] = None
+        assert put({"inactive_days": 20}).status_code == 200
+        response = put({"dns_servers": ["192.0.2.54"]})
+        assert response.status_code == 400 and "No DNS server answers" in response.json()["detail"]
+        # Phone DNS off: only whether a server answers counts.
+        relay_dns["192.0.2.55"] = (0, ["10.0.0.1"])
+        assert put({"phone_dns": False, "dns_servers": ["192.0.2.55"]}).status_code == 200
+        response = put({"phone_dns": True})
+        assert response.status_code == 400 and "10.0.0.1" in response.json()["detail"]
+        # No DNS servers: this server's resolver.
+        relay_dns["system"] = (0, ["172.16.0.9"])
+        monkeypatch.setattr(relay, "vpn_dns_servers", lambda db: [])
+        response = put({"phone_dns": True, "dns_servers": None})
+        assert response.status_code == 400 and "This server's resolver" in response.json()["detail"]
+        # The relay certificate must name the profile address, once the relay runs with one.
+        assert put({"phone_dns": False, "dns_servers": None}).status_code == 200
+        monkeypatch.setattr(relay_services, "runtime_status", lambda: {"ready": True, "tls": {"names": ["relay.example.com", "*.example.net"]}})
+        response = put({"url": "https://other.example.com:8443"})
+        assert response.status_code == 400 and "certificate is for relay.example.com" in response.json()["detail"]
+        assert put({"url": "https://relay.example.net:8443"}).status_code == 200
+        assert put({"url": "https://a.b.example.net:8443"}).status_code == 400
+    finally:
+        db.set_setting("apple_relay", saved)
+
+
+def test_network_save_checks_the_relay_with_openvpn_dns(client, configured, relay_dns, monkeypatch, tmp_path):
+    from app.settings import settings
+    monkeypatch.setattr(settings, "network_file", tmp_path / "network/settings.conf")
+    server_conf = tmp_path / "server.conf"
+    server_conf.write_text(settings.server_conf.read_text())
+    monkeypatch.setattr(settings, "server_conf", server_conf)
+    saved = db.get_setting("apple_relay")
+    try:
+        body = client.get("/api/network/settings").json()
+        body["relay"] = {**configured, "phone_dns": True, "dns_servers": None}
+        body["dns_servers"] = ["192.0.2.60"]                 # the relay follows OpenVPN's DNS
+        relay_dns["192.0.2.60"] = (0, ["192.168.0.2"])
+        before = server_conf.read_bytes()
+        response = client.put("/api/network/settings", json=body, headers=H)
+        assert response.status_code == 400 and "192.0.2.60 answers" in response.json()["detail"], response.text
+        assert server_conf.read_bytes() == before and db.get_setting("apple_relay") == saved
+    finally:
+        db.set_setting("apple_relay", saved)

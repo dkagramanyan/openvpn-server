@@ -83,6 +83,7 @@ function relayView(el) {
     const open = info.transports || {};
     const limits = info.limits;
     const running = info.ready && info.policy_ready !== false;
+    const m = info.metrics || {};
     setChildren(sub, running ? good('Running') : h('span', { class: 'bad-text' }, !info.ready ? 'Unavailable' : 'Policy unavailable'));
     summary.replaceChildren(
       tile('Relay', running ? good('Running') : h('span', { class: 'bad-text' }, !info.ready ? 'Unavailable' : 'Policy unavailable'), info.ready ? `started ${fmtDateTime(info.started_at)}` : info.message),
@@ -91,7 +92,9 @@ function relayView(el) {
         !info.tls ? 'data/relay-tls/ is empty' : `${(info.tls.names || []).join(', ')} · ${info.tls.issuer || ''} · until ${fmtDate(info.tls.not_after)}`),
       tile('Open connections', info.ready ? fmtNum(info.active.length) : '—', limits ? `limit ${fmtNum(limits.flows)} · ${fmtNum(limits.per_client)} per client` : ''),
       tile('Since the relay started', info.ready ? fmtNum(info.total || 0) : '—', `accepted · ${fmtNum(info.failed || 0)} failed · ${fmtNum(info.denied || 0)} denied`
-        + ((info.metrics || {}).udp_oversize_drops_total ? ` · ${fmtNum(info.metrics.udp_oversize_drops_total)} oversize UDP dropped` : '')));
+        + ((info.metrics || {}).udp_oversize_drops_total ? ` · ${fmtNum(info.metrics.udp_oversize_drops_total)} oversize UDP dropped` : '')),
+      // DNS over HTTPS of profiles with phone DNS: none answered while phones are connected = their lookups never arrive.
+      tile('Phone DNS', info.ready ? fmtNum(m.doh_queries_total || 0) : '—', `answered since the relay started · ${fmtNum(m.doh_denied_total || 0)} refused · ${fmtNum(m.doh_failures_total || 0)} failed`));
     active.replaceChildren(groups(true));
     events.replaceChildren(groups(false));
   }

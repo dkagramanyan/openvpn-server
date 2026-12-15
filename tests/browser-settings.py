@@ -54,6 +54,8 @@ def scenario(browser):
                 if block_save[0]:
                     route.fulfill(status=403, content_type='text/plain', body='Forbidden'); return
                 body = route.request.post_data_json
+                if (body.get('relay') or {}).get('dns_servers')==['192.0.2.66']:
+                    route.fulfill(status=400, content_type='application/json', body=json.dumps({'detail':'192.0.2.66 answers relay.example.test with 192.168.1.10, an address phones cannot reach from outside.'})); return
                 saved.append(body)
                 network.update({key:value for key,value in body.items() if key not in ('relay','remote')})
                 relay.update(body['relay'])
@@ -64,7 +66,8 @@ def scenario(browser):
                     '/api/settings':dict(remote=dict(host='example.test',remotes=[dict(proto='udp',port=21197),dict(proto='tcp',port=21196)]),listen=[dict(proto='udp',port=1197),dict(proto='tcp',port=1196)],tfa_issuer='OpenVPN',poll_interval=5,version='test'),
                     '/api/relay/settings':relay, '/api/network/settings':network,
                     '/api/xray/settings':dict(enabled=False, inbounds=[]), '/api/telegram/admins':dict(admins=[]),
-                    '/api/relay/status':dict(ready=False, message='test', events=[], active=[], clients=[], debug=False),
+                    '/api/relay/status':dict(ready=True, policy_ready=True, events=[], active=[], clients=[], debug=False,
+                        metrics=dict(doh_queries_total=12, doh_denied_total=3, doh_failures_total=1)),
                 }
                 result = data.get(path,{})
             route.fulfill(content_type='application/json',body=json.dumps(result))
@@ -128,6 +131,14 @@ def scenario(browser):
     page.get_by_role('button',name='Save',exact=True).click()
     page.get_by_text('All changes saved',exact=False).wait_for()
     assert saved[-1]['relay']['dns_servers']==['192.0.2.53'] and saved[-1]['relay']['guest_blocked'] is None
+    # A refused value: the reason is shown and nothing is saved.
+    dns.fill('192.0.2.66')
+    page.get_by_role('button',name='Save',exact=True).click()
+    page.get_by_text('an address phones cannot reach',exact=False).first.wait_for()
+    assert saved[-1]['relay']['dns_servers']==['192.0.2.53']
+    dns.fill('192.0.2.53')
+    # Phone DNS counters from the relay's status.
+    page.get_by_text('3 refused · 1 failed',exact=False).wait_for()
     # The log: stored lines, then a time range.
     page.get_by_text('relay line',exact=False).wait_for()
     page.get_by_label('From',exact=True).fill('2026-12-15T10:00')

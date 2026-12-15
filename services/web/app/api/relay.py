@@ -52,6 +52,7 @@ def save_relay_signing(body: relay_services.SigningSettings, user: dict[str, Any
 def put_relay_settings(body: relay.RelaySettings, user: dict[str, Any] = Authed):
     if body.devices and "devices" in body.model_fields_set and not relay.get_settings(db)["devices"]:
         relay.device_self_test(db, {**relay.get_settings(db), **body.model_dump(exclude_unset=True)})
+    relay.check_settings(db, body)
     config = relay.save_settings(db, body)
     event("relay_settings_changed", user)
     return config

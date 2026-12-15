@@ -19,7 +19,7 @@ from urllib.request import HTTPSHandler, ProxyHandler, build_opener
 
 from pydantic import BaseModel, Field
 
-from . import network, pki, relay_devices
+from . import network, pki, relay_checks, relay_devices
 from .pki import PkiError
 from .settings import settings
 from .relay_services import sign_profile
@@ -78,6 +78,24 @@ def validate_settings(body: RelaySettings) -> dict:
     if body.enabled and not config["url"]:
         raise PkiError("Enabling Apple relay profiles requires the relay's public HTTPS URL")
     return config
+
+
+def check_settings(db, body: RelaySettings, vpn_dns: list[str] | None = None) -> None:
+    """Refuses (PkiError) settings that would stop phones from using the relay (relay_checks).
+    vpn_dns: OpenVPN's DNS servers after this save, when the same request changes them."""
+    old = get_settings(db)
+    new = validate_settings(RelaySettings(**{**old, **body.model_dump(exclude_unset=True)}))
+    old_vpn = vpn_dns_servers(db)
+    new_vpn = old_vpn
+    if vpn_dns is not None:     # unchecked yet: network.save_settings reports a wrong value
+        new_vpn = []
+        for value in vpn_dns:
+            try:
+                new_vpn.append(str(ipaddress.ip_address(value.strip())))
+            except ValueError:
+                pass
+    relay_checks.check(old, new, old["dns_servers"] if old["dns_servers"] is not None else old_vpn,
+                       new["dns_servers"] if new["dns_servers"] is not None else new_vpn)
 
 
 def save_settings(db, body: RelaySettings) -> dict:
