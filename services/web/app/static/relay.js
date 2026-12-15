@@ -11,6 +11,17 @@ function relayView(el) {
   let info = null, loading = false, view = 'open';
   const signingSetup = relaySigningCard();
   const sub = h('span', null, 'loading…');
+  // The complete relay log: switched at once, no restart (PUT /api/relay/debug).
+  let debugBusy = false;
+  const debug = h('input', { type: 'checkbox', onChange: async () => {
+    const on = debug.checked;
+    debugBusy = true;
+    try {
+      const r = await withToast(api('/api/relay/debug', { method: 'PUT', body: { debug: on } }), on ? 'Complete log on' : 'Complete log off');
+      if (!r.applied) toast('The relay did not answer. It takes this setting when it is back.');
+    } catch (_) { debug.checked = !on; }
+    finally { debugBusy = false; }
+  } });
   // Open connections or the recent events, one at a time.
   const views = h('div', { class: 'tabs', style: 'margin:0;flex:1 1 auto' }, [['open', 'Open now'], ['recent', 'Recent']].map(([id, label]) =>
     h('button', { class: id === view ? 'active' : '', type: 'button', onClick: e => {
@@ -28,7 +39,8 @@ function relayView(el) {
       signingSetup.card,
       card('Activity', h('div', { class: 'stack', style: 'gap:12px' },
         h('div', { class: 'row', style: 'gap:12px;flex-wrap:wrap;align-items:flex-end' }, views, filter), active, events, hint)),
-      logsCard([{ label: 'relay', source: 'relay' }])));
+      logsCard([{ label: 'relay', source: 'relay' }], 'With "complete log" on, the relay also writes every DNS query of the phones and a line every 10 seconds per HTTP/3 connection, and it has no limit of lines per second. Turn it off when you are done.',
+        h('label', { class: 'check small', title: 'Every line, while you look for a problem' }, debug, 'complete log'))));
   const reason = value => (value || '').replace(/_/g, ' ');
   function table(rows, current) {
     const text = filter.value.toLowerCase();
@@ -86,7 +98,7 @@ function relayView(el) {
   async function load() {
     if (loading) return;
     loading = true;
-    try { info = await api('/api/relay/status'); draw(); } catch (e) { events.textContent = e.message; }
+    try { info = await api('/api/relay/status'); if (!debugBusy) debug.checked = !!info.debug; draw(); } catch (e) { events.textContent = e.message; }
     finally { loading = false; }
   }
   const loadSigning = signingSetup.load;

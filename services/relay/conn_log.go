@@ -11,6 +11,7 @@ import (
 	"log"
 	"math"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -42,6 +43,7 @@ type connEvent struct {
 	Duration  *int64  `json:"duration_ms,omitempty"`
 	Close     string  `json:"close,omitempty"` // peer_closed, peer_error, peer_reset, idle_timeout, ping_timeout, handshake_timeout, stateless_reset, shutdown, relay_closed, error
 	Code      *uint64 `json:"code,omitempty"`  // the error code of a peer_closed, peer_error or relay_closed QUIC connection
+	Error     string  `json:"error,omitempty"` // failed HTTP/2: why the TLS handshake did not complete
 	Flows     int64   `json:"flows,omitempty"` // finished on this connection
 	Open      int64   `json:"open,omitempty"`  // still open (at a close: cut off by it)
 	BytesUp   int64   `json:"bytes_up,omitempty"`
@@ -141,7 +143,7 @@ func (c *connLog) write(e connEvent) {
 	if second := e.Time; a.logSecond != second {
 		a.logSecond, a.logCount, a.closedLogCount, a.connLogCount = second, 0, 0, 0
 	}
-	emit := a.debug || a.connLogCount < connLogLines
+	emit := a.debug.Load() || a.connLogCount < connLogLines
 	if emit {
 		a.connLogCount++
 	} else {
@@ -251,7 +253,7 @@ func (c *connLog) accepted(qc *quic.Conn) {
 		state := qc.ConnectionState()
 		c.opening(&state.TLS, state.Used0RTT)
 		// Once a second: a line when the connection has stalled, and with
-		// RELAY_DEBUG a progress line every progressEvery.
+		// with debug on a progress line every progressEvery.
 		ticker := time.NewTicker(c.log.stallCheck)
 		defer ticker.Stop()
 		for last := time.Now(); ; {
@@ -263,7 +265,7 @@ func (c *connLog) accepted(qc *quic.Conn) {
 			event := ""
 			if now, _ := c.stall(); now > c.log.stalledAfter && c.stallLogged.CompareAndSwap(false, true) {
 				event = "stalled"
-			} else if c.log.debug && time.Since(last) >= c.log.progressEvery {
+			} else if c.log.debug.Load() && time.Since(last) >= c.log.progressEvery {
 				event, last = "progress", time.Now()
 			}
 			if event == "" {
@@ -504,5 +506,13 @@ func (c *connLog) handshakeFailed(err error) {
 	case errors.As(err, &timeout) && timeout.Timeout():
 		reason = "handshake_timeout"
 	}
-	c.closing(reason, nil, nil)
+	detail := ""
+	if err != nil {
+		// TLS errors name the alert or the fault, never bytes of the connection.
+		detail = strings.ToValidUTF8(err.Error(), "?")
+		if len(detail) > 160 {
+			detail = strings.ToValidUTF8(detail[:160], "") + "…"
+		}
+	}
+	c.closing(reason, nil, func(e *connEvent) { e.Error = detail })
 }

@@ -249,6 +249,9 @@ def test_relay_index_cache_observes_revocation_on_disk(client, configured):
         assert authorize(token).status_code == 403
     finally:
         path.write_text(original)
+        # Same inode and size, and the kernel's coarse clock can give the same times: a
+        # real revocation also changes the size, this restore may not.
+        relay._index.cache_clear()
 
 
 def test_admin_can_configure_signing_without_exposing_shared_token(client, monkeypatch):
@@ -419,3 +422,22 @@ def test_network_discovery_is_read_only_admin_only_and_uses_original_peer(client
     assert seen['proxied'] is True
     assert settings.server_conf.read_bytes() == before
     assert response.headers['cache-control'] == 'no-store'
+
+
+def test_complete_relay_log_is_switched_from_the_ui(client, monkeypatch):
+    from app import relay_services
+    sent = []
+    monkeypatch.setattr(relay_services, "runtime_status", lambda: {"ready": True, "debug": False, "active": [], "events": []})
+    monkeypatch.setattr(relay_services, "set_runtime_debug", lambda on: sent.append(on) or True)
+    try:
+        assert client.get("/api/relay/status").json()["debug"] is False
+        assert client.put("/api/relay/debug", json={"debug": True}, headers=H).json() == {"debug": True, "applied": True}
+        assert sent == [True] and db.get_setting("relay_debug") == "1"
+        # The page shows the switch, not what the relay had before the poller applies it.
+        assert client.get("/api/relay/status").json()["debug"] is True
+        assert client.put("/api/relay/debug", json={"debug": "maybe"}, headers=H).status_code == 422
+        assert client.put("/api/relay/debug", json={"debug": True}).status_code in (401, 403)   # no CSRF header
+        assert client.put("/api/relay/debug", json={"debug": False}, headers=H).json()["debug"] is False
+        assert sent == [True, False] and db.get_setting("relay_debug") == "0"
+    finally:
+        db.set_setting("relay_debug", "0")

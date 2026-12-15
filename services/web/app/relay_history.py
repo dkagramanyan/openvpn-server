@@ -210,6 +210,9 @@ class RelayCollector(threading.Thread):
         if not status.get('ready'):
             self._live([], False)
             return
+        # The Relay page's switch, also after a relay restart (a new relay starts with debug off).
+        if 'debug' in status and status['debug'] != relay_services.debug_wanted(self.db):
+            relay_services.set_runtime_debug(not status['debug'])
         instance = status.get('instance')
         fresh = instance != self._instance
         if fresh:

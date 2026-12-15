@@ -110,7 +110,7 @@ func TestMethodDiagnosticsAndProxyStatusDoNotLogRequestSecrets(t *testing.T) {
 	a := newActivity("http2")
 	s := &relayServer{activity: a}
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest("GET", "https://relay.example/?private-query-secret", nil)
+	r := httptest.NewRequest("GET", "https://relay.example/probe/abcdefghi-private-path-secret?private-query-secret", nil)
 	r.Header.Set("Authorization", "Bearer private-header-secret")
 	s.ServeHTTP(w, r)
 	if w.Code != 405 || !strings.Contains(w.Header().Get("Proxy-Status"), "http_request_error") {
@@ -121,7 +121,7 @@ func TestMethodDiagnosticsAndProxyStatusDoNotLogRequestSecrets(t *testing.T) {
 	if strings.Contains(string(data), "private-") {
 		t.Fatal("request secrets in diagnostic output")
 	}
-	if state.Events[0].Method != "GET" || state.Events[0].Status != 405 {
+	if state.Events[0].Method != "GET" || state.Events[0].Status != 405 || state.Events[0].Path != "/probe/abcdefghi" {
 		t.Fatal("request result not recorded")
 	}
 }

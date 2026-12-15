@@ -28,6 +28,7 @@ def scenario(browser):
     network = copy.deepcopy(BASE_NETWORK)
     relay = dict(enabled=True, url='https://example.test:9444', transport='http2')
     block_save = [False]
+    debug_puts = []
     def handle(route):
         path = urlsplit(route.request.url).path
         method = route.request.method
@@ -39,6 +40,10 @@ def scenario(browser):
             if path == '/api/logs':
                 log_queries.append(urlsplit(route.request.url).query)
                 route.fulfill(content_type='application/json', body=json.dumps([dict(source='relay', ts=1765800000, line='relay line')]))
+                return
+            if path == '/api/relay/debug' and method == 'PUT':
+                debug_puts.append(route.request.post_data_json)
+                route.fulfill(content_type='application/json', body=json.dumps({**debug_puts[-1], 'applied': True}))
                 return
             if path == '/api/network/discovery':
                 result = dict(server_ipv4='192.0.2.20', gateway_ipv4='192.0.2.10', website_ipv4s=['192.0.2.10'],
@@ -59,7 +64,7 @@ def scenario(browser):
                     '/api/settings':dict(remote=dict(host='example.test',remotes=[dict(proto='udp',port=21197),dict(proto='tcp',port=21196)]),listen=[dict(proto='udp',port=1197),dict(proto='tcp',port=1196)],tfa_issuer='OpenVPN',poll_interval=5,version='test'),
                     '/api/relay/settings':relay, '/api/network/settings':network,
                     '/api/xray/settings':dict(enabled=False, inbounds=[]), '/api/telegram/admins':dict(admins=[]),
-                    '/api/relay/status':dict(ready=False, message='test', events=[], active=[], clients=[]),
+                    '/api/relay/status':dict(ready=False, message='test', events=[], active=[], clients=[], debug=False),
                 }
                 result = data.get(path,{})
             route.fulfill(content_type='application/json',body=json.dumps(result))
@@ -128,6 +133,12 @@ def scenario(browser):
     page.get_by_label('From',exact=True).fill('2026-12-15T10:00')
     page.get_by_role('button',name='Newest',exact=True).wait_for()
     assert any('since=' in q and 'source=relay' in q for q in log_queries), log_queries
+    # The complete log: one click, one PUT, no restart.
+    complete = page.get_by_label('complete log',exact=True)
+    assert not complete.is_checked()
+    complete.check()
+    page.get_by_text('Complete log on',exact=True).wait_for()
+    assert debug_puts==[{'debug':True}] and complete.is_checked()
     assert calls.count(('POST','/api/network/discovery'))==detections   # none on this page
     assert page.locator('.nav a.active').inner_text().strip()=='Relay'
     page.screenshot(path=os.path.join(SHOTS,'relay-desktop.png'),full_page=True)

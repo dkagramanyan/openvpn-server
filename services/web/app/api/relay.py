@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter
+from pydantic import BaseModel
 
 from .. import relay, relay_history, relay_services
 from ..core import db
@@ -20,7 +21,19 @@ def get_relay_settings(user: dict[str, Any] = Authed):
 @router.get("/api/relay/status")
 def relay_status(user: dict[str, Any] = Authed):
     return {**relay_services.runtime_status(), "sessions": relay_history.sessions(db),
-            "session_idle_seconds": relay_history.IDLE_SECONDS}
+            "session_idle_seconds": relay_history.IDLE_SECONDS, "debug": relay_services.debug_wanted(db)}
+
+
+class RelayDebug(BaseModel):
+    debug: bool
+
+
+@router.put("/api/relay/debug", dependencies=[Csrf])
+def put_relay_debug(body: RelayDebug, user: dict[str, Any] = Authed):
+    """The complete relay log on or off, at once and without a restart."""
+    db.set_setting("relay_debug", "1" if body.debug else "0")
+    event("relay_debug_changed", user, detail="on" if body.debug else "off")
+    return {"debug": body.debug, "applied": relay_services.set_runtime_debug(body.debug)}
 
 
 @router.get("/api/relay/signing")

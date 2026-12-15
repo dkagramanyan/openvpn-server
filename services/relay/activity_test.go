@@ -97,3 +97,48 @@ func TestClosedFlowLogLinesAreCapped(t *testing.T) {
 		t.Fatalf("the UI ring lost events: %d", len(state.Events))
 	}
 }
+
+// The web UI turns the complete log on and off while the relay runs; /status says which.
+func TestDebugIsSwitchedWithoutARestart(t *testing.T) {
+	a := newActivity("http2")
+	post := func(contentType, body string) int {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "/debug", strings.NewReader(body))
+		if contentType != "" {
+			r.Header.Set("Content-Type", contentType)
+		}
+		a.ServeHTTP(w, r)
+		return w.Code
+	}
+	status := func() any {
+		w := httptest.NewRecorder()
+		a.ServeHTTP(w, httptest.NewRequest("GET", "/status", nil))
+		var body map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body["debug"]
+	}
+	if status() != false {
+		t.Fatal("debug is on at start")
+	}
+	if code := post("application/json", `{"debug": true}`); code != 200 || !a.debug.Load() || status() != true {
+		t.Fatalf("debug not on: %d", code)
+	}
+	// A form (what any web page can post to loopback), a GET or a body without the field change nothing.
+	for _, refused := range []struct{ contentType, body string }{
+		{"application/x-www-form-urlencoded", "debug=false"}, {"text/plain", `{"debug": false}`}, {"application/json", `{}`}, {"application/json", `nonsense`},
+	} {
+		if code := post(refused.contentType, refused.body); code < 400 || !a.debug.Load() {
+			t.Fatalf("%q %q: %d, debug %v", refused.contentType, refused.body, code, a.debug.Load())
+		}
+	}
+	w := httptest.NewRecorder()
+	a.ServeHTTP(w, httptest.NewRequest("GET", "/debug", nil))
+	if w.Code < 400 || !a.debug.Load() {
+		t.Fatal("GET changed debug")
+	}
+	if post("application/json", `{"debug": false}`) != 200 || a.debug.Load() {
+		t.Fatal("debug not off")
+	}
+}

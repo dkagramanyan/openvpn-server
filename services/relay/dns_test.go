@@ -292,7 +292,7 @@ func TestDNSOverHTTPS(t *testing.T) {
 	var logs syncBuffer
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
-	fx := newRelayFixture(t, func(s *relayServer) { s.activity.debug = true })
+	fx := newRelayFixture(t, func(s *relayServer) { s.activity.debug.Store(true) })
 	fx.allow(false, "full")
 	id := uint16(0)
 	for _, path := range []string{"h2", "h3"} {
@@ -340,6 +340,13 @@ func TestDNSOverHTTPS(t *testing.T) {
 		t.Fatalf("DNS queries are in the activity log: %+v", events)
 	}
 	out := logs.String()
+	// Refusals too, with debug on: a wrong credential, a broken message, no resolver.
+	for _, refused := range []string{`relay doh refused status=403 reason="Relay access denied"`, `relay doh refused status=400 reason="Invalid DNS message"`,
+		`relay doh refused status=502 reason="DNS unavailable"`} {
+		if !strings.Contains(out, refused) {
+			t.Fatalf("no %q in the log:\n%s", refused, out)
+		}
+	}
 	if !strings.Contains(out, "relay doh client=full name=i.instagram.com. type=TypeA rcode=0") || strings.Contains(out, "secret") {
 		t.Fatalf("log:\n%s", out)
 	}

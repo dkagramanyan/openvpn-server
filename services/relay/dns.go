@@ -101,6 +101,9 @@ func (s *relayServer) serveDNS(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	fail := func(status int, counter, message string) {
 		s.metrics.observe(counter, time.Time{})
+		if s.activity != nil && s.activity.debug.Load() {
+			log.Printf("relay doh refused status=%d reason=%q remote=%s", status, message, r.RemoteAddr)
+		}
 		w.Header().Set("Cache-Control", "no-store")
 		http.Error(w, message, status)
 	}
@@ -160,7 +163,7 @@ func (s *relayServer) serveDNS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.metrics.observe("doh_queries", started)
-	if s.activity != nil && s.activity.debug {
+	if s.activity != nil && s.activity.debug.Load() {
 		log.Printf("relay doh client=%s name=%s type=%s rcode=%d ms=%d", p.Client, question.Name.String(), question.Type.String(), answer[3]&0x0f, time.Since(started).Milliseconds())
 	}
 	w.Header().Set("Content-Type", "application/dns-message")

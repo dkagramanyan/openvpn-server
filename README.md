@@ -320,10 +320,12 @@ versions, the relay's counters, the relay's log for that long and the host's
 network facts. It has no secrets, but it has client names, destinations and
 client addresses.
 
-For a complete log, set `APPLE_RELAY_DEBUG=1` in `.env` and
-run `docker compose up -d apple-relay`. The log then has no cap on lines per
-second. It also gets a progress line for every open HTTP/3 connection every
-10 s. The log has two kinds of JSON lines:
+For a complete log, turn on **complete log** in the Logs card of the Relay
+page. It takes effect at once, with no restart, and stays on after a relay
+restart until you turn it off. The log then has no cap on lines per second.
+It also gets a progress line for every open HTTP/3 connection every 10 s, and
+a line for every DNS-over-HTTPS query of the phones, refused ones too. The
+log has two kinds of JSON lines:
 
 * `relay {...}`: one line per finished flow. Beyond target, reason and byte
   counts, it has these fields:
@@ -356,11 +358,12 @@ second. It also gets a progress line for every open HTTP/3 connection every
     `sent` / `lost` / `lost_pct`, `mtu` and `cwnd`. For QUIC it also has
     `mtu_changes`, `congestion`, `pto`, `paths`, and `sent_large` /
     `lost_large`: the packets above 1252 bytes among those sent and lost.
-  * `failed`: a handshake that did not complete.
+  * `failed`: a handshake that did not complete. For HTTP/2, `error` says
+    what TLS reported.
   * `path`: the client's address changed.
   * `stalled` (QUIC): what was sent has no acknowledgement for over 3 s. On
     later lines, `stall_ms` is the longest such time.
-  * `progress`, with `APPLE_RELAY_DEBUG`.
+  * `progress`, with the complete log on.
 
 How to read it:
 

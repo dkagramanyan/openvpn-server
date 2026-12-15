@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -118,6 +119,9 @@ func serveHTTP2Context(ctx context.Context, listener net.Listener, handler http.
 					// The handshake runs here, not in Accept: a slow client holds only its own slot.
 					_ = tc.SetDeadline(time.Now().Add(10 * time.Second))
 					if err := tc.HandshakeContext(ctx); err != nil || tc.ConnectionState().NegotiatedProtocol != "h2" {
+						if err == nil {
+							err = fmt.Errorf("ALPN %q, not h2", tc.ConnectionState().NegotiatedProtocol)
+						}
 						entry.handshakeFailed(err)
 						return
 					}

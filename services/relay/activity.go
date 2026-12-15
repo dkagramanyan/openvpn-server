@@ -48,10 +48,10 @@ type activityLog struct {
 	closedLogCount  int
 	connLogCount    int
 	logsSuppressed  uint64
-	debug           bool // RELAY_DEBUG: no cap on log lines, progress lines (diagnostics.go)
+	debug           atomic.Bool // set from the UI (POST /debug): no cap on log lines, progress lines (diagnostics.go)
 	connSequence    uint64
 	// A stalled QUIC connection is looked for every stallCheck and is one after
-	// stalledAfter; RELAY_DEBUG: a progress line per connection every progressEvery.
+	// stalledAfter; with debug on, a progress line per connection every progressEvery.
 	stallCheck, stalledAfter, progressEvery time.Duration
 }
 
@@ -69,6 +69,7 @@ type flowEvent struct {
 	Protocol      string `json:"protocol"`
 	Transport     string `json:"transport,omitempty"` // http2 or http3
 	Target        string `json:"target"`
+	Path          string `json:"path,omitempty"`    // not a CONNECT: the start of the path (a path may carry a credential)
 	Address       string `json:"address,omitempty"` // the numeric destination dialled (ip:port)
 	Reason        string `json:"reason"`
 	DenyReason    string `json:"deny_reason,omitempty"` // authorization_denied: why the policy refused the credential
@@ -228,7 +229,7 @@ func (a *activityLog) record(e flowEvent) {
 	if e.Kind == "closed" {
 		count, limit = &a.closedLogCount, closedLogLines
 	}
-	if emit && !a.debug && *count >= limit {
+	if emit && !a.debug.Load() && *count >= limit {
 		a.logsSuppressed++
 		emit = false
 	}
@@ -326,6 +327,10 @@ func (f *flowLog) finish() {
 func (a *activityLog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Path == "/debug" {
+		a.serveDebug(w, r)
+		return
+	}
 	if r.Method != http.MethodGet || (r.URL.Path != "/status" && r.URL.Path != "/healthz" && r.URL.Path != "/readyz" && r.URL.Path != "/metrics" && r.URL.Path != "/log") {
 		http.Error(w, "Not found", 404)
 		return
@@ -409,7 +414,31 @@ func (a *activityLog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		certificate = a.certificate()
 	}
 	json.NewEncoder(w).Encode(map[string]any{"ready": true, "transport": a.transport, "transports": transports, "addresses": a.addresses, "tls": certificate, "started_at": a.started,
-		"total": total, "denied": denied, "failed": failed, "logs_suppressed": suppressed, "clients": clients, "active": active, "events": events, "sessions": sessionSnapshot(sessions, active, time.Now().Unix()), "session_idle_seconds": relaySessionIdleSeconds, "instance": a.instance, "policy_ready": policyReady, "limits": a.limits, "metrics": a.runtime.snapshot()})
+		"total": total, "denied": denied, "failed": failed, "logs_suppressed": suppressed, "clients": clients, "active": active, "events": events, "sessions": sessionSnapshot(sessions, active, time.Now().Unix()), "session_idle_seconds": relaySessionIdleSeconds, "instance": a.instance, "policy_ready": policyReady, "limits": a.limits, "metrics": a.runtime.snapshot(), "debug": a.debug.Load()})
+}
+
+// serveDebug: POST {"debug": true|false} turns the complete log on or off while the relay
+// runs (the web UI's switch). JSON only: a form a web page could post here is refused.
+func (a *activityLog) serveDebug(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Debug *bool `json:"debug"`
+	}
+	if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
+		http.Error(w, "POST application/json required", 405)
+		return
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256)).Decode(&body); err != nil || body.Debug == nil {
+		http.Error(w, `{"debug": true|false} required`, 400)
+		return
+	}
+	if a.debug.Swap(*body.Debug) != *body.Debug {
+		if *body.Debug {
+			log.Print("relay debug on: log lines are not capped")
+		} else {
+			log.Print("relay debug off")
+		}
+	}
+	json.NewEncoder(w).Encode(map[string]bool{"debug": *body.Debug})
 }
 
 func (a *activityLog) listen(address string) (*http.Server, error) {

@@ -1,6 +1,24 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 5.7.0 - 2026-12-15
+
+Nothing changes in the database. The relay and web images are rebuilt, so the
+relay restarts once. Installed profiles do not change. `APPLE_RELAY_DEBUG` is
+no longer read: remove it from `.env`.
+
+* **Complete relay log from the UI**: a "complete log" switch in the Logs card
+  of the Relay page. It takes effect at once, with no restart, and the UI
+  applies it again when the relay restarts. With it on, the relay logs every
+  line (no cap per second), a progress line per HTTP/3 connection every
+  10 s and every DNS-over-HTTPS query of the phones. Refused and failed
+  queries now get a line too: before, they only counted.
+* **Requests other than CONNECT** (a `GET` to the relay, for example): their
+  refusal line has `path`, the first 16 characters of the path. Before, the
+  path was logged only with `APPLE_RELAY_DEBUG`.
+* **A failed HTTP/2 handshake** has `error`: what TLS said, for example
+  `remote error: tls: bad certificate`. Before, it was only `"close":"error"`.
+
 ## 5.6.1 - 2026-12-15
 
 Nothing changes in `.env` or the database. The OpenVPN, relay, web and

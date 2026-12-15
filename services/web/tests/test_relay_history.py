@@ -106,3 +106,27 @@ def test_live_relay_clients_count_their_devices(monkeypatch):
     seen = []
     relay_history.RelayCollector(db, lambda clients, ready: seen.append(clients)).poll()
     assert seen[-1][0]['client'] == 'alice' and seen[-1][0]['devices'] == 2
+
+
+def test_the_poller_applies_the_complete_log_switch_after_a_relay_restart(monkeypatch):
+    from app import relay_services
+    db = Database()
+    status = {**sample(), 'events': [], 'clients': [], 'debug': False}
+    monkeypatch.setattr(relay_services, 'runtime_status', lambda since=0: status)
+    sent = []
+    monkeypatch.setattr(relay_services, 'set_runtime_debug', lambda on: sent.append(on) or True)
+    collector = relay_history.RelayCollector(db)
+    collector.poll()
+    assert sent == []                       # off and off
+    db.set_setting('relay_debug', '1')
+    collector.poll()
+    assert sent == [True]
+    status['debug'] = True
+    collector.poll()
+    assert sent == [True]                   # applied: nothing more to send
+    status.update(sample('reboot:1', 1020, 1030), debug=False)   # a new relay starts with it off
+    collector.poll()
+    assert sent == [True, True]
+    del status['debug']                     # an older relay: no switch to apply
+    collector.poll()
+    assert sent == [True, True]

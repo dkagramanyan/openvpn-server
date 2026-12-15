@@ -7,8 +7,8 @@
 # the log holds client names, destinations and client addresses, so the file
 # is for the owner, not for a public place.
 #
-# For a complete log set APPLE_RELAY_DEBUG=1 in .env and recreate the relay
-# (docker compose up -d apple-relay) before reproducing the problem.
+# For a complete log turn on "complete log" in the Logs card of the Relay page
+# before reproducing the problem (no restart).
 cd "$(dirname "$0")/.." || exit 1
 DOCKER=docker
 if [ "${1:-}" = --sudo-docker ]; then DOCKER="sudo docker"; shift; fi

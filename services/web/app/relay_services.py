@@ -143,6 +143,23 @@ def runtime_status(client=None, since=None):
         return {"ready": False, "message": "Relay backend is unreachable on this host", "events": [], "active": [], "clients": []}
 
 
+def debug_wanted(db) -> bool:
+    """The Relay page's "Complete log" switch (setting relay_debug)."""
+    return db.get_setting("relay_debug") == "1"
+
+
+def set_runtime_debug(on: bool) -> bool:
+    """Turn the relay's complete log on or off now; False when the relay does not answer
+    (then the status poller applies the switch once it is back)."""
+    request = Request("http://127.0.0.1:8446/debug", data=json.dumps({"debug": bool(on)}).encode(),
+                      headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with build_opener(ProxyHandler({})).open(request, timeout=2) as response:
+            return json.loads(response.read(256)).get("debug") is bool(on)
+    except (OSError, ValueError, URLError, AttributeError):
+        return False
+
+
 def runtime_log(after: int) -> dict:
     """The relay's log lines numbered above `after` that it still holds (1000 at most), oldest
     first: {"instance", "next", "lines": [{"seq", "ts", "line"}]}."""

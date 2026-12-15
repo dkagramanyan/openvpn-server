@@ -514,14 +514,15 @@ func connLines(t *testing.T, logs *syncBuffer, match func(connEvent) bool) connE
 
 // Every connection of a client gets a line when it opens and one when it
 // closes, with the reason and the path's numbers; a handshake that fails gets
-// one; a change of the client's address is noticed; RELAY_DEBUG adds progress.
+// one; a change of the client's address is noticed; debug adds progress.
 func TestConnectionLines(t *testing.T) {
 	var logs syncBuffer
 	previous := log.Writer()
 	log.SetOutput(&logs)
 	defer log.SetOutput(previous)
 	fx := newRelayFixture(t, func(s *relayServer) {
-		s.h3Idle, s.activity.debug = 1500*time.Millisecond, true
+		s.h3Idle = 1500 * time.Millisecond
+		s.activity.debug.Store(true)
 		s.activity.progressEvery, s.activity.stallCheck = 100*time.Millisecond, 50*time.Millisecond
 	})
 	fx.allow(false, "full")
@@ -622,7 +623,9 @@ func TestConnectionLines(t *testing.T) {
 		}
 		conn.Write([]byte("GET / HTTP/1.1\r\n\r\n"))
 		defer conn.Close()
-		if failed := connLines(t, &logs, func(e connEvent) bool { return e.Event == "failed" && e.Transport == "http2" }); failed.Close != "error" {
+		// Why, from TLS itself: no byte of what the client sent.
+		if failed := connLines(t, &logs, func(e connEvent) bool { return e.Event == "failed" && e.Transport == "http2" }); failed.Close != "error" ||
+			!strings.Contains(failed.Error, "tls:") || strings.Contains(failed.Error, "HTTP/1.1") {
 			t.Errorf("failed: %+v", failed)
 		}
 	})
@@ -647,7 +650,7 @@ func (fx *relayFixture) finishedActive(target string) flowEvent {
 	return flowEvent{}
 }
 
-// Lines per second are capped for connections as for flows; RELAY_DEBUG lifts
+// Lines per second are capped for connections as for flows; debug lifts
 // both caps.
 func TestDebugLiftsTheLogCaps(t *testing.T) {
 	var logs syncBuffer
@@ -673,7 +676,7 @@ func TestDebugLiftsTheLogCaps(t *testing.T) {
 		t.Fatalf("capped: %d flow lines, %d connection lines, %d suppressed", flows, conns, a.logsSuppressed)
 	}
 	a = newActivity("http2")
-	a.debug = true
+	a.debug.Store(true)
 	if flows, conns := burst(a); flows != 400 || conns != 800 || a.logsSuppressed != 0 {
 		t.Fatalf("debug: %d flow lines, %d connection lines", flows, conns)
 	}
@@ -750,7 +753,7 @@ func TestQUICPathThatDropsLargePackets(t *testing.T) {
 	const megabyte = 1 << 20
 	open := func(configure func(*relayServer), limit int64) (*relayFixture, *udpForward, *phone, error) {
 		fx := newRelayFixture(t, func(s *relayServer) {
-			s.activity.debug = true
+			s.activity.debug.Store(true)
 			s.activity.progressEvery, s.activity.stallCheck, s.activity.stalledAfter = 200*time.Millisecond, 100*time.Millisecond, 500*time.Millisecond
 			if configure != nil {
 				configure(s)

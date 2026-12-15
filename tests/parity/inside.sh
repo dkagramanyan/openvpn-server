@@ -86,8 +86,6 @@ say "Start the service"
 # server, the one the VPN pushes to its clients.
 sed -i "s/1\.1\.1\.1/$DNS/g" data/server.conf
 printf 'OPENVPN_ADMIN_PASSWORD=e2e-password\nOVPN_PUBLIC_HOST=%s\n' "$NET.1" > .env
-# The mobile-path comparison reads every flow's line in the relay's log.
-[ -z "${PARITY_MOBILE:-}" ] || echo APPLE_RELAY_DEBUG=1 >> .env
 # PARITY_RELAY_ENV="APPLE_RELAY_QUIC_MAX_PACKET=1280 ...": more settings for the relay.
 for setting in ${PARITY_RELAY_ENV:-}; do echo "$setting" >> .env; done
 docker run --rm -v $WORK:/etc/openvpn --entrypoint python access-web:local /etc/openvpn/scripts/setup-env.py
@@ -115,11 +113,14 @@ api create fiona
 api create gina guest
 api profile fiona > $OUT/fiona.ovpn
 api profile gina > $OUT/gina.ovpn
-docker exec -i access-web python - "$RELAY_URL" > $OUT/tokens <<'PYCODE'
-import json, secrets, sys
+docker exec -i -e PARITY_MOBILE="${PARITY_MOBILE:-}" access-web python - "$RELAY_URL" > $OUT/tokens <<'PYCODE'
+import json, os, secrets, sys
 from app.core import db
-from app import relay
+from app import relay, relay_services
 relay.save_settings(db, relay.RelaySettings(enabled=True, url=sys.argv[1]))
+if os.environ.get("PARITY_MOBILE"):     # the mobile-path comparison reads every flow's line in the relay's log
+    db.set_setting("relay_debug", "1")
+    assert relay_services.set_runtime_debug(True), "the relay did not take the complete log"
 for name in ("fiona", "gina"):      # what downloading a relay profile stores (relay.profile)
     grant = {"serial": relay.eligible(name)["serial"], "secret": secrets.token_urlsafe(32)}
     db.set_setting("relay_client:" + name, json.dumps(grant))

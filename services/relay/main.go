@@ -115,9 +115,9 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	connFrom(r.Context()).flow(flow, r.RemoteAddr)
 	if r.Method != http.MethodConnect {
-		if s.activity != nil && s.activity.debug {
-			// What a device asks besides CONNECT; the start of the path only (a path may carry a credential).
-			log.Printf("relay request method=%s host=%s path=%.16q query=%t", r.Method, r.Host, r.URL.Path, r.URL.RawQuery != "")
+		if flow != nil {
+			// What a device asks besides CONNECT, in the refusal's line (capped per second as all are).
+			flow.event.Path = strings.ToValidUTF8(r.URL.Path[:min(len(r.URL.Path), 16)], "")
 		}
 		w.Header().Set("Allow", "CONNECT")
 		reject(w, r, 405, "unsupported_method", "CONNECT required", "http_request_error")
@@ -500,12 +500,6 @@ func main() {
 	defer stop()
 	handler.activity = newActivity(mode)
 	handler.activity.runtime = handler.metrics
-	// A complete capture for debugging: every flow and connection line (no cap
-	// per second) and a progress line per open QUIC connection.
-	if value := os.Getenv("RELAY_DEBUG"); value != "" && value != "0" && value != "off" {
-		handler.activity.debug = true
-		log.Print("RELAY_DEBUG: log lines are not capped")
-	}
 	handler.activity.limits = map[string]int{"flows": maximum, "per_client": perClient, "auth_checks": authChecks, "h2_connections": h2Connections, "h2_streams": h2Streams}
 	// Ready = the policy answers AND a client listener is open. /readyz
 	// opens before the listeners, and waitForPolicy polls only once a second,

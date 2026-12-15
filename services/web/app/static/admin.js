@@ -949,9 +949,9 @@ function sessionsView(el) {
 /* --------------------------------------------------------------- server */
 // "1197/udp, 1196/tcp" for a list of {port, proto}.
 // The stored log lines of one or more sources (GET /api/logs), newest at the bottom, with a time
-// range, a search and a download. A source with `url` instead of `source` is a file read now
+// range, a search and a download; actions: more controls in the card header. A source with `url` instead of `source` is a file read now
 // (the OpenVPN status file): no filters.
-function logsCard(sources, note) {
+function logsCard(sources, note, ...actions) {
   const pre = h('pre', { class: 'log mono' });
   const tabs = h('div', { class: 'tabs' });
   const foot = h('p', { class: 'small muted', style: 'margin:0' });
@@ -1006,7 +1006,7 @@ function logsCard(sources, note) {
   }
   for (const s of sources) tabs.append(h('button', { class: s === source ? 'active' : '', onClick: e => { source = s; tabs.querySelectorAll('button').forEach(b => b.classList.toggle('active', b === e.currentTarget)); load(); } }, s.label));
   load(); every(10000, () => { if (auto.checked && !to.value) load(); });
-  return card('Logs', h('div', { class: 'stack', style: 'gap:10px' }, sources.length > 1 ? tabs : null, tools, pre, foot),
+  return card('Logs', h('div', { class: 'stack', style: 'gap:10px' }, sources.length > 1 ? tabs : null, tools, pre, foot), ...actions,
     h('label', { class: 'check small', title: 'Read new lines every 10 seconds (not while a "to" time is set)' }, auto, 'auto-refresh'), h('button', { class: 'btn sm', onClick: load, 'aria-label': 'Refresh the log' }, icon('refresh')));
 }
 function socks(list, sorted) { const s = list.map(x => `${x.port}/${x.proto}`); return (sorted ? s.sort() : s).join(', '); }
