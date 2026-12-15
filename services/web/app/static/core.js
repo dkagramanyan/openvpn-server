@@ -216,7 +216,6 @@ function onlineClients(live) {
   for (const c of (live && live.relay) || []) map.set(c.client, { vpn: (map.get(c.client) || {}).vpn || false, relay: true });
   return map;
 }
-function viaLabel(via) { return via.vpn && via.relay ? 'OpenVPN + relay' : via.relay ? 'relay' : 'OpenVPN'; }
 
 function applyTheme() {
   const t = localStorage.getItem('theme') || 'system';
@@ -376,16 +375,6 @@ function warnings(list, cls) {
   if (!list || !list.length) return null;
   return h('div', { class: 'warnings' }, list.map(w => h('div', { class: 'warn ' + (cls || '') }, icon('warn'), h('span', null, w))));
 }
-function stateBadge(c) {
-  if (c.online) {
-    const via = c.online_via || ['vpn'];
-    const names = { vpn: 'VPN', relay: 'relay', xray: 'Xray' };
-    return h('span', { class: 'badge online', title: 'Connected now over ' + via.map(k => k === 'vpn' ? 'OpenVPN' : names[k]).join(' + ') },
-      'online', h('span', { class: 'via' }, via.map(k => names[k]).join(' + ')));
-  }
-  if (c.state === 'valid' && c.days_left !== null && c.days_left < 30) return h('span', { class: 'badge expiring' }, 'expiring');
-  return h('span', { class: 'badge ' + c.state }, c.state);
-}
 
 /* --------------------------------------------------------------- charts */
 function niceTicks(max, count) {
@@ -466,15 +455,6 @@ function lineChart(container, opts) {
   if (window.ResizeObserver) { let t; new ResizeObserver(() => { clearTimeout(t); t = setTimeout(() => { if (!chart.table) chart.draw(); }, 80); }).observe(container); }
   chart.draw();
   return chart;
-}
-function sparkline(values) {
-  const n = values.length, W = 120, H = 28;
-  if (n < 2) return svg('svg', { viewBox: `0 0 ${W} ${H}` });
-  const max = Math.max(1, ...values);
-  const pts = values.map((v, i) => `${(i / (n - 1) * W).toFixed(1)},${(H - 2 - (v / max) * (H - 4)).toFixed(1)}`);
-  return svg('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' },
-    svg('path', { d: `M0,${H} L${pts.join(' L')} L${W},${H} Z`, fill: 'var(--series-1-wash)' }),
-    svg('path', { d: 'M' + pts.join(' L'), fill: 'none', stroke: 'var(--series-1)', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round' }));
 }
 function bars(rows, opts) {
   opts = opts || {};

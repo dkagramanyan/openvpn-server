@@ -5,7 +5,7 @@ import time
 
 from app.core import db
 
-from .env import TMP, H, issue
+from .env import TMP, issue
 
 
 def stamp(ts):

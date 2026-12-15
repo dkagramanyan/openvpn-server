@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Run UI tests with the production PostgreSQL client/runtime in isolated Docker."""
-import os
 from pathlib import Path
 import secrets
 import subprocess

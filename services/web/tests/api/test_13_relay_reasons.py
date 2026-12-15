@@ -2,7 +2,7 @@
 from app import relay, relay_history
 from app.core import db
 
-from .env import H, download
+from .env import H, download, authorize
 
 
 def test_check_names_the_reason_and_only_a_known_client(client, configured):
@@ -22,7 +22,7 @@ def test_check_names_the_reason_and_only_a_known_client(client, configured):
     assert client.put("/api/relay/settings", json={"enabled": False}, headers=H).status_code == 200
     assert relay.check(db, token) == (None, "relay_off", "alice")
     assert relay.authorize(db, token) is None
-    response = client.post("/api/relay/authorize", headers={"Authorization": token})
+    response = authorize(token)
     assert response.status_code == 403
     assert response.json() == {"detail": "Relay access denied", "reason": "relay_off", "client": "alice"}
 

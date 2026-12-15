@@ -14,7 +14,6 @@
 .DS_Store
 .env
 config/management.pw
-services/openvpn/bin/oath-orig.sh
 __pycache__/
 services/web/.pytest_cache/
 backups/

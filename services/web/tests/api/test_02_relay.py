@@ -9,7 +9,7 @@ from app import pki, relay
 from app.core import db
 from app.main import app
 
-from .env import H, download
+from .env import H, download, authorize
 
 
 def test_profile_and_revoke(client, configured):
@@ -21,9 +21,9 @@ def test_profile_and_revoke(client, configured):
     assert "HTTP3RelayURL" not in payload["Relays"][0]
     assert download(client) == (profile, token)  # repeat downloads don't break installed profiles
     auth = {"Authorization": token}
-    assert client.post("/api/relay/authorize", headers=auth).json()["allowed_cidrs"] == ["0.0.0.0/0", "::/0"]
+    assert authorize(auth["Authorization"]).json()["allowed_cidrs"] == ["0.0.0.0/0", "::/0"]
     assert client.delete("/api/clients/alice/relay", headers=H).status_code == 200
-    assert client.post("/api/relay/authorize", headers=auth).status_code == 403
+    assert authorize(auth["Authorization"]).status_code == 403
     assert download(client)[1] != token
     updated = {**configured, "url": "https://new-relay.example.com:8443"}
     assert client.put("/api/relay/settings", json=updated, headers=H).status_code == 200
@@ -34,7 +34,7 @@ def test_full_access_relay_routes_internet_and_lan(client, configured):
     profile, token = download(client)
     assert profile["PayloadContent"][0]["MatchDomains"] == []
     assert "Internet and LAN" in profile["PayloadDescription"]
-    policy = client.post("/api/relay/authorize", headers={"Authorization": token}).json()
+    policy = authorize(token).json()
     assert policy == {"client": "alice", "guest": False, "allowed_cidrs": ["0.0.0.0/0", "::/0"],
                       "blocked_cidrs": [], "url": configured["url"], "dns_servers": relay.vpn_dns_servers(db),
                       "credential_id": hashlib.sha256(token.removeprefix("Bearer ").partition(":")[2].encode()).hexdigest()}
@@ -97,9 +97,9 @@ def test_auth_and_csrf(client, configured):
     assert client.post("/api/clients/alice/relay.mobileconfig").status_code == 403
     assert client.put("/api/relay/settings", json=configured).status_code == 403
     assert client.delete("/api/clients/alice/relay").status_code == 403
-    assert client.post("/api/relay/authorize").status_code == 403  # admin cookie is insufficient
+    assert authorize().status_code == 403  # no credential
     _, token = download(client)
-    assert client.post("/api/relay/authorize", headers={"Authorization": token + "x"}).status_code == 403
+    assert authorize(token + "x").status_code == 403
 
 
 @pytest.mark.parametrize("change", ["expired", "revoked", "renewed", "missing", "disabled"])
@@ -120,7 +120,7 @@ def test_lifecycle_denies_existing_credentials(client, configured, monkeypatch, 
     elif change == "disabled":
         client.put("/api/relay/settings", json={**configured, "enabled": False}, headers=H)
     monkeypatch.setattr(pki, "cert_info", lambda _: cert)
-    assert client.post("/api/relay/authorize", headers={"Authorization": token}).status_code == 403
+    assert authorize(token).status_code == 403
     if change not in ("renewed", "missing", "guest"):
         with pytest.raises(pki.PkiError):
             relay.profile(db, "alice")
@@ -149,7 +149,7 @@ def test_no_credentials_in_client_list_or_audit(client, configured):
 def test_relay_fails_closed_without_pki_index(client, configured, monkeypatch):
     _, token = download(client)
     monkeypatch.setattr(relay, "_index", lambda *args: {})
-    assert client.post("/api/relay/authorize", headers={"Authorization": token}).status_code == 403
+    assert authorize(token).status_code == 403
     assert client.post("/api/clients/alice/relay.mobileconfig", headers=H).status_code == 400
 
 
@@ -157,20 +157,20 @@ def test_guest_and_non_guest_relay_profiles(client, configured):
     _, full_token = download(client)
     try:
         assert client.put("/api/clients/alice/access", json={"guest": True}, headers=H).status_code == 200
-        assert client.post("/api/relay/authorize", headers={"Authorization": full_token}).json()["guest"] is True
+        assert authorize(full_token).json()["guest"] is True
         profile, guest_token = download(client)
         assert guest_token == full_token
         # Everything goes through the relay, which keeps guests off the LAN.
         assert profile["PayloadContent"][0]["MatchDomains"] == []
         assert "Guest" in profile["PayloadDisplayName"] and "without your local network" in profile["PayloadDescription"]
-        policy = client.post("/api/relay/authorize", headers={"Authorization": guest_token}).json()
+        policy = authorize(guest_token).json()
         assert policy["guest"] is True and policy["allowed_cidrs"] == ["0.0.0.0/0"] and "portal" not in policy
         assert client.get("/api/clients/alice").json()["relay_available"]
         # Saving the unchanged role must not invalidate a working profile.
         client.put("/api/clients/alice/access", json={"guest": True}, headers=H)
-        assert client.post("/api/relay/authorize", headers={"Authorization": guest_token}).status_code == 200
+        assert authorize(guest_token).status_code == 200
         client.put("/api/clients/alice/access", json={"guest": False}, headers=H)
-        policy = client.post("/api/relay/authorize", headers={"Authorization": guest_token}).json()
+        policy = authorize(guest_token).json()
         assert policy["guest"] is False
         assert download(client)[1] == full_token
         assert download(client)[0]["PayloadContent"][0]["MatchDomains"] == []
@@ -186,7 +186,7 @@ def test_ui_certificate_renewal_preserves_relay_profile(client, configured, monk
     monkeypatch.setattr(relay, "eligible", lambda name: updated)
     response = client.post("/api/clients/alice/renew", json={"days": 365}, headers=H)
     assert response.status_code == 200, response.text
-    assert client.post("/api/relay/authorize", headers={"Authorization": token}).status_code == 200
+    assert authorize(token).status_code == 200
     assert download(client)[1] == token
     assert download(client)[0]["PayloadIdentifier"] == original["PayloadIdentifier"]
 
@@ -228,14 +228,14 @@ def test_guest_relay_denies_when_network_configuration_unreadable(client, config
     def unreadable(db):
         raise ValueError("Network settings are incomplete")
     monkeypatch.setattr(relay, "guest_routes", unreadable)
-    assert client.post("/api/relay/authorize", headers={"Authorization": token}).status_code == 403
+    assert authorize(token).status_code == 403
 
 
 def test_relay_authorization_does_not_scan_client_certificates(client, configured, monkeypatch):
     _, token = download(client)
     monkeypatch.setattr(pki, "list_clients", lambda _: pytest.fail("full client scan"))
     monkeypatch.setattr(pki, "guests", lambda: pytest.fail("full guest scan"))
-    assert client.post("/api/relay/authorize", headers={"Authorization": token}).status_code == 200
+    assert authorize(token).status_code == 200
 
 
 def test_relay_index_cache_observes_revocation_on_disk(client, configured):
@@ -246,7 +246,7 @@ def test_relay_index_cache_observes_revocation_on_disk(client, configured):
     try:
         rows = original.splitlines()
         path.write_text("\n".join("R" + row[1:] if row.endswith("/CN=alice") else row for row in rows) + "\n")
-        assert client.post("/api/relay/authorize", headers={"Authorization": token}).status_code == 403
+        assert authorize(token).status_code == 403
     finally:
         path.write_text(original)
 

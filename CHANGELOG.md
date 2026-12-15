@@ -31,6 +31,15 @@ Installed profiles do not change.
 * **Faster log cards**: a log card without a search reads each log with its
   own index. With 3 million stored lines, its refresh every 10 seconds took
   170 to 340 ms and now takes under 1 ms.
+* `POST /api/relay/authorize` on the web UI's port is gone. The relay has
+  asked the relay-policy service (port 8447) since 2.0.0, and the route
+  told anyone who reached the UI which client names have a shared relay
+  profile. If `APPLE_RELAY_AUTH_URL` in `.env` points at the UI's port,
+  remove that line.
+* The **Throughput now** tile on the Overview gives its peak in bit/s. It
+  showed bytes "per step".
+* Unused code is removed: four JavaScript helpers, seven CSS rules and one
+  database property.
 * `scripts/upgrade.sh`: when the new web container does not become healthy,
   the relay and its policy service are started anyway. Before, the script
   stopped and left them stopped.

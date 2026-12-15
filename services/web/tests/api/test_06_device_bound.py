@@ -4,7 +4,7 @@ import plistlib
 from app import pki, relay
 from app.core import db
 
-from .env import ACME_BASE, H, Phone, _b64u, bound_download, fingerprint, ossl, urlsplit_path
+from .env import ACME_BASE, H, Phone, _b64u, bound_download, fingerprint, ossl, urlsplit_path, authorize
 
 
 def test_bound_profile_works_on_one_device_only(client, bound, tmp_path):
@@ -24,7 +24,7 @@ def test_bound_profile_works_on_one_device_only(client, bound, tmp_path):
     # The header lifted from the file, without that phone's certificate, is refused.
     assert relay.check(db, token, device="") == (None, "no_device_certificate", "alice")
     assert relay.check(db, token, device="ab" * 32) == (None, "device_certificate_mismatch", "alice")
-    assert client.post("/api/relay/authorize", headers={"Authorization": token}).status_code == 403
+    assert authorize(token).status_code == 403
     # A copy of the file on a second phone: refused at the order, so iOS installs nothing.
     other = Phone(client, tmp_path / "other")
     response, chain2 = other.enrol(code, "relay-device-" + device)

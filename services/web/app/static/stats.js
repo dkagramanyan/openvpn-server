@@ -108,7 +108,7 @@ function trafficPanel() {
     const relay = live.relay || [], on = onlineClients(live);
     const down = live.rate_out + relay.reduce((n, c) => n + c.rate_down, 0), up = live.rate_in + relay.reduce((n, c) => n + c.rate_up, 0);
     const last = data ? data.hour.slice(-30).map(p => (p.bytes_out + p.bytes_in) / 60) : [];
-    throughputTile.replaceChildren(tile('Throughput now', [fmtBits(down), h('small', null, '↓')], `↑ ${fmtBits(up)}`, last.length > 1 ? sparkline(last) : null));
+    throughputTile.replaceChildren(tile('Throughput now', [fmtBits(down), h('small', null, '↓')], `↑ ${fmtBits(up)}`, last.length > 1 ? sparkline(last, v => `Peak ${fmtBits(v)}`) : null));
     const vpn = [...on.values()].filter(v => v.vpn).length, rel = [...on.values()].filter(v => v.relay).length;
     onlineTile.replaceChildren(tile('Online now', [live.connected || live.relay_ready ? on.size : '—', data ? h('small', null, `of ${data.counts.valid}`) : null],
       `OpenVPN ${live.connected ? vpn : 'down'} · relay ${live.relay_ready ? rel : 'down'}`));

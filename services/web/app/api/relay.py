@@ -3,8 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter
 
 from .. import relay, relay_history, relay_services
 from ..core import db
@@ -44,11 +43,3 @@ def put_relay_settings(body: relay.RelaySettings, user: dict[str, Any] = Authed)
     event("relay_settings_changed", user)
     return config
 
-
-@router.post("/api/relay/authorize")
-def authorize_relay(request: Request):
-    # Machine endpoint: a relay credential, never an admin cookie, authorizes it.
-    policy, reason, client = relay.check(db, request.headers.get("authorization", ""))
-    if policy is None:
-        return JSONResponse({"detail": "Relay access denied", "reason": reason, "client": client}, status_code=403)
-    return policy

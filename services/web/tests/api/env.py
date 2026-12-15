@@ -23,7 +23,7 @@ TMP = Path(tempfile.mkdtemp(prefix="ovpn-ui-test-"))
 os.environ.update({
     "OPENVPN_DIR": str(TMP), "OVPN_BIN_DIR": str(ROOT / "services/openvpn/bin"), "OVPN_LOG_DIR": str(TMP / "log"),
     "EASYRSA_DIR": "/nonexistent", "MGMT_PORT": "1", "OPENVPN_ADMIN_PASSWORD": "test-password",
-    "OVPN_UI_POLL_INTERVAL": "60", "HOME_SUB": "192.0.2.0/24",
+    "OVPN_UI_POLL_INTERVAL": "60",
 })
 
 CA_CNF = """
@@ -103,7 +103,22 @@ build_env()
 from app.core import db  # noqa: E402,F401  (after build_env; tests/relay-stack.py uses env.db)
 
 
-from app.core import db  # noqa: E402
+class Answer:
+    """A response's status and JSON body, for answers that do not come over HTTP."""
+    def __init__(self, status_code, body):
+        self.status_code, self._body = status_code, body
+
+    def json(self):
+        return self._body
+
+
+def authorize(token=""):
+    """The relay policy's answer for a credential (relay.check, as policy_server.py gives it)."""
+    from app import relay
+    policy, reason, client = relay.check(db, token)
+    if policy is None:
+        return Answer(403, {"detail": "Relay access denied", "reason": reason, "client": client})
+    return Answer(200, policy)
 
 H = {"X-Requested-With": "fetch"}
 

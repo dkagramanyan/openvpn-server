@@ -40,11 +40,6 @@ function splitText(t, dir) {
   const xray = trafficOf(t, dir, 'xray');
   return `OpenVPN ${fmtBytes(trafficOf(t, dir, 'vpn'))} · relay ${fmtBytes(trafficOf(t, dir, 'relay'))}` + (xray ? ` · Xray ${fmtBytes(xray)}` : '');
 }
-// "12.3 GB" with the OpenVPN / relay parts in small print when the relay carried some of it.
-function trafficCell(t, dir) {
-  return h('td', { class: 'r num', title: splitText(t, dir) }, fmtBytes(trafficOf(t, dir)),
-    trafficOf(t, dir, 'relay') ? h('span', { class: 'split' }, `relay ${fmtBytes(trafficOf(t, dir, 'relay'))}`) : null);
-}
 function viaTag(s) {
   if (s.via !== 'relay') return h('span', { class: 'via-tag', title: s.proto === 'tcp' ? 'OpenVPN over the TCP fallback' : 'OpenVPN' }, 'OpenVPN' + (s.proto ? ' ' + s.proto : ''));
   const t = { http2: 'h2', http3: 'h3', 'http2+http3': 'h2 + h3' }[s.transport] || '';
@@ -152,8 +147,8 @@ function menuButton(label, items, cls) {
   } }, label);
   return button;
 }
-// Traffic of the period in up to 24 steps (both directions together).
-function sparkline(values) {
+// Traffic of the period in up to 24 steps (both directions together); `peak` titles the largest step.
+function sparkline(values, peak = v => `Peak ${fmtBytes(v)} per step`) {
   const el = h('span', { class: 'spark' });
   const max = Math.max(0, ...(values || []));
   if (!max) { el.classList.add('flat'); el.title = 'No traffic in this period'; return el; }
@@ -161,7 +156,7 @@ function sparkline(values) {
   const points = values.map((v, i) => `${x(i).toFixed(1)},${y(Number(v) || 0).toFixed(1)}`);
   if (n === 1) points.push(`${(W / 2 + 6).toFixed(1)},${y(values[0]).toFixed(1)}`), points.unshift(`${(W / 2 - 6).toFixed(1)},${y(values[0]).toFixed(1)}`);
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true"><polygon class="area" points="${points[0].split(',')[0]},${H - 1} ${points.join(' ')} ${points[points.length - 1].split(',')[0]},${H - 1}"/><polyline class="line" points="${points.join(' ')}"/></svg>`;
-  el.title = `Peak ${fmtBytes(max)} per step`;
+  el.title = peak(max);
   return el;
 }
 // The channels a client has, as chips: filled while connected, outlined for a relay profile never installed.

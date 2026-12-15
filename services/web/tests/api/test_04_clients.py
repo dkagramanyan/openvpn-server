@@ -5,7 +5,7 @@ import plistlib
 from app import relay
 from app.core import db
 
-from .env import TMP, H, download, issue, relay_session
+from .env import TMP, H, download, issue, relay_session, authorize
 
 
 def relay_event(identifier, name, session, now, **changes):
@@ -120,7 +120,7 @@ def test_http3_is_in_every_profile_when_the_relay_serves_it_and_installed_profil
     for key in ("PayloadIdentifier", "PayloadUUID"):
         assert dual[key] == profile[key] and dual["PayloadContent"][0][key] == profile["PayloadContent"][0][key]
     # The profile installed before still authorizes, and the policy is what it was.
-    policy = client.post("/api/relay/authorize", headers={"Authorization": token}).json()
+    policy = authorize(token).json()
     assert policy["client"] == "alice" and policy["url"] == configured["url"]
     monkeypatch.setattr(settings, "relay_transport", "http2")
     assert client.post("/api/clients/alice/relay.mobileconfig", headers=H).content == before

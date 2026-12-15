@@ -9,7 +9,6 @@ from psycopg import sql as pgsql
 import threading
 import time
 from contextlib import contextmanager
-from pathlib import Path
 from typing import Any, Iterator
 
 SCHEMA = """
@@ -390,10 +389,6 @@ class Connection:
             statement = statement.replace("%", "%%").replace("?", "%s")
             return self.raw.execute(statement, params)
         return self.raw.execute(statement)
-
-    @property
-    def in_transaction(self):
-        return self.raw.info.transaction_status != psycopg.pq.TransactionStatus.IDLE
 
     def close(self):
         self.raw.close()

@@ -75,9 +75,7 @@ def test_every_route_needs_a_session_and_every_change_the_csrf_header(client):
                     assert client.request(method, path, json={}).status_code == 403, (method, path)
                 client.cookies.clear()
                 r = client.request(method, path, json={}, headers=H)
-                if route.path == "/api/relay/authorize":
-                    assert r.status_code == 403  # machine endpoint requires a relay bearer credential
-                elif route.path in public or route.path in acme or route.path == "/api/logout":
+                if route.path in public or route.path in acme or route.path == "/api/logout":
                     assert r.status_code != 401, (method, path)
                 elif route.path == "/api/login":
                     assert r.status_code == 422, (method, path)      # an empty body
