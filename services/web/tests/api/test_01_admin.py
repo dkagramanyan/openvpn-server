@@ -146,7 +146,9 @@ def test_port_mismatch_warns_and_protocols_follow_server_conf(client):
     r = client.put("/api/server/config/server", json={"content": conf.replace("local * 1196 tcp\n", "")}, headers=H)
     assert r.status_code == 200 and r.json()["restart_required"] is True
     assert client.get("/api/settings").json()["remote"]["remotes"] == [UDP]
-    assert "1196 tcp" not in client.get("/api/clients/alice/ovpn").text and "443" not in client.get("/api/clients/alice/ovpn").text
+    # The remote lines only: the profile's random certificates can contain "443".
+    remotes = [line for line in client.get("/api/clients/alice/ovpn").text.splitlines() if line.startswith("remote ")]
+    assert remotes and all(line.endswith(" udp") and " 443 " not in line for line in remotes), remotes
     assert any(e["kind"] == "remote_changed" and "udp" in (e["detail"] or "")
                for e in client.get("/api/events").json()["events"])
 
