@@ -1,6 +1,7 @@
 """The clients list as the admin pages and the bot see it."""
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -69,7 +70,8 @@ def clients_payload(period: Period | None = None, extras: bool = False, name: st
     traffic = db.traffic_by_client(period.start, period.end, name)
     totals = db.session_stats_by_client(name)
     relay_totals = relay_history.stats_by_client(db, name)
-    notes = {r["name"]: r["note"] for r in db.query("SELECT name, note FROM clients")}
+    saved = {r["name"]: r for r in db.query("SELECT name, note, telegram, telegram_id, telegram_name FROM clients")}
+    emails = last_emails() if extras or name is not None else {}
     now = int(time.time())
     rows = []
     for name, c in certs.items():
@@ -113,7 +115,11 @@ def clients_payload(period: Period | None = None, extras: bool = False, name: st
                       "relay_sessions": r.get("sessions", 0),
                       "last_seen": max(seen) if seen else None, "first_seen": min(first) if first else None,
                       "online_seconds": t.get("online_seconds", 0)},
-            "note": notes.get(name, ""),
+            "note": (saved.get(name) or {}).get("note", ""),
+            "telegram": {"username": (saved.get(name) or {}).get("telegram") or "",
+                         "linked": (saved.get(name) or {}).get("telegram_id") is not None,
+                         "name": (saved.get(name) or {}).get("telegram_name") or ""},
+            "email": emails.get(name, ""),      # where the client's links were last sent
             **({"spark": sparks.get(name, []), "top_section": top_sections.get(name)} if extras else {}),
         })
     order = {"valid": 0, "expired": 1, "revoked": 2}
@@ -131,6 +137,31 @@ def find_client(name: str) -> dict[str, Any]:
 
 def drop_share_links(name: str) -> None:
     db.execute("DELETE FROM share_tokens WHERE client_name = ?", (name,))
+
+
+def last_emails() -> dict[str, str]:
+    """{client: the address its one-time links were last sent to}, from the audit log. Links sent to an
+    earlier client of the same name do not count."""
+    return {r["client_name"]: r["detail"].split(": ", 1)[0] for r in db.query(
+        "SELECT DISTINCT ON (e.client_name) e.client_name, e.detail FROM events e LEFT JOIN clients c ON c.name = e.client_name "
+        "WHERE e.kind = 'keys_emailed' AND e.ts >= COALESCE(c.created_at, 0) ORDER BY e.client_name, e.ts DESC, e.id DESC")}
+
+
+def release_telegram() -> None:
+    """Free the Telegram accounts of revoked clients, so that another client can have them, and drop
+    their unused bot invitations. Covers clients revoked outside the UI (revoke.sh) too. Only a
+    certificate seen as revoked counts: an unreadable PKI must not unlink anyone."""
+    revoked = {name for name, c in pki.list_clients(set()).items() if c["cert"]["state"] == "revoked"}
+    with db.tx() as conn:
+        for row in conn.execute("SELECT name, telegram, telegram_id FROM clients "
+                                "WHERE telegram IS NOT NULL OR telegram_id IS NOT NULL").fetchall():
+            if row["name"] in revoked:
+                conn.execute("UPDATE clients SET telegram = NULL, telegram_id = NULL, telegram_name = NULL WHERE name = ?", (row["name"],))
+                db.add_event("telegram_released", row["name"], None,
+                             "@" + row["telegram"] if row["telegram"] else f"ID {row['telegram_id']}", conn=conn)
+        for row in conn.execute("SELECT key, value FROM settings WHERE starts_with(key, 'telegram_start:')").fetchall():
+            if json.loads(row["value"])["client"] in revoked:
+                conn.execute("DELETE FROM settings WHERE key = ?", (row["key"],))
 
 
 def relay_visit(row: dict[str, Any]) -> dict[str, Any]:

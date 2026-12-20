@@ -265,8 +265,10 @@ def test_unknown_telegram_accounts_learn_their_id_and_the_admin_hears_once(clien
     bot.handle(tg("/start", sender=4242, username="the_admin"))     # the owner: the admin's menu
     assert api.screen["chat_id"] == 4242 and "Вы владелец сервера" in api.screen["text"] and "Все пользователи" in labels(api.screen)
     assert client.put("/api/clients/alice/telegram", json={"username": "stranger"}, headers=H).status_code == 200
+    sent = len(api.sent)
     bot.handle(tg("/start", sender=5555, username="stranger"))
-    assert any(m["chat_id"] == 4242 and "привязан к клиенту alice" in m["text"] for m in api.sent[-3:])
+    assert {m["chat_id"] for m in api.sent[sent:]} == {5555}        # 5.8: the admin is not told of a first contact
+    assert bot.bound_client(5555) == "alice"
 
 
 def test_the_3x_ui_panel_is_linked_on_the_website_hostname(client, monkeypatch):

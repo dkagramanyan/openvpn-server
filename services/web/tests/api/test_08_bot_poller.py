@@ -162,9 +162,10 @@ def test_admin_adds_a_client_from_the_bot_and_its_start_link_binds_once(client, 
         assert "/add имя @имя_в_telegram" in admin("/add gina")
         assert db.one("SELECT 1 FROM clients WHERE name = 'gina'") is None
         # The link binds whoever opens it, whatever their username; then it is dead.
+        sent = len(api.sent)
         bot.handle(tg("/start " + link.group(1), sender=6006, username="someone"))
         assert db.one("SELECT telegram_id FROM clients WHERE name = 'erin'")["telegram_id"] == 6006
-        assert any(m["chat_id"] == 4242 and "привязан к клиенту erin" in m["text"] for m in api.sent[-3:])
+        assert {m["chat_id"] for m in api.sent[sent:]} == {6006}        # 5.8: the admin is not told
         assert api.screen["chat_id"] == 6006 and api.screen["text"].startswith("erin\n")
         bot.handle(tg("/start " + link.group(1), sender=7007, username="another"))
         assert api.sent[-2]["chat_id"] == 7007 and "уже использована" in api.sent[-2]["text"]     # then the admin hears of it

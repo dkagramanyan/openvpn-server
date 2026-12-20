@@ -193,8 +193,25 @@ function accessCell(c) {
       c.suspended && (c.tfa || c.static_ip) ? ' · ' : null, c.tfa ? '2FA' : null,
       c.tfa && c.static_ip ? ' · ' : null, c.static_ip || null) : null);
 }
+// The client's Telegram in words and colour: green once the person has opened the bot, orange while
+// only the username is saved.
+function telegramState(t) {
+  if (t && t.linked) return { dot: 'ok', badge: 'online', text: t.username ? '@' + t.username : t.name || 'Telegram', sub: 'linked', title: `Linked${t.name ? ' to ' + t.name : ''}: the client uses the bot` };
+  if (t && t.username) return { dot: 'soon', badge: 'expiring', text: '@' + t.username, sub: 'not linked yet', title: 'The username is saved, but the client has not pressed Start in the bot yet' };
+  return { dot: 'off', badge: 'plain', text: 'no Telegram', sub: '', title: 'No Telegram username: the bot ignores this client' };
+}
+function contactCell(c) {
+  const t = telegramState(c.telegram), none = t.dot === 'off';
+  return h('div', { class: 'contact-cell' },
+    h('span', { class: none ? 'muted' : '', title: t.title }, h('span', { class: 'dot ' + t.dot }), ' ', t.text),
+    t.sub ? h('span', { class: 'small muted' }, t.sub) : null,
+    c.email ? h('span', { class: 'small muted', title: 'Links were last emailed to ' + c.email }, c.email) : null);
+}
+// Deleting a client with a working certificate revokes it first (the server does both).
+const confirmDelete = list => confirmDialog(list.length === 1 ? 'Delete client' : 'Delete clients',
+  `${list.map(c => c.name).join(', ')}: ${list.some(c => c.state !== 'revoked') ? 'certificates are revoked and devices disconnected now. ' : ''}Profiles, keys, static IP, 2FA and note are removed. The name, email and Telegram account can be used again. Traffic history is kept. This cannot be undone.`, 'Delete', true);
 // "Send profile ▾": the ways to hand a valid client its profiles.
-function sendMenu(c, cls) {
+function sendMenu(c, cls, after) {
   if (c.state !== 'valid') return null;
   const enc = encodeURIComponent(c.name);
   return menuButton(['Send profile', h('span', { 'aria-hidden': 'true' }, ' ▾')], () => [
@@ -202,7 +219,7 @@ function sendMenu(c, cls) {
     c.relay_available ? relayButton(c) : null,
     h('button', { class: 'btn', role: 'menuitem', onClick: () => shareDialog(c.name, c.relay_available, c.xray_available) }, 'One-time link…'),
     c.suspended ? null : h('button', { class: 'btn', role: 'menuitem', onClick: () => emailDialog(c.name, c.relay_available, c.xray_available) }, 'Email…'),
-    h('button', { class: 'btn', role: 'menuitem', onClick: () => telegramDialog(c.name) }, 'Telegram…')], cls);
+    h('button', { class: 'btn', role: 'menuitem', onClick: () => telegramDialog(c.name).then(after) }, 'Telegram…')], cls);
 }
 // Saved views of the client list (filter, sort, search), listed in the sidebar.
 function savedViews() { try { return JSON.parse(localStorage.getItem('clients:views') || '[]') || []; } catch (_) { return []; } }
@@ -220,7 +237,7 @@ function drawSavedViews() {
 function clientsView(el) {
   const saved = (() => { try { return JSON.parse(localStorage.getItem('clients:view') || '{}') || {}; } catch (_) { return {}; } })();
   const MAIN = [['all', 'All'], ['online', 'Online'], ['expiring', 'Needs renewal'], ['never', 'Never connected'], ['guests', 'Guests'], ['suspended', 'Suspended']];
-  const MORE = [['vpn', 'On OpenVPN'], ['relay', 'On relay'], ['xray', 'On Xray'], ['valid', 'Valid'], ['revoked', 'Revoked or expired']];
+  const MORE = [['vpn', 'On OpenVPN'], ['relay', 'On relay'], ['xray', 'On Xray'], ['valid', 'Valid'], ['notg', 'Telegram not linked'], ['revoked', 'Revoked or expired']];
   const FILTERS = MAIN.concat(MORE);
   const SORTS = ['default', 'name', 'expires', 'seen', 'traffic', 'dl', 'ul', 'sessions'];
   let rows = [], search = '', showInactive = false;
@@ -233,10 +250,11 @@ function clientsView(el) {
   const selected = new Set();
   const remember = () => { try { localStorage.setItem('clients:view', JSON.stringify({ filter, sort })); } catch (_) {} };
   const phone = window.matchMedia('(max-width: 640px)');
+  const wide = window.matchMedia('(min-width: 1440px)');       // room for a Contact column; else it goes under the name
   const table = h('div');
   const count = h('span');
   const bulk = h('div', { class: 'bulk-bar', hidden: true });
-  const searchIn = h('input', { class: 'input search', type: 'search', value: search, placeholder: 'Name, note or IP…', 'aria-label': 'Search clients', onInput: e => { search = e.target.value.toLowerCase(); draw(); } });
+  const searchIn = h('input', { class: 'input search', type: 'search', value: search, placeholder: 'Name, note, IP, Telegram, email…', 'aria-label': 'Search clients', onInput: e => { search = e.target.value.toLowerCase(); draw(); } });
   const filters = h('div', { class: 'chips', role: 'group', 'aria-label': 'Filter clients' });
   const saveView = h('button', { class: 'btn sm ghost', onClick: async () => {
     const name = h('input', { class: 'input', value: (FILTERS.find(f => f[0] === filter) || ['', ''])[1] + (search ? ' · ' + search : ''), maxlength: 40 });
@@ -247,14 +265,15 @@ function clientsView(el) {
   el.append(topbar('Clients', count, searchIn, rangeControl(load), h('button', { class: 'btn primary', onClick: () => newClientDialog(load) }, icon('plus'), 'New client')),
     h('div', { class: 'clients-tools' }, filters, h('div', { class: 'spacer' }), saveView),
     bulk, h('section', { class: 'card' }, table));
-  const onPhone = () => { if (table.isConnected) draw(); else phone.removeEventListener('change', onPhone); };
-  phone.addEventListener('change', onPhone);
+  const onResize = () => { if (table.isConnected) draw(); else [phone, wide].forEach(m => m.removeEventListener('change', onResize)); };
+  [phone, wide].forEach(m => m.addEventListener('change', onResize));
 
   const via = (c, k) => (c.online_via || []).includes(k);
   const matches = {
     all: () => true, online: c => c.online, vpn: c => via(c, 'vpn'), relay: c => via(c, 'relay'), xray: c => via(c, 'xray'),
     valid: c => c.state === 'valid', expiring: c => c.state === 'valid' && c.days_left !== null && c.days_left < 30,
     never: c => c.state === 'valid' && !c.online && !c.total.last_seen, guests: c => c.state === 'valid' && c.guest,
+    notg: c => c.state === 'valid' && !c.telegram.linked,
     suspended: c => c.state === 'valid' && c.suspended, revoked: c => c.state === 'revoked' || c.state === 'expired' };
   const inactive = c => c.state !== 'valid';
   const enc = c => encodeURIComponent(c.name);
@@ -291,7 +310,8 @@ function clientsView(el) {
       h('a', { class: 'btn', role: 'menuitem', href: '#/clients/' + enc(c) }, 'Open'),
       c.state === 'valid' ? h('button', { class: 'btn', role: 'menuitem', onClick: async () => { if (await confirmAccess(one, !c.guest)) { await withToast(api(path + '/access', { method: 'PUT', body: { guest: !c.guest } }), 'Access changed'); load(); } } }, c.guest ? 'Give full access…' : 'Make guest…') : null,
       c.state === 'valid' ? h('button', { class: 'btn', role: 'menuitem', onClick: async () => { if (c.suspended || await confirmSuspend(one)) { await withToast(api(path + '/suspend', { method: 'PUT', body: { suspended: !c.suspended } }), c.suspended ? 'Resumed' : 'Suspended'); load(); } } }, c.suspended ? 'Resume' : 'Suspend…') : null,
-      c.state !== 'revoked' ? h('button', { class: 'btn danger-text', role: 'menuitem', onClick: async () => { if (await confirmRevoke(one)) { await withToast(api(path + '/revoke', { method: 'POST', body: {} }), 'Certificate revoked'); load(); } } }, 'Revoke…') : null], 'sm ghost');
+      c.state !== 'revoked' ? h('button', { class: 'btn danger-text', role: 'menuitem', onClick: async () => { if (await confirmRevoke(one)) { await withToast(api(path + '/revoke', { method: 'POST', body: {} }), 'Certificate revoked'); load(); } } }, 'Revoke…') : null,
+      h('button', { class: 'btn danger-text', role: 'menuitem', onClick: async () => { if (await confirmDelete([c])) { await withToast(api(path, { method: 'DELETE' }), 'Client deleted'); load(); } } }, 'Delete…')], 'sm ghost');
   }
   function check(c) {
     return h('input', { type: 'checkbox', class: 'pick', checked: selected.has(c.name), 'aria-label': 'Select ' + c.name,
@@ -336,6 +356,9 @@ function clientsView(el) {
         const list = live.map(c => c.name);
         if (await confirmRevoke(list)) each(list, 'Revoked', name => api(`/api/clients/${encodeURIComponent(name)}/revoke`, { method: 'POST', body: {} }));
       } }, 'Revoke…'),
+      h('button', { class: 'btn sm danger-fill', onClick: async () => {
+        if (await confirmDelete(picked)) each(names, 'Deleted', name => api(`/api/clients/${encodeURIComponent(name)}`, { method: 'DELETE' }));
+      } }, 'Delete…'),
       h('button', { class: 'btn sm ghost', onClick: () => { selected.clear(); draw(); } }, 'Clear'));
   }
 
@@ -343,7 +366,8 @@ function clientsView(el) {
   function draw() {
     drawFilters();
     let list = rows.filter(c => {
-      if (search && !(c.name.toLowerCase().includes(search) || (c.note || '').toLowerCase().includes(search) || (c.static_ip || '').includes(search))) return false;
+      if (search && !(c.name.toLowerCase().includes(search) || (c.note || '').toLowerCase().includes(search) || (c.static_ip || '').includes(search)
+        || ('@' + c.telegram.username).includes(search) || c.telegram.name.toLowerCase().includes(search) || c.email.toLowerCase().includes(search))) return false;
       return matches[filter](c);
     });
     const key = { name: c => c.name.toLowerCase(), expires: c => c.expires || 0, seen: c => c.online ? Infinity : c.total.last_seen || 0,
@@ -364,9 +388,9 @@ function clientsView(el) {
     const nameBlock = c => h('div', { class: 'name-cell' }, h('a', { class: 'client-link', href: '#/clients/' + enc(c) }, h('span', { class: 'dot ' + (c.online ? 'ok' : 'off') }), c.name), c.note ? h('span', { class: 'sub' }, c.note) : null);
     if (phone.matches) {
       show(h('div', { class: 'client-cards' }, list.map(c => h('div', { class: 'client-card' + (inactive(c) ? ' inactive' : ''), onClick: open(c) },
-        h('div', { class: 'cc-h' }, check(c), nameBlock(c), sendMenu(c), moreMenu(c)),
+        h('div', { class: 'cc-h' }, check(c), nameBlock(c), sendMenu(c, null, load), moreMenu(c)),
         h('div', { class: 'cc-b' }, channelChips(c), h('span', { class: 'small' }, activity(c))),
-        h('div', { class: 'cc-b small' }, accessCell(c), certCell(c)),
+        h('div', { class: 'cc-b small' }, contactCell(c), accessCell(c), certCell(c)),
         h('div', { class: 'cc-t' }, trafficBox(c))))), more);
       return;
     }
@@ -375,17 +399,18 @@ function clientsView(el) {
     const pickAll = h('input', { type: 'checkbox', class: 'pick pick-all', 'aria-label': 'Select all shown', checked: list.length > 0 && list.every(c => selected.has(c.name)),
       onChange: e => { list.forEach(c => e.target.checked ? selected.add(c.name) : selected.delete(c.name)); draw(); } });
     show(h('div', { class: 'table-wrap' }, h('table', { class: 'tbl clients' },
-      h('thead', null, h('tr', null, h('th', { class: 'pick-cell' }, pickAll), th('Client', 'name'), th('Channels'), th('Access'), th('Certificate', 'expires'), th('Last seen', 'seen'),
+      h('thead', null, h('tr', null, h('th', { class: 'pick-cell' }, pickAll), th('Client', 'name'), wide.matches ? th('Contact') : null, th('Channels'), th('Access'), th('Certificate', 'expires'), th('Last seen', 'seen'),
         th('Traffic', 'traffic'), h('th', { class: 'r' }, h('span', { class: 'sr-only' }, 'Actions')))),
       h('tbody', null, list.map(c => h('tr', { class: 'clickable' + (inactive(c) ? ' inactive' : '') + (selected.has(c.name) ? ' picked' : ''), onClick: open(c) },
         h('td', { class: 'pick-cell' }, check(c)),
-        h('td', null, nameBlock(c)),
+        h('td', null, nameBlock(c), wide.matches ? null : contactCell(c)),
+        wide.matches ? h('td', null, contactCell(c)) : null,
         h('td', null, channelChips(c)),
         h('td', null, accessCell(c)),
         h('td', { class: 'cert-cell' }, certCell(c)),
         h('td', { class: 'nowrap' }, activity(c)),
         h('td', { class: 'spark-cell' }, trafficBox(c)),
-        h('td', { class: 'actions' }, sendMenu(c), moreMenu(c))))))), more);
+        h('td', { class: 'actions' }, sendMenu(c, null, load), moreMenu(c))))))), more);
   }
   async function load() {
     table.classList.add('loading');
@@ -548,7 +573,7 @@ function railRow(label, value, button) { return h('div', { class: 'rail-row' }, 
 
 function clientDetailView(el) {
   const name = state.route.param, enc = encodeURIComponent(name);
-  let c = null, devices = null, tg = null, tab = CLIENT_TABS.some(t => t[0] === state.route.sub) ? state.route.sub : 'overview';
+  let c = null, devices = null, tab = CLIENT_TABS.some(t => t[0] === state.route.sub) ? state.route.sub : 'overview';
   const head = h('div', { class: 'client-head' });
   const tabsEl = h('div', { class: 'tabs client-tabs', role: 'tablist', 'aria-label': 'Client sections' });
   const panes = {}, built = {};
@@ -580,26 +605,28 @@ function clientDetailView(el) {
   const revokeRelay = async () => { if (await confirmDialog('Revoke relay access', 'Installed relay profiles stop working. A new profile gives access again.', 'Revoke', true)) await call('/relay', { method: 'DELETE' }, 'Relay access revoked'); };
   const revokePrevious = async () => { if (await confirmDialog('Revoke previous certificate', 'The old certificate goes on the CRL. The client must already use the new profile.', 'Revoke', true)) await call('/revoke-previous', { method: 'POST' }, 'Previous certificate revoked'); };
   const revoke = async () => { if (await confirmDialog('Revoke certificate', `${name} is disconnected and cannot connect again. This cannot be undone.`, 'Revoke', true)) await call('/revoke', { method: 'POST', body: {} }, 'Certificate revoked'); };
-  const remove = async () => { if (await confirmDialog('Delete client', `Remove the profile, static IP and 2FA data of ${name}? Traffic history is kept.`, 'Delete', true)) { await withToast(api(`/api/clients/${enc}`, { method: 'DELETE' }), 'Client deleted'); go('#/clients'); } };
+  const remove = async () => { if (await confirmDelete([c])) { await withToast(api(`/api/clients/${enc}`, { method: 'DELETE' }), 'Client deleted'); go('#/clients'); } };
   const newXrayKey = async () => { try { const k = await api(`/api/clients/${enc}/xray-keys`, { method: 'POST', body: {} }); xrayKeyDialog(name, k); loadDevices(); } catch (e) { toast(e.message, 'err'); } };
 
   // -- header -----------------------------------------------------------------------
   function drawHead() {
     const valid = c.state === 'valid', soon = valid && c.days_left !== null && c.days_left < 30;
     const via = (c.online_via || []).map(k => ({ vpn: 'OpenVPN', relay: 'relay', xray: 'Xray' }[k])).join(' + ');
+    const t = telegramState(c.telegram);
     const pills = [
       c.online ? h('span', { class: 'badge online' }, 'online ' + via + (c.online_since ? ', ' + fmtDur(Date.now() / 1000 - c.online_since) : '')) : null,
       valid ? h('span', { class: 'badge ' + (soon ? 'expiring' : 'valid') }, c.days_left !== null ? `${fmtDays(c.days_left)} left` : 'valid') : h('span', { class: 'badge ' + c.state }, c.state),
       c.tfa ? h('span', { class: 'badge plain' }, '2FA') : null,
       c.suspended ? h('span', { class: 'badge expiring' }, 'suspended') : null,
       c.guest ? h('span', { class: 'badge plain' }, 'guest') : null,
-      c.previous ? h('span', { class: 'badge plain', title: 'The previous certificate is still valid' }, 'renewed') : null];
+      c.previous ? h('span', { class: 'badge plain', title: 'The previous certificate is still valid' }, 'renewed') : null,
+      valid ? h('span', { class: 'badge ' + t.badge, title: t.title }, t.dot === 'off' ? t.text : `Telegram ${t.text}${t.dot === 'soon' ? ' · not linked' : ''}`) : null];
     const meta = [c.note || null, c.total.first_seen ? 'first seen ' + fmtDate(c.total.first_seen) : 'never connected',
-      tg && tg.telegram ? `Telegram @${tg.telegram}${tg.telegram_linked ? ' linked' : ' not linked yet'}` : null,
+      c.email ? 'emailed to ' + c.email : null,
       c.static_ip ? 'static ' + c.static_ip : null].filter(Boolean).join(' · ');
-    const primary = !valid ? null : soon && !c.previous
+    const primary = !valid ? act('Delete client…', remove, 'danger') : soon && !c.previous
       ? h('button', { class: 'btn primary', onClick: async () => { if (await renew()) shareDialog(name, c.relay_available, c.xray_available); } }, 'Renew and resend')
-      : sendMenu(c, 'primary');
+      : sendMenu(c, 'primary', load);
     head.replaceChildren(h('div', { class: 'avatar', 'aria-hidden': 'true' }, name.slice(0, 1).toUpperCase()),
       h('div', { class: 'client-title' }, h('div', { class: 'row client-title-row' }, h('h1', null, name), ...pills.filter(Boolean)), h('span', { class: 'small muted' }, meta)),
       h('div', { class: 'spacer' }), ...[c.online ? act('Disconnect', disconnect) : null, primary].filter(Boolean));
@@ -725,7 +752,7 @@ function clientDetailView(el) {
         h('div', { class: 'deliver' },
           act('Download', download, 'sm'), act('One-time link', () => shareDialog(name, c.relay_available, c.xray_available, sendKind), 'sm'),
           c.suspended ? null : act('Email', () => emailDialog(name, c.relay_available, c.xray_available, sendKind), 'sm'),
-          act('Telegram', () => telegramDialog(name).then(() => api(`/api/clients/${enc}/telegram`).then(r => { tg = r; drawHead(); }, () => {})), 'sm')))) : null,
+          act('Telegram', () => telegramDialog(name).then(load), 'sm')))) : null,
       card('Access', h('div', { class: 'stack rail-stack' },
         h('div', { class: 'seg seg-full', role: 'group', 'aria-label': 'Access level' }, [['Full', false], ['Guest', true]].map(([label, g]) =>
           h('button', { class: c.guest === g ? 'active' : '', 'aria-pressed': String(c.guest === g), disabled: !valid, onClick: () => setGuest(g) }, label))),
@@ -743,7 +770,7 @@ function clientDetailView(el) {
         valid ? act(c.suspended ? 'Resume' : 'Suspend…', suspend, 'sm') : null,
         c.relay_available ? act('Revoke relay access', revokeRelay, 'sm danger') : null,
         c.state !== 'revoked' ? act('Revoke certificate…', revoke, 'sm danger') : null,
-        c.state === 'revoked' ? act('Delete client', remove, 'sm danger') : null))].filter(Boolean));
+        act('Delete client…', remove, 'sm danger')))].filter(Boolean));
   }
 
   async function load() {
@@ -754,7 +781,6 @@ function clientDetailView(el) {
     loadDevices();      // the Overview's list and the rail's config limit
     main.classList.remove('loading');
   }
-  api(`/api/clients/${enc}/telegram`).then(r => { tg = r; if (c) drawHead(); }, () => {});
   load();
   return {
     onRoute: route => { tab = CLIENT_TABS.some(t => t[0] === route.sub) ? route.sub : 'overview'; if (c) drawTabs(); },

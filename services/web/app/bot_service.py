@@ -16,7 +16,7 @@ from .api.telegram import (
     telegram_admins,
     telegram_config,
 )
-from .clients_view import admin_client_counts, clients_payload, find_client
+from .clients_view import admin_client_counts, clients_payload, find_client, release_telegram
 from .core import collector, db
 from .mgmt import ManagementError
 from .periods import SOURCES, range_bounds, split
@@ -109,8 +109,8 @@ def bot_add_client(name: str, username: str | None, guest: bool = False, days: i
     /api/clients makes it, with this Telegram username, access, validity and number of configs.
     added_by: the bot admin's Telegram ID (None: the owner), who then manages it. username None: the
     person gets an invite link instead."""
-    # Asked before the client is made: a refusal leaves no certificate behind. A revoked client of
-    # this name keeps its row and username until it is made again: that is no conflict.
+    # Asked before the client is made: a refusal leaves no certificate behind.
+    release_telegram()      # a client revoked outside the UI may still hold the username
     taken = username and db.one("SELECT name FROM clients WHERE telegram = ? AND name != ?", (username, name.strip()))
     if taken:
         raise telegram_bot.AddRefused("username_taken", taken["name"])

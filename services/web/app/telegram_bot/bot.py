@@ -397,7 +397,6 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
         if bound:
             with self._lock:
                 self._asked.pop(sender["id"], None)
-            self.notify_manager(bound["name"], f"@{username} ({display or 'без имени'}) привязан к клиенту {bound['name']}.")
         return bound["name"] if bound else None
 
     def admin_scope(self, sender: dict, chat: dict | None = None):
@@ -464,8 +463,6 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
             return None
         with self._lock:
             self._asked.pop(sender["id"], None)
-        account = "@" + sender["username"] if sender.get("username") else f"ID {sender['id']}"
-        self.notify_manager(bound["name"], f"{account} ({display or 'без имени'}) привязан к клиенту {bound['name']} по ссылке.")
         return bound["name"]
 
     def admin_add(self, chat: int, args: list[str], scope) -> None:

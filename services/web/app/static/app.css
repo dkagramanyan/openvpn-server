@@ -312,6 +312,9 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .chip-row { display: inline-flex; gap: 4px; flex-wrap: wrap; }
 .client-link { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); }
 .name-cell .client-link + .sub { padding-left: 16px; }
+.contact-cell { display: flex; flex-direction: column; gap: 2px; max-width: 190px; font-size: 13px; }
+.name-cell + .contact-cell { padding-left: 16px; margin-top: 2px; }
+.contact-cell > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .access-cell { display: flex; flex-direction: column; gap: 2px; font-size: 13px; white-space: nowrap; }
 .cert-cell { width: 150px; }
 .cert { display: flex; flex-direction: column; gap: 4px; min-width: 110px; }

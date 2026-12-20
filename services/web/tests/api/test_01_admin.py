@@ -158,9 +158,8 @@ def test_port_mismatch_warns_and_protocols_follow_server_conf(client):
     assert "remote vpn.example.org 1196 tcp" in client.get("/api/clients/alice/ovpn").text
 
 
-def test_delete_requires_revocation(client):
-    assert client.delete("/api/clients/alice", headers=H).status_code == 400
-    assert client.delete("/api/clients/old", headers=H).status_code == 400
+def test_a_revoked_client_can_be_deleted(client):
+    assert client.delete("/api/clients/bob").status_code == 403
     r = client.delete("/api/clients/bob", headers=H)
     assert r.status_code == 200, r.text
     assert "bob" not in {r["name"] for r in client.get("/api/clients").json()["clients"]}

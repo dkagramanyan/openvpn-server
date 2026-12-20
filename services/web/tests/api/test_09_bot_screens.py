@@ -160,8 +160,8 @@ def test_bot_admin_answers_requests_suspends_and_manages_devices(client, panel, 
     key = telegram_bot.Bot.key("alice")
     try:
         bot.handle(tg("/start", sender=3003, username="Boss_TG"))
-        bot.handle(tg("/start"))                                    # alice binds: the admin who added her hears it
-        assert to(3003, "привязан к клиенту alice") and not to(4242, "привязан к клиенту alice")
+        bot.handle(tg("/start"))                                    # alice binds: nobody else is told (5.8)
+        assert bot.bound_client(1001) == "alice" and not to(3003, "привязан") and not to(4242, "привязан")
         # Both places are taken: alice asks for one more, once.
         client.post("/api/clients/alice/xray-keys", json={}, headers=H)
         client.post("/api/clients/alice/xray-keys", json={}, headers=H)

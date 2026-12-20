@@ -1,6 +1,30 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 5.8.0 - 2026-12-20
+
+Nothing changes in `.env` or the database tables. Only the web image is
+rebuilt: OpenVPN and the relay do not restart, installed profiles do not change.
+
+* **A revoked client frees its Telegram account.** Before, the username and
+  the linked account stayed on the revoked client, so a new client could not
+  have them ("already set for ..."). Clients revoked earlier, or with
+  `revoke.sh`, free theirs when the UI starts. The event log keeps the old
+  username (`telegram_released`). Unused bot invitations of a revoked client
+  stop working. A suspended or expired client keeps its account.
+* **Delete a client in one step**: *Delete...* in the menu of each client, for
+  several selected clients, and on the client page. A client with a valid
+  certificate is revoked first. Before, only a revoked client could be deleted,
+  from the closed "Danger zone".
+* **Contact** in the client list (a column, or under the name in a narrow window):
+  the Telegram username, green when the
+  client has opened the bot and orange when not yet, and the address links were
+  last emailed to. The client page shows the same. The search finds both, and
+  *+ Filter* has "Telegram not linked".
+* **No admin message on a first contact**: the bot no longer writes to the
+  admin when a client opens it for the first time. Requests for access from
+  people the bot does not know still arrive.
+
 ## 5.7.0 - 2026-12-15
 
 Nothing changes in the database. The relay and web images are rebuilt, so the

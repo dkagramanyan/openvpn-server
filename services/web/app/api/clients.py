@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
 
 from .. import configs, core, mail, pki, relay, relay_devices, sections, telegram_bot, xray
-from ..clients_view import clients_payload, drop_share_links, find_client, merged_sessions
+from ..clients_view import clients_payload, drop_share_links, find_client, merged_sessions, release_telegram
 from ..core import db, log, mgmt
 from ..mgmt import ManagementError
 from ..periods import Period, fill_series
@@ -49,11 +49,14 @@ def telegram_account(name: str, user: dict[str, Any] = Authed):
 @router.put("/api/clients/{name}/telegram", dependencies=[Csrf])
 def set_telegram(name: str, body: TelegramBody, user: dict[str, Any] = Authed):
     """The client's Telegram username; empty removes it. A new username unbinds the old account."""
-    find_client(name)
+    row = find_client(name)
     try:
         username = telegram_bot.normalize(body.username) if body.username.strip() else None
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+    if username and row["state"] == "revoked":
+        raise HTTPException(400, "This client is revoked; set the username on a client with access")
+    release_telegram()      # a client revoked outside the UI may still hold the username
     try:
         with db.tx() as conn:
             taken = conn.execute("SELECT name FROM clients WHERE telegram = ? AND name != ?", (username, name)).fetchone() if username else None
@@ -184,6 +187,7 @@ def revoke(name: str, body: ReasonBody, user: dict[str, Any] = Authed):
     pki.revoke_client(name, body.reason or None)
     relay.revoke(db, name)
     drop_share_links(name)
+    release_telegram()
     xray.forget(db, name)
     killed = ""
     try:
@@ -218,9 +222,10 @@ def revoke_previous(name: str, user: dict[str, Any] = Authed):
 
 @router.delete("/api/clients/{name}", dependencies=[Csrf])
 def delete_client(name: str, user: dict[str, Any] = Authed):
+    """Remove the client. Its certificates are revoked first: a deleted client must not connect."""
     row = find_client(name)
     if row["state"] != "revoked":
-        raise HTTPException(400, "Revoke the certificate before deleting the client")
+        row = revoke(name, ReasonBody(), user)["client"]
     pki.remove_client(name)
     pki.set_suspended(name, False)
     relay.revoke(db, name)

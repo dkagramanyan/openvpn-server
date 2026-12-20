@@ -609,9 +609,8 @@ also has a link to the Telegram bot. Each link works once.
 The UI detects the first connection of each key. A key is an OpenVPN
 certificate (a renewed certificate is a new key), an Apple relay credential or
 device, or an Xray key. The UI writes `key_first_used` to the event log. It
-also sends a message to the owner's chat and to the bot admin who added the
-client. It looks every 30 seconds. On the first start of 3.0, the UI records
-the keys already in use (and all existing Xray keys) without messages.
+sends no message. It looks every 30 seconds. On the first start of 3.0, the UI
+records the keys already in use (and all existing Xray keys) without events.
 
 ## Xray (3x-ui)
 
@@ -697,7 +696,9 @@ devices.
 
    Send `/start` to the bot from your own account. The bot answers with your Telegram ID. Enter it there as *Your
    chat ID* and press *Send test message*. Access requests from people the bot
-   does not know, and newly linked accounts, go to that chat.
+   does not know go to that chat. A client who opens the bot for the first
+   time, or connects for the first time, sends no message there: the
+   Clients page shows it.
 
    The server needs outgoing HTTPS to `api.telegram.org`
    (`curl -sI https://api.telegram.org`). The bot polls, so no port is opened.

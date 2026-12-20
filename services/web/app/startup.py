@@ -6,6 +6,7 @@ import secrets
 import time
 
 from . import auth, network, pki
+from .clients_view import release_telegram
 from .core import db, log
 from .pki import PkiError
 from .settings import settings
@@ -19,6 +20,7 @@ def bootstrap() -> None:
     for d in (settings.clients_dir, settings.static_dir, settings.guests_dir, settings.suspended_dir, settings.openvpn_dir / "db"):
         d.mkdir(parents=True, exist_ok=True)
     remember_pushed_routes()
+    release_telegram()      # clients revoked before 5.8, or outside the UI
     if db.one("SELECT 1 FROM users LIMIT 1") is None:
         password = settings.admin_password or secrets.token_urlsafe(12)
         db.execute("INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)",
