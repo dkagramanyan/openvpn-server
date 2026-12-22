@@ -70,7 +70,7 @@ def share_token(client, kind):
 @pytest.mark.parametrize("when", ["off", "down", "down, then a key", "off and down"])
 def test_a_revoked_clients_xray_key_never_passes_to_a_reused_name(client, panel, monkeypatch, when):
     from app import xray
-    monkeypatch.setattr(xray, "ensure_rule", lambda tag: False)
+    monkeypatch.setattr(xray, "ensure_rules", lambda db, tags: False)
     xray.link(db, "alice")
     (old,) = panel.clients
 

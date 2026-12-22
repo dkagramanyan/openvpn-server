@@ -18,16 +18,16 @@ router = APIRouter()
 @router.get("/api/xray/settings")
 def get_xray_settings(user: dict[str, Any] = Authed):
     """On or off, and what 3x-ui has for clients (or why it cannot be asked). missing: ready-made
-    protocols it does not have; note: why Hysteria2 is not among those that can be added."""
+    protocols it does not have; note: why those with our own certificate cannot be added."""
     try:
         rows, error = xray.inbounds(), None
     except PkiError as exc:
         rows, error = [], str(exc)
     missing = [] if error else xray.missing(rows)
-    note = xray.no_certificate(settings.relay_cert_domain) if "hysteria2" in missing else None
+    note = xray.no_certificate(settings.relay_cert_domain) if set(xray.OWN_CERTIFICATE) & set(missing) else None
     return {**xray.get_settings(db), "error": error, "note": note,
             "inbounds": [{**row, "title": xray.title(row)} for row in rows if row["protocol"] in xray.SHARED],
-            "missing": [xray.READY_MADE[kind][0] for kind in missing if not (kind == "hysteria2" and note)]}
+            "missing": [xray.READY_MADE[kind][0] for kind in missing if not (kind in xray.OWN_CERTIFICATE and note)]}
 
 
 @router.put("/api/xray/settings", dependencies=[Csrf])

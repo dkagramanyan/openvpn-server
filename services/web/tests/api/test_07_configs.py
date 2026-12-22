@@ -84,7 +84,7 @@ def test_a_suspended_client_is_refused_everywhere_and_comes_back(client, panel, 
     from app import core, xray
     killed = []
     monkeypatch.setattr(core.mgmt, "kill", lambda name: killed.append(name) or "SUCCESS")
-    monkeypatch.setattr(xray, "ensure_rule", lambda tag: False)
+    monkeypatch.setattr(xray, "ensure_rules", lambda db, tags: False)
     client.post("/api/clients/alice/xray-keys", json={}, headers=H)
     email = next(iter(panel.clients))
     _, code, device = bound_download(client)

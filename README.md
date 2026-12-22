@@ -7,7 +7,7 @@ It runs in Docker and offers three ways to connect, all managed in one web UI:
 |---|---|---|
 | **OpenVPN** | any device | internet, and your LAN with full access |
 | **Apple Network Relay** | iPhone and iPad (iOS 17+), Mac (macOS 14+), with no app to install | internet, and your LAN with full access |
-| **Xray** (3x-ui) | networks that block OpenVPN | internet only |
+| **Xray** (3x-ui) | Happ, INCY and v2RayTun on every device | internet, and your LAN with full access |
 
 ## Features
 

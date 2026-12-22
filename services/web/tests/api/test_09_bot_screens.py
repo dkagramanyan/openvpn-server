@@ -141,7 +141,7 @@ def test_bot_admin_answers_requests_suspends_and_manages_devices(client, panel, 
     bot, api = telegram
     bot.admin_chat = 4242
     monkeypatch.setattr(core.mgmt, "kill", lambda name: "SUCCESS")
-    monkeypatch.setattr(xray, "ensure_rule", lambda tag: False)
+    monkeypatch.setattr(xray, "ensure_rules", lambda db, tags: False)
     boss, other = {"id": 3003, "username": "Boss_TG", "first_name": "Boss"}, {"id": 7007, "username": "x_admin"}
     def tap(data, who=boss, message_id=None):
         bot.handle_button(press(data, who["id"], who.get("username"), message_id=message_id) | {"from": who})

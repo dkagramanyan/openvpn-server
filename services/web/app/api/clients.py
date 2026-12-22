@@ -282,9 +282,16 @@ def set_access(name: str, body: AccessBody, user: dict[str, Any] = Authed):
         except ManagementError as exc:
             if "not found" not in str(exc).lower():
                 log.warning("could not reconnect %s after an access change: %s", name, exc)
-    return {"guest": body.guest, "reconnected": reconnected,
-            "note": "Applies to OpenVPN and the relay alike: connected OpenVPN devices reconnect now, "
-                    "the relay follows within seconds"}
+    note = "Applies to OpenVPN, the relay and Xray alike: connected OpenVPN devices reconnect now, the others follow within seconds"
+    pending = False
+    if changed:
+        try:
+            xray.apply_access(db, name)
+        except PkiError as exc:
+            pending = True
+            log.warning("xray: the access of %s not changed yet: %s", name, exc)
+            note += "; Xray follows at the next hourly check (3x-ui did not answer)"
+    return {"guest": body.guest, "reconnected": reconnected, "xray_pending": pending, "note": note}
 
 
 @router.put("/api/clients/{name}/suspend", dependencies=[Csrf])

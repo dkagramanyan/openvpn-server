@@ -56,15 +56,15 @@ A separate hostname for the links also works. Make the proxy add the header
 ## Guests: internet, no LAN
 
 A client has **full access** (internet, LAN, this server) or is a **guest**. A
-guest gets the internet through this server, over OpenVPN or the Apple relay, so
+guest gets the internet through this server, over OpenVPN, the Apple relay or Xray, so
 whatever your LAN router does to the traffic of this server (podkop or
 other filtering, its DNS) also applies to guests. A guest reaches nothing of
 your own network: no LAN, none of your websites, no administrator page.
 
-| | OpenVPN | Apple relay |
-|---|---|---|
-| Full access | everything: internet, LAN, this server | everything: internet and LAN |
-| Guest | internet and the pushed DNS servers | internet |
+| | OpenVPN | Apple relay | Xray |
+|---|---|---|---|
+| Full access | everything: internet, LAN, this server | everything: internet and LAN | everything: internet and LAN |
+| Guest | internet and the pushed DNS servers | internet | internet |
 
 `services/openvpn/bin/guest-portal.sh` enforces these rules:
 
@@ -78,6 +78,7 @@ your own network: no LAN, none of your websites, no administrator page.
   local: private ranges, `100.64/10`, the relay host's own networks and the
   networks in **Networks guests cannot reach**. Until you change that list,
   it is the routes in OpenVPN → Settings.
+* **Xray guests**: the routing rules that this UI keeps in 3x-ui, see [Xray](#xray-3x-ui).
 * **Your public address**: a device inside your network that opens your public
   hostname reaches the reverse proxy through your router (hairpin NAT). The
   request then comes from the router's address. Keep that address out of the
@@ -86,12 +87,13 @@ your own network: no LAN, none of your websites, no administrator page.
   their own addresses.
 
 Access is one rule per client. You set it in this UI, and it applies to
-OpenVPN and the relay alike. A guest reaches the same things either way. A
-revoked or expired certificate closes both.
+OpenVPN, the relay and Xray alike. The list *Networks guests cannot reach* applies to the relay only. A
+revoked or expired certificate closes them all.
 
 A change between guest and full access applies at once. Connected OpenVPN devices are reconnected and get an
-address from the other range. The relay follows within seconds. You do not
-have to issue either profile again. Two rules apply to OpenVPN only, because
+address from the other range. The relay and Xray follow within seconds. When a client with Xray keys becomes a
+guest, Xray restarts, which ends open connections to the LAN: all Xray devices reconnect by themselves. You do not
+have to issue any profile again. Two rules apply to OpenVPN only, because
 the relay has no place for them: the 2FA code and the custom rules in
 `fw-rules.sh`.
 
@@ -586,29 +588,30 @@ records the keys already in use (and all existing Xray keys) without events.
 ## Xray (3x-ui)
 
 The `xui` service runs [3x-ui](https://github.com/MHSanaei/3x-ui) (Xray with
-a panel) next to OpenVPN and the relay. It is for networks that block
-OpenVPN. Every client has **one link** for Happ, INCY or v2RayTun. The app shows
+a panel) next to OpenVPN and the relay. The bot offers it first on Android, Windows
+and Linux. Every client has **one link** for Happ, INCY or v2RayTun. The app shows
 all protocols (inbounds) that are on in 3x-ui, and the person can switch between
 them. Each device gets keys of its own.
 
 1. Run `sudo docker compose up -d xui`.
 2. In this UI, open the **3x-ui** page and turn on **Offer Xray to clients**. If
-   3x-ui has no protocols yet, this adds three with random keys. It takes some
+   3x-ui has no protocols yet, this adds four with random keys. It takes some
    seconds:
 
    | Protocol | Port | When |
    | --- | --- | --- |
-   | VLESS REALITY | 8445 TCP | The usual choice |
+   | VLESS TLS | 8449 TCP | The usual choice: plain HTTPS to your own name, nothing disguised |
+   | VLESS REALITY | 8445 TCP | The network blocks VLESS TLS |
    | VLESS XHTTP | 8448 TCP | The network cuts REALITY over plain TCP |
    | Hysteria2 | 8446 UDP | Weak Wi-Fi and mobile networks |
 
    When a port is in use on this server, the next free one is taken: the page
    shows the real ports. REALITY needs a website to borrow its TLS handshake
-   from. 3x-ui picks the first of its list that this server can use. Hysteria2 uses
+   from. 3x-ui picks the first of its list that this server can use. VLESS TLS and Hysteria2 use
    the relay's certificate, so `RELAY_CERT_DOMAIN` must be set and that name must
    point at this server. `relay-cert` keeps a copy for 3x-ui in the volume
    `xui-tls`. Without the certificate only the other two are added, and
-   the page says why. When 3x-ui misses one of the three later, the page
+   the page says why. When 3x-ui misses one of the four later (VLESS TLS on a server older than 5.12), the page
    has a button that adds it.
 3. On the router, forward the port of each protocol to this server.
 
@@ -659,13 +662,30 @@ page. The keys in it carry the public host of profiles (Settings).
   create a client again under its name, the UI removes its 3x-ui client at
   once. An hourly check removes what is left and moves end dates after
   renewals.
-* Xray gives only the internet, to full-access clients and guests alike. A
-  routing rule (`ruleTag` `openvpn-ui-no-lan`, kept right after 3x-ui's own
-  `api` rule) sends private ranges, the pushed routes and every network of
-  this host to `blocked`. The same networks are blocked once more in every
-  `freedom` outbound (`finalRules`), after Xray has looked a name up. This holds
-  for all inbounds of 3x-ui, also the ones you make in the panel by hand. Use
-  OpenVPN for the LAN.
+* **Access** on the client page counts here too. A guest gets only the internet. A
+  client with full access also reaches the LAN, by address and by name. This UI keeps
+  the rules in 3x-ui, right after its own `api` rule. Do not edit them there:
+  * `openvpn-ui-no-lan` sends private ranges, the pushed routes and every network of
+    this host to `blocked`. The same networks are blocked once more in every `freedom`
+    outbound (`finalRules`), after Xray has looked a name up. This holds for all
+    inbounds of 3x-ui, also the ones you make in the panel by hand.
+  * `openvpn-ui-full` lets the keys of clients with full access through to the LAN. This server's
+    loopback, link-local and multicast addresses stay closed to them.
+  * `openvpn-ui-full-dns` answers their name lookups from the DNS servers of
+    Relay → Settings → Relay network (else OpenVPN's), so names that only your router
+    knows work. If you set DNS servers in the 3x-ui panel, this rule is left out. A change of the
+    servers reaches Xray within an hour and restarts it once.
+  * Names of LAN sites open only while the first outbound in 3x-ui is a `freedom` one
+    (the default). Addresses always work.
+  * **The app must send LAN addresses into the VPN, and by default it does not.** Happ, INCY and
+    v2RayTun on Android keep private addresses outside, and no link can change that. Each person
+    with full access changes it once and connects again. Happ: remove `10.0.0.0/8`,
+    `172.16.0.0/12` and `192.168.0.0/16` from *Excluded routes*. INCY and v2RayTun: turn off
+    *Bypass LAN*. The bot shows this to clients with full access. iPhone and the desktop
+    apps are not checked: look for the same setting there.
+  * Names of the LAN need plain DNS from the phone: set *Private DNS* of Android to *Off* if they
+    do not open. OpenVPN and the relay need none of this.
+  * `198.18.0.0/15` is not blocked: a router with podkop answers with these addresses.
 * The 3x-ui panel shows the traffic per client. The charts of this UI count
   OpenVPN and the relay.
 * `data/xui/` holds the 3x-ui database and the UI's API token and
@@ -747,7 +767,8 @@ person goes back.
   question of *+ Подключить устройство*.
 * **+ Подключить устройство**: the bot asks *what the device is* (iPhone / iPad,
   Android, Mac, Windows, Linux / router). The answer picks the way to connect:
-  Apple Relay on iPhone, iPad and Mac (no app), OpenVPN elsewhere. One screen then
+  Apple Relay on iPhone, iPad and Mac (no app), Xray (Happ) elsewhere, and OpenVPN when
+  these are off or no place for a device is free. One screen then
   has everything:
   * the app (OpenVPN Connect or Happ) and the steps;
   * the link: *Открыть ссылку*, *Скопировать ссылку* and *QR-код* (a photo to scan

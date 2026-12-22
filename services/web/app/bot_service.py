@@ -193,8 +193,9 @@ class BotAdmin:
         """The new end of the client's access."""
         return self._run(lambda: renew(name, DaysBody(days=days), actor))["client"]["expires"]
 
-    def access(self, name: str, guest: bool, actor: dict) -> None:
-        self._run(lambda: set_access(name, AccessBody(guest=guest), actor))
+    def access(self, name: str, guest: bool, actor: dict) -> bool:
+        """False: Xray has not followed yet."""
+        return not self._run(lambda: set_access(name, AccessBody(guest=guest), actor))["xray_pending"]
 
     def limit(self, name: str, value: int, actor: dict) -> None:
         self._run(lambda: set_config_limit(name, ConfigLimitBody(limit=value), actor))

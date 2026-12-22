@@ -17,9 +17,9 @@ from .texts import (
     HOME,
     KEY_STEPS,
     KINDS,
+    LAN_STEPS,
     LINK_STEPS,
     LINUX_STEPS,
-    NO_LAN,
     ONCE,
     PLATFORM_LABELS,
     PLATFORMS,
@@ -63,7 +63,7 @@ class ClientScreens:
 
     def methods(self, info: dict, platform: str) -> list[str]:
         """The ways to connect a device of this platform, the one to use first in front."""
-        order = ("relay", "openvpn", "xray") if platform in ("ios", "mac", "-") else ("openvpn", "xray")
+        order = ("relay", "xray", "openvpn") if platform in ("ios", "mac", "-") else ("xray", "openvpn")
         return [kind for kind in order if self.offered(info, kind)]
 
     @staticmethod
@@ -149,7 +149,7 @@ class ClientScreens:
             if not data["limit"] or (full and not any(item.get("device") for item in data["items"])):
                 return self.limit_view(ctx, info, platform)
             link = self.xray_link(ctx["name"])
-            steps = KEY_STEPS + ("" if info["guest"] else NO_LAN)
+            steps = KEY_STEPS + ("\n\nДля роутера нажмите «Через OpenVPN»." if platform == "linux" else "") + ("" if info["guest"] else LAN_STEPS)
             if full:
                 steps += (f"\n\nВсе места заняты: {data['used']} из {data['limit']}. Новое устройство не подключится. Сначала "
                           "удалите старое в главном меню и снова откройте «Ключ Xray»: ссылка может смениться.")
@@ -244,6 +244,8 @@ class ClientScreens:
             return "Доступ приостановлен" if info["valid"] else "Доступ закончился"
         if verb != "st":
             kind = self.methods(info, platform)[0]
+            if kind == "xray" and info["used"] >= info["limit"]:
+                kind = "openvpn"            # needs no place
         if kind not in KINDS:
             return "Кнопка устарела"
         if step != "3" or not self.offered(info, kind):

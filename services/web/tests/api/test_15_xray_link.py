@@ -23,11 +23,12 @@ def clean():
 
 @pytest.fixture
 def three(panel, monkeypatch, tmp_path):
-    """3x-ui with all three protocols, all on."""
+    """3x-ui with the three protocols of a server from before 5.12, all on."""
     from app import xray
+    monkeypatch.setattr(xray, "READY_MADE", {kind: made for kind, made in xray.READY_MADE.items() if kind != "tls"})
     from app.settings import settings
     monkeypatch.setattr(settings, "relay_cert_domain", "relay.example.com")
-    monkeypatch.setattr(xray, "ensure_rule", lambda tags: False)
+    monkeypatch.setattr(xray, "ensure_rules", lambda db, tags: False)
     (tmp_path / "fullchain.pem").touch()
     monkeypatch.setattr(xray, "CERT_SEEN", tmp_path / "fullchain.pem")
     assert xray.add_missing("relay.example.com") == ["VLESS XHTTP, port 8448", "Hysteria2, port 8446"]
@@ -190,19 +191,21 @@ def test_an_empty_3x_ui_gets_ready_made_protocols(client, panel, monkeypatch, tm
     assert "not there yet" in client.get("/api/xray/settings").json()["note"]
     (tmp_path / "fullchain.pem").touch()
     info = client.get("/api/xray/settings").json()
-    assert info["note"] is None and info["missing"] == ["Hysteria2"]
-    assert client.post("/api/xray/protocols", json={}, headers=H).json() == {"added": ["Hysteria2, port 8446"]}
-    _, xhttp, hysteria = panel.inbounds
+    assert info["note"] is None and info["missing"] == ["VLESS TLS", "Hysteria2"]
+    assert client.post("/api/xray/protocols", json={}, headers=H).json() == {"added": ["VLESS TLS, port 8450", "Hysteria2, port 8446"]}
+    _, xhttp, tls, hysteria = panel.inbounds
     reality = xhttp["stream"]["realitySettings"]
     assert reality["serverNames"] == ["site.example"] and reality["privateKey"] == "private"
     assert hysteria["stream"]["tlsSettings"]["certificates"][0]["keyFile"] == "/etc/xui-tls/privkey.pem"
+    assert tls["security"] == "tls" and tls["stream"]["tlsSettings"]["serverName"] == "relay.example.com"
+    assert [xray.title(t) for t in xray.targets()] == ["VLESS TLS", "VLESS REALITY", "VLESS REALITY XHTTP", "Hysteria2"]       # the first in the apps
     rule = next(r for r in panel.template["routing"]["rules"] if r.get("ruleTag"))
     assert rule["outboundTag"] == "blocked" and rule["inboundTag"] == [row["tag"] for row in panel.inbounds]   # no LAN on any of them
     # Off and on again, or one deleted in the panel: nothing is added by itself.
     del panel.inbounds[0]
     for on in (False, True):
         assert client.put("/api/xray/settings", json={"enabled": on}, headers=H).status_code == 200
-    assert len(panel.inbounds) == 2 and client.get("/api/xray/settings").json()["missing"] == ["VLESS REALITY"]
+    assert len(panel.inbounds) == 3 and client.get("/api/xray/settings").json()["missing"] == ["VLESS REALITY"]
 
 
 @pytest.mark.parametrize("moment", ["before the lock", "after it"])
@@ -261,6 +264,70 @@ def test_a_key_made_half_way_takes_no_place(client, three, monkeypatch):
     assert len(three.clients) == len(devices(client)) == 1 and len(xray.keys(db, "alice")) == 1
 
 
+def test_the_access_of_a_client_counts_in_xray_too(client, three, monkeypatch):
+    from app import relay, xray
+    monkeypatch.undo()                              # the real ensure_rules, against the fake panel
+    monkeypatch.setattr(xray, "call", three)
+    rules = lambda: {r["ruleTag"]: r.get("user") for r in three.template["routing"]["rules"] if r.get("ruleTag")}
+    access = lambda guest: client.put("/api/clients/alice/access", json={"guest": guest}, headers=H).json()
+    assert not relay.is_guest("alice")
+    load(client, link_path(client), "phone-0001")
+    assert rules()[xray.FULL_TAG] == list(three.clients) and len(three.clients) == 1 and three.restarts == 0      # the rule comes with the first key
+    try:
+        assert "Xray" in access(True)["note"] and list(rules()) == [xray.RULE_TAG] and three.restarts == 1    # open connections end
+        access(True)
+        assert three.restarts == 1
+        access(False)
+        assert xray.FULL_TAG in rules() and three.restarts == 1
+        # A guest whose first key cannot get its rules gets no key.
+        def down(method, path, *args, **kwargs):
+            if path.startswith("panel/api/xray/"):
+                raise pki.PkiError("3x-ui is not reachable")
+            return three(method, path, *args, **kwargs)
+        monkeypatch.setattr(xray, "call", down)
+        assert "3x-ui did not answer" in access(True)["note"]
+        assert load(client, link_path(client), "laptop-0002").status_code == 503 and len(devices(client)) == 1
+        monkeypatch.setattr(xray, "call", three)
+        xray.reconcile(db)                          # nobody was given it, and it is gone
+        assert len(three.clients) == 1
+    finally:
+        pki.set_guest("alice", False)
+
+
+def test_a_new_guest_loses_the_lan_also_while_xray_is_off_or_does_not_answer(client, three, monkeypatch):
+    from app import xray
+    monkeypatch.undo()
+    monkeypatch.setattr(xray, "call", three)
+    monkeypatch.setattr(xray, "lan_dns", lambda db: [])
+    rules = lambda: [r.get("ruleTag") for r in three.template["routing"]["rules"]]
+    access = lambda guest: client.put("/api/clients/alice/access", json={"guest": guest}, headers=H).json()
+    load(client, link_path(client), "phone-0001")
+    try:
+        db.set_setting("xray", json.dumps({"enabled": False}))          # not offered any more: the key still works
+        assert access(True)["xray_pending"] is False and xray.FULL_TAG not in rules() and three.restarts == 1
+        access(False)
+        def down(*args, **kwargs):
+            raise pki.PkiError("3x-ui is not reachable")
+        monkeypatch.setattr(xray, "call", down)
+        assert access(True)["xray_pending"] is True
+        xray.reconcile(db)
+        monkeypatch.setattr(xray, "call", three)
+        assert xray.FULL_TAG in rules() and three.restarts == 1
+        for _ in range(2):                                              # the next check does it, with the restart, once
+            xray.reconcile(db)
+            assert xray.FULL_TAG not in rules() and three.restarts == 2
+    finally:
+        pki.set_guest("alice", False)
+
+
+def test_only_keys_of_this_ui_open_the_lan(client, three, monkeypatch):
+    from app import xray
+    load(client, link_path(client), "phone-0001")
+    (email,) = three.clients
+    three.clients["alice"] = {**three.clients[email], "email": "alice", "comment": ""}      # made by hand in 3x-ui
+    assert xray.full_users(db) == [email]
+
+
 def test_a_link_with_another_public_port_is_kept(client, three, monkeypatch):
     """An inbound with a Host in 3x-ui: its link has the Host's port."""
     from app import xray
@@ -299,7 +366,7 @@ def test_one_ready_made_protocol_that_fails_does_not_stop_the_others(client, pan
     refused = client.post("/api/xray/protocols", json={}, headers=H)            # nothing could be added: the reason
     assert refused.status_code == 400 and "no website" in refused.json()["detail"]
     (tmp_path / "fullchain.pem").touch()
-    assert client.post("/api/xray/protocols", json={}, headers=H).json() == {"added": ["Hysteria2, port 8446"]}
+    assert client.post("/api/xray/protocols", json={}, headers=H).json() == {"added": ["VLESS TLS, port 8449", "Hysteria2, port 8446"]}
     assert client.get("/api/xray/settings").json()["missing"] == ["VLESS REALITY", "VLESS XHTTP"]
 
 

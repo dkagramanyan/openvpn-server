@@ -229,8 +229,9 @@ class AdminClients:
                 return "Продлено"
             if verb == "ug":
                 guest = not self.admin.card(name)["guest"]
-                self.admin.access(name, guest, actor)
-                self.render(ctx, *self.user_view(ctx, name, "Теперь гость." if guest else "Теперь полный доступ."))
+                done = self.admin.access(name, guest, actor)
+                self.render(ctx, *self.user_view(ctx, name, ("Теперь гость." if guest else "Теперь полный доступ.") + (
+                    "" if done else " Сервер Xray не ответил: в Xray доступ сменится в течение часа.")))
                 return None
             if verb == "ul":
                 card = self.admin.card(name)

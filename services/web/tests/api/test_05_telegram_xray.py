@@ -4,7 +4,7 @@ import plistlib
 import re
 
 import pytest
-from app import relay
+from app import pki, relay
 from app.core import db
 
 from .env import TMP, H, data_of, labels, press, tg
@@ -155,7 +155,17 @@ def test_telegram_bot_sets_a_device_up_on_one_screen(client, telegram, xray_on, 
     assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
     bot.handle(tg("/start"))
     menu = len(api.sent)
-    bot.handle_button(press("pf:android"))                      # Android: OpenVPN first
+    bot.handle_button(press("pf:android"))                      # Android: Xray (Happ) first
+    assert api.screen["text"].startswith("Android · Xray\n") and "Через OpenVPN" in labels(api.screen)
+    assert "роутера" not in api.screen["text"]
+    bot.handle_button(press("pf:linux"))
+    assert "Для роутера нажмите «Через OpenVPN»" in api.screen["text"]
+    with monkeypatch.context() as m:                            # no place for a device is free: the way that needs none
+        info = bot.info
+        m.setattr(bot, "info", lambda name: {**info(name), "used": 2, "limit": 2})
+        bot.handle_button(press("pf:android"))
+        assert api.screen["text"].startswith("Android · OpenVPN\n")
+    bot.handle_button(press("st:android:openvpn"))
     screen = api.screen
     url = re.search(r"https://vpn\.example\.test/p/\S+", screen["text"]).group(0)
     assert screen["message_id"] == menu and screen["text"].startswith("Android · OpenVPN\n") and "шаг" not in screen["text"]
@@ -186,7 +196,7 @@ def test_telegram_bot_sets_a_device_up_on_one_screen(client, telegram, xray_on, 
     monkeypatch.setattr(core.collector, "snapshot", lambda: live)
     bot.handle_button(press(check))
     assert api.screen["text"].startswith("Подключено. OpenVPN в сети: 1.\n\nalice") and "show_alert" not in api.log[-1][1]
-    bot.handle_button(press("pf:linux"))                        # no app to offer: a package and the file
+    bot.handle_button(press("st:linux:openvpn"))                        # no app to offer: a package and the file
     assert "NetworkManager" in api.screen["text"] and labels(api.screen)[0] == "Открыть ссылку"
     bot.handle_button(press("st:-:relay"))                      # a way that is off
     assert "Этот способ сейчас не работает" in api.screen["text"]
@@ -195,8 +205,7 @@ def test_telegram_bot_sets_a_device_up_on_one_screen(client, telegram, xray_on, 
     assert "сервер Xray не отвечает" in api.notes[-1]
 
 
-def test_telegram_bot_shows_the_xray_key_in_one_tap(client, telegram, xray_on, monkeypatch):
-    from app import relay
+def test_telegram_bot_shows_the_xray_key_in_one_tap(client, telegram, xray_on):
     bot, api = telegram
     assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
     bot.handle(tg("/start"))
@@ -209,9 +218,14 @@ def test_telegram_bot_shows_the_xray_key_in_one_tap(client, telegram, xray_on, m
         bot.handle_button(press(data))
     token = db.one("SELECT token FROM xray_links WHERE client_name = 'alice' AND closed_at IS NULL")["token"]
     url, screen = "https://vpn.example.test/s/" + token, api.screen
-    assert screen["text"].startswith("Ключ Xray\n\n" + url + "\n") and "без локальной сети" in screen["text"] and "одноразовая" not in screen["text"]
+    assert screen["text"].startswith("Ключ Xray\n\n" + url + "\n") and "одноразовая" not in screen["text"]
     assert labels(screen) == ["Скачать Happ", "Открыть ссылку", "Скопировать ссылку", "QR-код", "Проверить подключение", "Не получается", "Главное меню"]
     assert screen["reply_markup"]["inline_keyboard"][1][0]["url"] == url
+    assert "Excluded routes" in screen["text"]                  # full access: how the app lets the LAN in; a guest has no LAN
+    pki.set_guest("alice", True)
+    bot.handle_button(press(key))
+    assert "Excluded routes" not in api.screen["text"] and "Установите Happ" in api.screen["text"]
+    pki.set_guest("alice", False)
     # The client's own link, no one-time one; the event log has it once.
     assert db.one("SELECT count(*) AS n FROM share_tokens")["n"] == before
     assert len([e for e in client.get("/api/events").json()["events"] if e["kind"] == "xray_link_shown"]) == 1
@@ -221,9 +235,6 @@ def test_telegram_bot_shows_the_xray_key_in_one_tap(client, telegram, xray_on, m
     bot._links.clear()                                          # a restart, or an hour later: this link does not expire
     bot.handle_button(press(data_of(screen, "QR-код")))
     assert len(api.photos) == photos + 1 and api.notes[-1] == "QR-код отправлен"
-    monkeypatch.setattr(relay, "is_guest", lambda name: True)
-    bot.handle_button(press(key))
-    assert "без локальной сети" not in api.screen["text"]
 
 
 def test_a_new_telegram_username_closes_the_xray_link_of_the_old_account(client, telegram, xray_on):
@@ -264,7 +275,7 @@ def test_buttons_of_menus_sent_before_5_11_still_work(client, telegram, xray_on)
     bot, api = telegram
     assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
     bot.handle(tg("/start"))
-    for data, title in (("st:android:openvpn:1", "Android · OpenVPN"), ("st:android:xray:2", "Android · Xray"), ("alt:win", "Windows · OpenVPN"),
+    for data, title in (("st:android:openvpn:1", "Android · OpenVPN"), ("st:android:xray:2", "Android · Xray"), ("alt:win", "Windows · Xray"),
                         ("st:-:openvpn:2", "OpenVPN"), ("devices", "alice"), ("dv:openvpn:-", "alice"), ("qr", None)):
         bot.handle_button(press(data))
         assert api.notes[-1] != "Кнопка устарела" and (title is None or api.screen["text"].split("\n")[0] == title), data
@@ -273,8 +284,11 @@ def test_buttons_of_menus_sent_before_5_11_still_work(client, telegram, xray_on)
         assert api.notes[-1] == "Кнопка устарела", data
 
 
-def test_xray_rule_sits_after_the_api_rule_and_is_written_once(monkeypatch):
+def test_xray_rules_sit_after_the_api_rule_and_are_written_once(monkeypatch):
     from app import xray
+    full, servers = [], []
+    monkeypatch.setattr(xray, "full_users", lambda db: list(full))
+    monkeypatch.setattr(xray, "lan_dns", lambda db: list(servers))
     template = {"routing": {"rules": [{"type": "field", "inboundTag": ["api"], "outboundTag": "api"},
                                       {"type": "field", "ip": ["geoip:cn"], "outboundTag": "blocked"}]},
                 "outbounds": [{"protocol": "freedom", "tag": "direct"},
@@ -288,19 +302,51 @@ def test_xray_rule_sits_after_the_api_rule_and_is_written_once(monkeypatch):
         if path == "panel/api/xray/update":
             template.clear(); template.update(json.loads(form["xraySetting"]))
     monkeypatch.setattr(xray, "call", call)
-    monkeypatch.setattr(xray, "host_networks", lambda: ["192.0.2.0/24"])
-    monkeypatch.setattr(xray.network, "pushed_routes", lambda: ["198.51.100.0/24"])
-    assert xray.ensure_rule(["in-8445-tcp"]) is True
+    monkeypatch.setattr(xray, "host_networks", lambda: ["192.0.3.0/24", "10.0.0.0/8", "172.18.0.0/16"])
+    monkeypatch.setattr(xray.network, "pushed_routes", lambda: ["198.52.100.0/24"])
+    ensure = lambda: xray.ensure_rules(db, ["in-8445-tcp"])
+    assert ensure() is True
     rules = template["routing"]["rules"]
     assert rules[0]["inboundTag"] == ["api"] and rules[1]["ruleTag"] == xray.RULE_TAG and rules[2]["ip"] == ["geoip:cn"]
-    assert rules[1]["ip"] == ["geoip:private", "192.0.2.0/24", "198.51.100.0/24"] and rules[1]["inboundTag"] == ["in-8445-tcp"]
+    assert rules[1]["ip"] == [*xray.PRIVATE, "192.0.3.0/24", "198.52.100.0/24"] and rules[1]["inboundTag"] == ["in-8445-tcp"]
+    assert not any(net.startswith("198.18.") for net in rules[1]["ip"])         # FakeIP: the sites the router's podkop reroutes
     assert {"protocol": "blackhole", "tag": "blocked"} in template["outbounds"]
     ours = {"action": "block", "ip": rules[1]["ip"]}            # the same networks after a name is looked up
     assert template["outbounds"][0]["settings"]["finalRules"] == [ours, {"action": "allow"}]
     assert template["outbounds"][1]["settings"]["finalRules"] == [ours, {"action": "block", "port": "25"}, {"action": "allow"}]
-    assert "panel/api/server/restartXrayService" in calls
+    assert "panel/api/server/restartXrayService" not in calls       # 3x-ui applies it to the running Xray
     calls.clear()
-    assert xray.ensure_rule(["in-8445-tcp"]) is False and calls == ["panel/api/xray/"]    # unchanged: no restart
+    assert ensure() is False and calls == ["panel/api/xray/"]       # unchanged: nothing is written
+    # Full access: the LAN by address before the block, by name after every rule of the panel; never this server's loopback.
+    full.append("alice~12ab34")
+    assert ensure() is True and ensure() is False
+    rules, outbound = template["routing"]["rules"], template["outbounds"][-1]
+    assert [r.get("ruleTag") for r in rules] == [None, xray.FULL_TAG, xray.RULE_TAG, None, xray.FULL_TAG + "-names"]
+    assert all(rules[i]["user"] == full and rules[i]["outboundTag"] == outbound["tag"] == xray.FULL_TAG for i in (1, 4))
+    assert outbound["settings"]["finalRules"] == [{"action": "block", "ip": xray.NEVER}, {"action": "allow"}] and "127.0.0.0/8" in xray.NEVER
+    assert template["outbounds"][0]["settings"]["finalRules"] == [ours, {"action": "allow"}]       # guests: as before
+    # Their lookups go to the LAN's DNS servers, whichever server the device asks; the next one answers when the first is down.
+    servers.extend(["192.0.3.1", "192.0.3.2"])
+    assert ensure() is True and ensure() is False
+    rules, outbounds = template["routing"]["rules"], {o["tag"]: o for o in template["outbounds"]}
+    assert [r.get("ruleTag") for r in rules] == [None, xray.DNS_TAG + "-lookups", xray.DNS_TAG, xray.FULL_TAG, xray.RULE_TAG, None, xray.FULL_TAG + "-names"]
+    assert rules[1]["inboundTag"] == [xray.DNS_TAG] == [template["dns"]["tag"]] and rules[1]["outboundTag"] == xray.FULL_TAG
+    assert rules[2]["user"] == full and rules[2]["port"] == "53" and outbounds[rules[2]["outboundTag"]]["protocol"] == "dns"
+    assert [s["address"] for s in template["dns"]["servers"]] == servers and outbounds[xray.FULL_TAG]["settings"]["domainStrategy"] == "UseIPv4v6"
+    assert outbounds[xray.FULL_TAG]["settings"]["finalRules"][0] == {"action": "allow", "ip": servers, "port": "53"}
+    template["dns"] = {"servers": ["192.0.3.9"]}                # set in the panel: it stays, and lookups go their usual way
+    assert ensure() is True and template["dns"] == {"servers": ["192.0.3.9"]} and ensure() is False
+    assert not any(str(r.get("ruleTag")).startswith(xray.DNS_TAG) for r in template["routing"]["rules"])
+    assert not any(o["tag"] == xray.DNS_TAG for o in template["outbounds"])
+    del template["dns"]
+    assert ensure() is True and template["dns"]["tag"] == xray.DNS_TAG
+    servers.clear()
+    assert ensure() is True and "dns" not in template
+    template["outbounds"].insert(0, {"protocol": "wireguard", "tag": "warp"})       # the panel sends everything elsewhere: names stay there
+    assert ensure() is True and [r.get("ruleTag") for r in template["routing"]["rules"]][-1] is None
+    full.clear()
+    assert ensure() is True and not any(o["tag"] == xray.FULL_TAG for o in template["outbounds"])
+    assert [r.get("ruleTag") for r in template["routing"]["rules"]] == [None, xray.RULE_TAG, None]
 
 
 def test_telegram_token_and_admin_chat_are_set_in_the_ui(client, monkeypatch):

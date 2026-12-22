@@ -234,6 +234,10 @@ function drawSavedViews() {
     h('button', { class: 'btn ghost sm', title: 'Forget this view', 'aria-label': 'Forget the view ' + v.name, onClick: () => storeViews(list.filter((_, j) => j !== i)) }, icon('x')))));
 }
 
+async function putAccess(name, guest) {
+  const r = await api(`/api/clients/${encodeURIComponent(name)}/access`, { method: 'PUT', body: { guest } });
+  if (r.xray_pending) throw new Error('Access changed, but 3x-ui did not answer: Xray follows within an hour');
+}
 function clientsView(el) {
   const saved = (() => { try { return JSON.parse(localStorage.getItem('clients:view') || '{}') || {}; } catch (_) { return {}; } })();
   const MAIN = [['all', 'All'], ['online', 'Online'], ['expiring', 'Needs renewal'], ['never', 'Never connected'], ['guests', 'Guests'], ['suspended', 'Suspended']];
@@ -301,14 +305,14 @@ function clientsView(el) {
     return h('div', { class: 'traffic-cell', title: `↓ ${fmtBytes(t.bytes_out)} · ↑ ${fmtBytes(t.bytes_in)} · ${splitText(t, 'out')}` },
       sparkline(c.spark), h('span', { class: 'num small ink2' }, all ? fmtBytes(all) : '—'), topSection(c));
   }
-  const confirmAccess = async (names, guest) => confirmDialog(guest ? 'Make guests' : 'Give full access', `${names.join(', ')}: ${guest ? 'internet only, no LAN' : 'internet, LAN and this server'}. OpenVPN devices reconnect now. The relay follows within seconds.`, guest ? 'Make guests' : 'Give full access');
+  const confirmAccess = async (names, guest) => confirmDialog(guest ? 'Make guests' : 'Give full access', `${names.join(', ')}: ${guest ? 'internet only, no LAN' : 'internet, LAN and this server'}. OpenVPN devices reconnect now. The relay and Xray follow within seconds.`, guest ? 'Make guests' : 'Give full access');
   const confirmSuspend = async names => confirmDialog('Suspend', `${names.join(', ')} lose${names.length === 1 ? 's' : ''} access now on OpenVPN, the relay and Xray. Profiles and keys stay, so resuming needs nothing on the devices.`, 'Suspend', true);
   const confirmRevoke = async names => confirmDialog('Revoke certificates', `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} disconnected and cannot connect again. This cannot be undone.`, 'Revoke', true);
   function moreMenu(c) {
     const one = [c.name], path = `/api/clients/${enc(c)}`;
     return menuButton(h('span', { 'aria-label': 'More actions for ' + c.name }, '⋯'), () => [
       h('a', { class: 'btn', role: 'menuitem', href: '#/clients/' + enc(c) }, 'Open'),
-      c.state === 'valid' ? h('button', { class: 'btn', role: 'menuitem', onClick: async () => { if (await confirmAccess(one, !c.guest)) { await withToast(api(path + '/access', { method: 'PUT', body: { guest: !c.guest } }), 'Access changed'); load(); } } }, c.guest ? 'Give full access…' : 'Make guest…') : null,
+      c.state === 'valid' ? h('button', { class: 'btn', role: 'menuitem', onClick: async () => { if (await confirmAccess(one, !c.guest)) { await withToast(putAccess(c.name, !c.guest), 'Access changed').catch(() => {}); load(); } } }, c.guest ? 'Give full access…' : 'Make guest…') : null,
       c.state === 'valid' ? h('button', { class: 'btn', role: 'menuitem', onClick: async () => { if (c.suspended || await confirmSuspend(one)) { await withToast(api(path + '/suspend', { method: 'PUT', body: { suspended: !c.suspended } }), c.suspended ? 'Resumed' : 'Suspended'); load(); } } }, c.suspended ? 'Resume' : 'Suspend…') : null,
       c.state !== 'revoked' ? h('button', { class: 'btn danger-text', role: 'menuitem', onClick: async () => { if (await confirmRevoke(one)) { await withToast(api(path + '/revoke', { method: 'POST', body: {} }), 'Certificate revoked'); load(); } } }, 'Revoke…') : null,
       h('button', { class: 'btn danger-text', role: 'menuitem', onClick: async () => { if (await confirmDelete([c])) { await withToast(api(path, { method: 'DELETE' }), 'Client deleted'); load(); } } }, 'Delete…')], 'sm ghost');
@@ -337,7 +341,7 @@ function clientsView(el) {
     const access = guest => async () => {
       const list = valid.filter(c => c.guest !== guest).map(c => c.name);
       if (!list.length) { toast(guest ? 'Already guests' : 'Already full access', 'ok'); return; }
-      if (await confirmAccess(list, guest)) each(list, 'Access changed', name => api(`/api/clients/${encodeURIComponent(name)}/access`, { method: 'PUT', body: { guest } }));
+      if (await confirmAccess(list, guest)) each(list, 'Access changed', name => putAccess(name, guest));
     };
     const names = picked.map(c => c.name);
     bulk.replaceChildren(h('strong', null, `${picked.length} selected`), h('span', { class: 'bulk-names' }, names.slice(0, 4).join(', ') + (names.length > 4 ? ' …' : '')), h('span', { class: 'spacer' }),
@@ -590,8 +594,10 @@ function clientDetailView(el) {
   const setGuest = async g => {
     if (c.guest === g) return;
     const text = g ? `${name} gets internet only: no LAN, no server, no other clients.` : `${name} gets internet, LAN and this server.`;
-    if (await confirmDialog(g ? 'Make guest' : 'Give full access', text + ' OpenVPN devices reconnect now. The relay follows within seconds.', g ? 'Make guest' : 'Give full access'))
-      await call('/access', { method: 'PUT', body: { guest: g } }, 'Access changed');
+    if (await confirmDialog(g ? 'Make guest' : 'Give full access', text + ' OpenVPN devices reconnect now. The relay and Xray follow within seconds.', g ? 'Make guest' : 'Give full access')) {
+      await withToast(putAccess(name, g), 'Access changed').catch(() => {});
+      load();
+    }
   };
   const enable2fa = async () => {
     if (await confirmDialog('Enable two-factor authentication', 'Makes a new TOTP secret and adds "auth-user-pass" to the profile. Send the profile again. 2FA is checked only when the OpenVPN page enforces it.', 'Enable')) {
@@ -802,7 +808,7 @@ async function xrayLinkDialog(name, after) {
   const draw = () => setChildren(box,
     h('textarea', { class: 'input mono', readonly: true, rows: 2, style: 'min-height:0', 'aria-label': 'Xray link', onFocus: e => e.target.select() }, r.url),
     h('div', { class: 'qr' }, h('div', { class: 'code' }, h('img', { src: 'data:image/svg+xml;base64,' + btoa(r.qr_svg), alt: 'QR code of the link' }))),
-    h('p', { class: 'small muted', style: 'margin:0' }, 'Add it once in Happ, INCY or v2RayTun. The app shows every protocol. Each device takes one config. Internet only, no LAN.'),
+    h('p', { class: 'small muted', style: 'margin:0' }, 'Add it once in Happ, INCY or v2RayTun. The app shows every protocol. Each device takes one config. The LAN needs full access, and the setting of the app that keeps LAN addresses out of the VPN turned off.'),
     r.public ? null : warnings(['No website hostname in Settings → Public addresses or OVPN_PROFILE_BASE_URL. The link works only where this admin address is reachable.']),
     h('div', { class: 'row' },
       h('button', { class: 'btn sm', onClick: async () => {
@@ -821,7 +827,7 @@ function xrayKeyDialog(name, r) {
   dialog({ title: `Xray key · ${name}`, body: h('div', { class: 'stack', style: 'gap:10px' },
     h('textarea', { class: 'input mono', readonly: true, rows: 5, 'aria-label': 'Xray key', onFocus: e => e.target.select() }, r.link),
     h('div', { class: 'qr' }, box),
-    h('p', { class: 'small muted', style: 'margin:0' }, 'For one device, one protocol. Internet only, no LAN.')),
+    h('p', { class: 'small muted', style: 'margin:0' }, 'For one device, one protocol. The LAN opens only with full access.')),
     buttons: [{ label: 'Copy', onClick: () => { copyText(r.link, 'Key'); return false; } }, { label: 'Done', cls: 'primary', value: true }] });
 }
 // The client's Apple relay connections: the open ones, then the saved log with its destinations.

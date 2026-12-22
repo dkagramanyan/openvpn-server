@@ -1,6 +1,28 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 5.12.0 - 2026-12-23
+
+Nothing changes in `.env` or the database. The web image is rebuilt, and only the web
+UI and the relay policy restart. Xray restarts once when the new routing rules arrive.
+
+* **The client's access counts in Xray too.** With *Full* (client page → Access) the LAN
+  opens through Happ, INCY and v2RayTun, by address and by the names of your own DNS
+  server. A *Guest* gets the internet only. **Clients who have full access now get the LAN
+  over Xray with this update.** The apps keep private addresses outside the VPN by
+  default, so each person changes one setting in the app: the bot shows it, and the guide
+  has the details. Nobody reaches this server's own loopback, where its
+  database and panels listen.
+* **VLESS TLS**, a fourth ready-made protocol: plain HTTPS to your own name, with the
+  relay's certificate. It is the first in the apps. On a server that has the other three,
+  press **Add VLESS TLS** on the 3x-ui page and forward the port it shows.
+* **The bot offers Xray (Happ) first** on Android, Windows and Linux. iPhone and Mac keep
+  Apple Relay first. OpenVPN stays one tap away.
+* **Fixed: sites that the router's podkop reroutes did not open over Xray** (since 5.9.0)
+  when this server uses the router's DNS. Their FakeIP addresses (`198.18.0.0/15`) were
+  blocked as private ones.
+* A change of the routing rules no longer restarts Xray when 3x-ui can apply it live.
+
 ## 5.11.0 - 2026-12-23
 
 Nothing changes in `.env` or the database. The web image is rebuilt, and only the

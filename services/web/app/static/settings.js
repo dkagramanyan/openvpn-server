@@ -431,7 +431,7 @@ function xrayCard() {
     setChildren(body,
       info.error ? h('div', { class: 'notice', role: 'alert' }, info.error) : null,
       h('label', { class: 'check' }, on, 'Offer Xray to clients'),
-      h('p', { class: 'small muted', style: 'margin:0' }, 'Each client has one link for Happ, INCY or v2RayTun with every protocol that is on in 3x-ui. Xray gives internet only: private ranges and this server’s networks are blocked.'),
+      h('p', { class: 'small muted', style: 'margin:0' }, 'Each client has one link for Happ, INCY or v2RayTun with every protocol that is on in 3x-ui. A client with full access also reaches the LAN, a guest only the internet: Access on the client page.'),
       info.error ? null : h('div', { class: 'field' }, h('span', { class: 'label' }, 'Protocols in 3x-ui'),
         info.inbounds.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'tbl' },
           h('thead', null, h('tr', null, h('th', null, 'Protocol'), h('th', null, 'Port to forward on the router'), h('th', null, 'Clients get it'))),

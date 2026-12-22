@@ -2,8 +2,8 @@
 (protocol) that is on in 3x-ui, where the protocols are configured. A device gets its key through the client's link
 (xray_link.py); a single key is for apps that cannot use the link. The email of a key starts with
 the client name and its comment is MARK, so clients made in the 3x-ui panel by hand are never
-touched. Xray gives internet access only: a routing rule of ours sends private ranges and the
-networks of this host to "blocked", for guests and everyone else.
+touched. The access of the client counts here as in OpenVPN and the relay: full access reaches the
+internet and the LAN, a guest the internet only (ensure_rules).
 
 services/xui/start.sh writes the panel's base path, its login and an API token to xui/openvpn-ui.json.
 """
@@ -34,7 +34,9 @@ class KeyGone(PkiError):
 
 
 MARK = "openvpn-ui"                 # comment of the 3x-ui clients this UI manages
-RULE_TAG = "openvpn-ui-no-lan"      # ruleTag of our routing rule in the Xray template
+RULE_TAG = "openvpn-ui-no-lan"      # ruleTag of our routing rule in the Xray template: no LAN ...
+FULL_TAG = "openvpn-ui-full"        # ... except for clients with full access: their rules and outbound
+DNS_TAG = FULL_TAG + "-dns"         # their lookups
 # Settings of a 3x-ui client an update sends back unchanged (someone may have set them in the panel).
 KEPT = ("subId", "limitIp", "limitHwid", "totalGB", "tgId", "group", "reset", "resetDay", "resetWeekday",
         "resetMax", "trafficReset", "trafficResetDay")
@@ -120,8 +122,9 @@ SHARED = ("vless", "vmess", "trojan", "shadowsocks", "hysteria")
 
 
 def targets() -> list[dict]:
-    """What clients get: every such inbound that is on in 3x-ui, in its order."""
-    found = [row for row in inbounds() if row["enable"] and row["protocol"] in SHARED]
+    """What clients get: every such inbound that is on in 3x-ui, in its order, VLESS TLS before the others."""
+    found = sorted((row for row in inbounds() if row["enable"] and row["protocol"] in SHARED),
+                   key=lambda row: title(row) != "VLESS TLS")
     if not found:
         raise PkiError("3x-ui has no protocol for clients that is on")
     return found
@@ -148,8 +151,8 @@ def managed_clients() -> dict[str, dict]:
 
 
 # -- protocols made here ---------------------------------------------------------------
-# Ready-made protocols with random keys, a start for an empty 3x-ui. REALITY borrows the TLS handshake of a real website;
-# Hysteria2 needs a certificate of our own: the relay's, which relay-cert copies to CERT_DIR.
+# Ready-made protocols with random keys, a start for an empty 3x-ui. TLS and Hysteria2 need a certificate of our own:
+# the relay's, which relay-cert copies to CERT_DIR. REALITY borrows the TLS handshake of a real website.
 CERT_DIR = "/etc/xui-tls"           # in the xui container (docker-compose.yml)
 CERT_SEEN = Path("/xui-tls/fullchain.pem")      # the same volume in this one
 SNIFFING = {"enabled": True, "destOverride": ["http", "tls", "quic"]}
@@ -166,7 +169,9 @@ def _reality() -> dict:
             "settings": {"publicKey": pair["publicKey"], "fingerprint": "chrome", "serverName": "", "spiderX": "/"}}
 
 
-READY_MADE = {"reality": ("VLESS REALITY", 8445), "xhttp": ("VLESS XHTTP", 8448), "hysteria2": ("Hysteria2", 8446)}   # the first port tried
+READY_MADE = {"tls": ("VLESS TLS", 8449), "reality": ("VLESS REALITY", 8445), "xhttp": ("VLESS XHTTP", 8448),
+              "hysteria2": ("Hysteria2", 8446)}         # the first port tried
+OWN_CERTIFICATE = ("tls", "hysteria2")
 OWN_PORTS = {8446, 8447}            # TCP: the relay's status listener and relay-policy, also while they are down
 
 
@@ -186,16 +191,16 @@ def _port_free(port: int, udp: bool) -> bool:
 def missing(rows: list[dict]) -> list[str]:
     """The ready-made protocols that 3x-ui has no inbound like."""
     have = {"hysteria2" if r["protocol"] == "hysteria" else "xhttp" if r.get("network") == "xhttp" else
-            "reality" if r.get("security") == "reality" else "" for r in rows if r["protocol"] in ("vless", "hysteria")}
+            r.get("security") if (r.get("network") or "tcp") == "tcp" else "" for r in rows if r["protocol"] in ("vless", "hysteria")}
     return [kind for kind in READY_MADE if kind not in have]
 
 
 def no_certificate(certificate_name: str | None) -> str | None:
-    """Why Hysteria2 cannot be added, or None. certificate_name: the relay certificate's name."""
+    """Why VLESS TLS and Hysteria2 cannot be added, or None. certificate_name: the relay certificate's name."""
     if not certificate_name:
-        return "Hysteria2 uses the relay's certificate: set RELAY_CERT_DOMAIN and ACME_EMAIL in .env first"
+        return "VLESS TLS and Hysteria2 use the relay's certificate: set RELAY_CERT_DOMAIN and ACME_EMAIL in .env first"
     if not CERT_SEEN.exists():      # Xray does not start at all without the file: every protocol would be down
-        return "Hysteria2 uses the relay's certificate, which is not there yet: docker compose logs relay-cert"
+        return "VLESS TLS and Hysteria2 use the relay's certificate, which is not there yet: docker compose logs relay-cert"
     return None
 
 
@@ -204,7 +209,7 @@ def add_missing(certificate_name: str | None) -> list[str]:
     with _lock:
         rows, added, failed = inbounds(), [], None
         for kind in missing(rows):
-            if kind == "hysteria2" and no_certificate(certificate_name):
+            if kind in OWN_CERTIFICATE and no_certificate(certificate_name):
                 continue
             udp, first = kind == "hysteria2", READY_MADE[kind][1]
             taken = {row["port"] for row in rows} | (set() if udp else OWN_PORTS)
@@ -224,20 +229,27 @@ def add_missing(certificate_name: str | None) -> list[str]:
     return added
 
 
+def _tls(certificate_name: str, alpn: list[str], lowest: str, fingerprint: str) -> dict:
+    return {"serverName": certificate_name, "alpn": alpn, "minVersion": lowest, "maxVersion": "1.3",
+            "certificates": [{"certificateFile": CERT_DIR + "/fullchain.pem", "keyFile": CERT_DIR + "/privkey.pem",
+                              "ocspStapling": 0, "oneTimeLoading": False, "usage": "encipherment"}],
+            "settings": {"fingerprint": fingerprint, "echConfigList": ""}}
+
+
 def _add(kind: str, port: int, certificate_name: str | None) -> None:
     if kind == "hysteria2":
         protocol, inbound_settings = "hysteria", {"version": 2, "clients": []}
         stream = {"network": "hysteria", "security": "tls", "hysteriaSettings": {"version": 2, "auth": "", "udpIdleTimeout": 60},
-                  "tlsSettings": {"serverName": certificate_name, "alpn": ["h3"], "minVersion": "1.3", "maxVersion": "1.3",
-                                  "certificates": [{"certificateFile": CERT_DIR + "/fullchain.pem", "keyFile": CERT_DIR + "/privkey.pem",
-                                                    "ocspStapling": 0, "oneTimeLoading": False, "usage": "encipherment"}],
-                                  "settings": {"fingerprint": "", "echConfigList": ""}}}
+                  "tlsSettings": _tls(certificate_name, ["h3"], "1.3", "")}
     else:
         protocol, inbound_settings = "vless", {"clients": [], "decryption": "none", "encryption": "none"}
-        stream = {"network": "tcp", "tcpSettings": {"header": {"type": "none"}}} if kind == "reality" else \
-            {"network": "xhttp", "xhttpSettings": {"path": "/" + secrets.token_hex(6), "host": "", "mode": "auto"}}
-        stream.update(security="reality", realitySettings=_reality())
-    name = {"reality": "REALITY", "xhttp": "XHTTP", "hysteria2": "Hysteria2"}[kind]
+        stream = {"network": "xhttp", "xhttpSettings": {"path": "/" + secrets.token_hex(6), "host": "", "mode": "auto"}} \
+            if kind == "xhttp" else {"network": "tcp", "tcpSettings": {"header": {"type": "none"}}}
+        if kind == "tls":
+            stream.update(security="tls", tlsSettings=_tls(certificate_name, ["h2", "http/1.1"], "1.2", "chrome"))
+        else:
+            stream.update(security="reality", realitySettings=_reality())
+    name = {"tls": "TLS", "reality": "REALITY", "xhttp": "XHTTP", "hysteria2": "Hysteria2"}[kind]
     call("POST", "panel/api/inbounds/add", body={
         "enable": True, "remark": name, "listen": "", "port": port, "protocol": protocol, "total": 0, "expiryTime": 0,
         "settings": json.dumps(inbound_settings), "streamSettings": json.dumps(stream), "sniffing": json.dumps(SNIFFING)})
@@ -382,6 +394,8 @@ def issue(db, name: str, label: str | None = None, hwid: str | None = None) -> s
         try:
             client = {**_fields(email, expiry, offered), "limitIp": 0, "totalGB": 0}
             call("POST", "panel/api/clients/add", body={"client": client, "inboundIds": [t["id"] for t in offered]})
+            # Not before: the rules may restart Xray, and 3x-ui lets a key in up to 30 seconds late just after that.
+            ensure_rules(db, _shared_tags())
         except BaseException:
             with db.tx() as conn:       # 3x-ui may have made it all the same (on some inbounds, or late): the next check removes it
                 conn.execute("DELETE FROM xray_keys WHERE email = ?", (email,))
@@ -476,46 +490,114 @@ def _host_networks6() -> set[str]:
     return nets
 
 
-def blocked_networks() -> list[str]:
-    return ["geoip:private"] + sorted(set(host_networks()) | set(network.pushed_routes()))
+# geoip:private of Xray without 198.18.0.0/15: these are the FakeIP addresses a router with podkop
+# answers with, so blocking them blocks every site it reroutes.
+PRIVATE = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24",
+           "192.31.196.0/24", "192.52.193.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3",
+           "::/127", "64:ff9b::/96", "64:ff9b:1::/48", "100::/64", "2001::/23", "2001:db8::/32", "2620:4f:8000::/48", "3fff::/20",
+           "5f00::/16", "fc00::/7", "fe80::/10", "ff00::/8"]
+# Closed to everyone, as in the relay: this server's own loopback (its database and panels listen there),
+# link-local, multicast and reserved addresses.
+NEVER = ["0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3", "::/127", "fe80::/10", "ff00::/8"]
+
+
+def local_networks() -> list[str]:
+    """PRIVATE and what this host has outside it. A new Docker network is inside: it changes no rule, and
+    a change of the first outbound's finalRules would restart Xray."""
+    covered = [ipaddress.ip_network(net) for net in PRIVATE]
+    more = {ipaddress.ip_network(net) for net in [*host_networks(), *network.pushed_routes()]}
+    return PRIVATE + sorted(str(net) for net in more if not any(net.version == c.version and net.subnet_of(c) for c in covered))
+
+
+def full_users(db) -> list[str]:
+    """The keys of the clients with full access, for the "user" of a rule. Exactly these: a client made by
+    hand in 3x-ui is never among them. A key removed since may stay until the next check."""
+    return [row["email"] for row in db.query("SELECT email, client_name FROM xray_keys ORDER BY email") if not relay.is_guest(row["client_name"])]
+
+
+def lan_dns(db) -> list[str]:
+    """The DNS servers that know the LAN's names: the relay's, else those OpenVPN gives its clients."""
+    own = relay.get_settings(db).get("dns_servers")
+    return own if own is not None else relay.vpn_dns_servers(db)
 
 
 def _final_rules(rules: list[dict], networks: list[str]) -> list[dict]:
     """The rules of a "freedom" outbound with our block first. Xray checks them when it connects, after it
     has looked a name up. The routing rule sees only the name, so a local website would open by name."""
-    others = [r for r in rules if not (r.get("action") == "block" and (r.get("ip") or [""])[0] == "geoip:private" and set(r) == {"action", "ip"})]
+    ours = ("geoip:private", PRIVATE[0])        # the first: 3x-ui's default, and ours before 5.12
+    others = [r for r in rules if not (r.get("action") == "block" and (r.get("ip") or [""])[0] in ours and set(r) == {"action", "ip"})]
     return [{"action": "block", "ip": networks}] + (others or [{"action": "allow"}])
 
 
-def ensure_rule(inbound_tags: list[str]) -> bool:
-    """Our rule ahead of every other rule of the Xray template, and the same networks blocked in its
-    "freedom" outbounds: True when something had to be changed (Xray restarted)."""
-    answer = call("POST", "panel/api/xray/")
-    answer = json.loads(answer) if isinstance(answer, str) else answer      # 3x-ui 3.11 sends it JSON-encoded
-    template = answer["xraySetting"]
-    template = json.loads(template) if isinstance(template, str) else template
-    rule = {"type": "field", "ruleTag": RULE_TAG, "inboundTag": inbound_tags, "ip": blocked_networks(), "outboundTag": "blocked"}
-    routing = template.setdefault("routing", {})
-    rules = routing.setdefault("rules", [])
-    outbounds = template.setdefault("outbounds", [])
-    has_blocked = any(o.get("tag") == "blocked" for o in outbounds)
-    # 3x-ui keeps its own "api" rule (its internal API inbound) first; ours comes right after it.
-    others = [r for r in rules if r.get("ruleTag") != RULE_TAG]
-    api = [r for r in others if r.get("inboundTag") == ["api"]]
-    wanted = api + [rule] + [r for r in others if r not in api]
-    direct = [o.setdefault("settings", {}) for o in outbounds if o.get("protocol") == "freedom"]
-    final = [_final_rules(s.get("finalRules") or [], rule["ip"]) for s in direct]
-    if rules == wanted and has_blocked and [s.get("finalRules") for s in direct] == final:
-        return False
-    routing["rules"] = wanted
-    for s, rules_now in zip(direct, final):
-        s["finalRules"] = rules_now
-    if not has_blocked:
-        outbounds.append({"protocol": "blackhole", "tag": "blocked"})
-    call("POST", "panel/api/xray/update", form={"xraySetting": json.dumps(template, indent=2)})
-    call("POST", "panel/api/server/restartXrayService")
-    log.info("xray: routing rule %s updated (%d networks)", RULE_TAG, len(rule["ip"]))
+def ensure_rules(db, inbound_tags: list[str]) -> bool:
+    """Our rules ahead of every other rule of the Xray template, and the same networks blocked in its
+    "freedom" outbounds: True when something had to be changed. 3x-ui applies it to the running Xray."""
+    with _lock:
+        answer = call("POST", "panel/api/xray/")
+        answer = json.loads(answer) if isinstance(answer, str) else answer      # 3x-ui sends it JSON-encoded
+        template = answer["xraySetting"]
+        template = json.loads(template) if isinstance(template, str) else template
+        before = json.dumps(template, sort_keys=True)
+        local, full = local_networks(), full_users(db)
+        routing = template.setdefault("routing", {})
+        outbounds = [o for o in template.get("outbounds") or [] if not str(o.get("tag", "")).startswith(FULL_TAG)]
+        if (template.get("dns") or {}).get("tag") == DNS_TAG:
+            del template["dns"]
+        for own in [o.setdefault("settings", {}) for o in outbounds if o.get("protocol") == "freedom"]:
+            own["finalRules"] = _final_rules(own.get("finalRules") or [], local)
+        by_name = bool(outbounds) and outbounds[0].get("protocol") == "freedom"
+        if not any(o.get("tag") == "blocked" for o in outbounds):
+            outbounds.append({"protocol": "blackhole", "tag": "blocked"})
+        rule = {"type": "field", "ruleTag": RULE_TAG, "inboundTag": inbound_tags, "ip": local, "outboundTag": "blocked"}
+        first, last = [rule], []
+        if full:
+            way = {"finalRules": [{"action": "block", "ip": NEVER}, {"action": "allow"}]}
+            mine = {"type": "field", "inboundTag": inbound_tags, "user": full, "outboundTag": FULL_TAG}
+            first = [{**mine, "ruleTag": FULL_TAG, "ip": local + ["198.18.0.0/15"]}, rule]
+            servers = [] if template.get("dns") else lan_dns(db)       # DNS set in the panel: left to it
+            if servers:
+                # The device's own lookups: Xray answers them from these servers, whichever server the device asks.
+                outbounds.append({"protocol": "dns", "tag": DNS_TAG, "settings": {"address": servers[0], "port": 53, "nonIPQuery": "skip"}})
+                first.insert(0, {**mine, "ruleTag": DNS_TAG, "port": "53", "outboundTag": DNS_TAG})
+                template["dns"] = {"tag": DNS_TAG, "servers": [{"address": server, "timeoutMs": 2000} for server in servers]}
+                first.insert(0, {"type": "field", "ruleTag": DNS_TAG + "-lookups", "inboundTag": [DNS_TAG], "outboundTag": FULL_TAG})
+                # The servers may be on this host's loopback. "UseIP" would pick IPv6 at random, also where this host has none.
+                way = {"finalRules": [{"action": "allow", "ip": servers, "port": "53"}, *way["finalRules"]], "domainStrategy": "UseIPv4v6"}
+            outbounds.append({"protocol": "freedom", "tag": FULL_TAG, "settings": way})
+            # Whatever no rule of the panel has sent elsewhere: a local site opened by its name is among it.
+            last = [{**mine, "ruleTag": FULL_TAG + "-names"}] if by_name else []
+        others = [r for r in routing.get("rules") or [] if not str(r.get("ruleTag", "")).startswith((RULE_TAG, FULL_TAG))]
+        # 3x-ui keeps its own "api" rule (its internal API inbound) first; ours come right after it.
+        api = [r for r in others if r.get("inboundTag") == ["api"]]
+        routing["rules"] = api + first + [r for r in others if r not in api] + last
+        template["outbounds"] = outbounds
+        if json.dumps(template, sort_keys=True) == before:
+            return False
+        call("POST", "panel/api/xray/update", form={"xraySetting": json.dumps(template, indent=2)})
+    log.info("xray: routing rules updated (%d local networks, %d clients with full access)", len(local), len(full))
     return True
+
+
+def _shared_tags() -> list[str]:
+    return [row["tag"] for row in inbounds() if row["protocol"] in SHARED]
+
+
+def apply_access(db, name: str) -> None:
+    """The client became a guest or got full access: its keys follow now, also while Xray is not offered,
+    since they still work then. Connections that are open keep their old way, so for a new guest Xray
+    restarts, which ends them (apps connect again by themselves)."""
+    if not keys(db, name):
+        return
+    if relay.is_guest(name):
+        db.set_setting("xray_restart_due", "1")         # until it is done: reconcile tries again
+    _apply_rules(db)
+
+
+def _apply_rules(db) -> None:
+    ensure_rules(db, _shared_tags())
+    if db.get_setting("xray_restart_due") == "1":
+        restart()
+        db.set_setting("xray_restart_due", "")
 
 
 def running() -> bool | None:
@@ -655,11 +737,14 @@ def reconcile(db) -> None:
             sync(db)        # keys of revoked clients go first, also while Xray is off
         except PkiError as exc:
             log.warning("xray: keys of revoked clients not removed yet: %s", exc)
-    if not enabled(db):
+    offer = enabled(db)
+    if not offer and not db.one("SELECT 1 AS x FROM xray_keys LIMIT 1"):
         return
     try:
+        _apply_rules(db)        # before any key is on them; keys also work while Xray is not offered
+        if not offer:
+            return
         offered = targets()
-        ensure_rule([t["tag"] for t in offered])        # before any key is on them
         with _lock:
             managed = managed_clients()
             _drop_forgotten(db, managed)
