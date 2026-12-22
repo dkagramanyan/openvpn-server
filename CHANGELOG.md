@@ -1,6 +1,45 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 5.9.0 - 2026-12-22
+
+Nothing changes in `.env`. The database gets a new table and two columns by
+itself. All images are rebuilt or replaced, so every service restarts once, and
+open connections end.
+
+**Security**
+
+* **Xray clients could open local websites by name.** The rule that keeps Xray
+  clients, guests too, off the LAN looked at addresses only. A name that resolves
+  to an address of this host's networks got through, when that address is not in
+  a private range (3x-ui blocks those itself). The networks are now blocked
+  after the name is looked up as well. The UI adds this at its start, no action is
+  needed. It holds for all inbounds of 3x-ui, also those made in the panel by hand.
+
+**Xray: one link per client**
+
+* Every client has one link for Happ, INCY and v2RayTun in place of a key per
+  device. The app shows all protocols you chose, and loads changes every 6 hours.
+  The bot, the one-time links and the emails give this link now.
+* Each device that adds the link gets keys of its own and takes one of the
+  client's configs. The client page and the bot list the devices with their name,
+  and when they were last seen. Removing a device ends its keys and changes the
+  link, so a lost phone cannot come back. The other devices keep working.
+* An app that sends no device ID gets a message in place of servers. The client
+  page still makes a **single key** for such an app. Keys issued before keep
+  working, and count as before.
+* **Several protocols**: the 3x-ui page lists them with a toggle each, and adds
+  VLESS REALITY, VLESS XHTTP and Hysteria2 without the panel. Forward the port of
+  each one on the router. Hysteria2 uses the relay's certificate (new volume
+  `xui-tls`).
+* The link is at `/s/<token>`, which answers from anywhere, like `/p/`. A reverse
+  proxy that forwards only `/p/` and `/acme/` has to forward `/s/` too.
+
+**Web UI**
+
+* The Relay page fits a phone's screen. **Profile signing** folds its settings
+  while signing works.
+
 ## 5.8.2 - 2026-12-22
 
 Nothing changes in `.env` or the database. The relay, web and signer images are

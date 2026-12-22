@@ -4,13 +4,14 @@ from __future__ import annotations
 import base64
 import functools
 import hashlib
+import html
 import secrets
 import time
 
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse
 
-from . import auth, configs, network, pki, relay, relay_services, xray
+from . import auth, configs, network, pki, relay, relay_services, xray, xray_link
 from .core import db, limiter
 from .pki import PkiError
 from .settings import settings
@@ -49,6 +50,12 @@ def share_base(request: Request | None = None) -> tuple[str, bool]:
     if host:
         return "https://" + host, True
     return (str(request.base_url).rstrip("/") if request else ""), False
+
+
+def xray_url(name: str, request: Request | None = None) -> tuple[str, bool]:
+    """(the client's Xray link, whether its address is a public one)."""
+    base, public = share_base(request)
+    return f"{base}/s/{xray_link.current(db, name)}", public
 
 
 # A spent link keeps handing out the same file for a few minutes: iOS fetches a relay profile twice
@@ -107,7 +114,8 @@ def share_content(token: str, name: str, kind: str, request: Request) -> bytes:
     try:
         label = db.one("SELECT label FROM share_tokens WHERE token_hash = ?", (token_hash,))["label"]
         if kind == "xray":
-            content = xray.link(db, name, label).encode()      # a new key: one slot of the client's configs
+            configs.check(db, name)         # a new device would be refused: say so here, with what to do
+            content = xray_url(name, request)[0].encode()
         elif kind == "relay":
             try:
                 content = relay.profile(db, name, label)
@@ -155,24 +163,33 @@ SHARE_PAGES = {
       "<p>Затем откройте Настройки → «Профиль загружен» → «Установить». На Mac: Системные настройки → Основные → "
       "Управление устройством. "
       "Профиль выдаётся один раз.</p></body></html>",
-    "xray": SHARE_HEAD.replace("TITLE", "Ключ Xray")
-    + "<p>Откройте эту страницу на том устройстве, где будет работать Xray. Ключ показывается один раз. "
-      "Не закрывайте следующую страницу, пока не добавите его в приложение.</p>"
-      '<a href="DOWNLOAD_URL">Показать мой ключ</a></body></html>',
+    "xray": SHARE_HEAD.replace("TITLE", "Ссылка Xray")
+    + "<p>Откройте эту страницу на том устройстве, где будет работать Xray. "
+      "Не закрывайте следующую страницу, пока не добавите ссылку в приложение.</p>"
+      '<a href="DOWNLOAD_URL">Показать мою ссылку</a></body></html>',
 }
-XRAY_KEY_HEAD = (SHARE_HEAD.replace("TITLE", "Ключ Xray")
-                 + "<ol><li>Установите приложение: v2RayTun или Streisand (iPhone, Mac), v2RayTun или v2rayNG (Android), "
-                   "Hiddify (Windows, macOS, Linux).</li>"
-                   "<li>Скопируйте ключ ниже целиком.</li>"
-                   "<li>В приложении нажмите «+» → «Импорт из буфера обмена» и подключитесь.</li></ol>"
-                   "<p>Или отсканируйте QR-код приложением на другом устройстве.</p>")
-XRAY_KEY_TAIL = "<p>Ключ личный, не пересылайте его. Через 10 минут эта страница перестанет открываться.</p></body></html>"
+
+
+def xray_page(url: str) -> str:
+    """How to add the client's Xray link to an app: shown behind a one-time link, and at the link itself in a browser."""
+    buttons = "".join(f'<a href="{html.escape(target.format(url=url), quote=True)}">Добавить в {app}</a>' for app, target in xray_link.APPS)
+    return (SHARE_HEAD.replace("TITLE", "Ссылка Xray")
+            + "<ol><li>Установите Happ, INCY или v2RayTun из магазина приложений.</li>"
+              "<li>Нажмите кнопку вашего приложения.</li>"
+              "<li>В приложении выберите сервер и подключитесь. Если один не работает, выберите другой.</li></ol>"
+            + buttons
+            + "<p>Если кнопка не сработала, скопируйте ссылку и добавьте её в приложении из буфера обмена:</p>"
+              '<textarea readonly rows="3" aria-label="Ссылка Xray">' + html.escape(url) + "</textarea>"
+              "<p>Или отсканируйте QR-код приложением на другом устройстве.</p>" + pki.qr_svg(url, inline=True)
+            + "<p>Ссылка личная, не пересылайте её. Каждое устройство занимает одно место.</p></body></html>")
+
+
 SHARE_ERRORS = {
     404: ("Ссылка недействительна", "Она уже использована или прошёл час. Запросите новую ссылку в боте или у администратора."),
     429: ("Слишком много попыток", "Подождите немного и откройте ссылку снова."),
 }
 SHARE_LIMIT = ("Слишком много устройств", "У вас уже столько подключений (Apple Relay и Xray), сколько разрешено. "
-               "Каждый профиль и ключ работает на одном устройстве. Удалите ненужное в Telegram-боте "
+               "Каждое устройство занимает одно место. Удалите ненужное в Telegram-боте "
                "(«Мои устройства») и откройте ссылку снова.")
 SHARE_FAILED = ("Профиль сейчас не готов", "Попробуйте ещё раз через минуту. Если не получится — напишите администратору.")
 

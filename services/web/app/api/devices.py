@@ -6,10 +6,11 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
-from .. import configs, core, pki, relay, relay_devices, relay_history, relay_services, xray
+from .. import configs, core, pki, relay, relay_devices, relay_history, relay_services, share_links, xray, xray_link
 from ..clients_view import find_client
 from ..core import db, log
 from ..db import RELAY_FLOW_RETENTION
+from ..schemas import XrayLinkBody
 from ..web import Authed, Csrf, event, profile_download_csrf, profile_download_token
 
 router = APIRouter()
@@ -55,15 +56,31 @@ def relay_device_list(name: str, user: dict[str, Any] = Authed):
     """The client's device-bound relay profiles, and whether its unbound profiles still work."""
     find_client(name)
     config = relay.get_settings(db)
+    online = xray.online_keys() if xray.enabled(db) else None
     return {"bound": config["devices"], "limit": configs.limit(db, name), "default_limit": configs.default_limit(db),
             "own_limit": configs.override(db, name), "used": configs.used(db, name),
             "shared": relay.has_shared(db, name), "devices": relay_devices.listing(db, name),
-            "xray": xray.enabled(db), "xray_keys": xray.keys(db, name)}
+            "xray": xray.enabled(db), "xray_keys": [{**k, "online": None if online is None else k["id"] in online} for k in xray.keys(db, name)]}
+
+
+@router.post("/api/clients/{name}/xray-link", dependencies=[Csrf])
+def show_xray_link(name: str, body: XrayLinkBody, request: Request, user: dict[str, Any] = Authed):
+    """The client's Xray link. renew: a new one; devices already added keep working."""
+    row = find_client(name)
+    if row["state"] != "valid":
+        raise HTTPException(400, "Only a client with a valid certificate gets an Xray link")
+    if not xray.enabled(db):
+        raise HTTPException(400, "Xray is off (3x-ui → Settings)")
+    if body.renew:
+        xray_link.close(db, name)
+    url, public = share_links.xray_url(name, request)
+    event("xray_link_renewed" if body.renew else "xray_link_shown", user, name)
+    return {"url": url, "public": public, "qr_svg": pki.qr_svg(url)}
 
 
 @router.post("/api/clients/{name}/xray-keys", dependencies=[Csrf])
 def new_xray_key(name: str, user: dict[str, Any] = Authed):
-    """A new Xray key for the client, shown to the admin with its QR code."""
+    """A single Xray key, for an app that cannot use the client's link, shown with its QR code."""
     row = find_client(name)
     if row["state"] != "valid":
         raise HTTPException(400, "Only a client with a valid certificate gets Xray keys")
@@ -83,7 +100,7 @@ def show_xray_key(name: str, key: str, user: dict[str, Any] = Authed):
 @router.delete("/api/clients/{name}/xray-keys/{key}", dependencies=[Csrf])
 def remove_xray_key(name: str, key: str, user: dict[str, Any] = Authed):
     find_client(name)
-    xray.remove_key(db, name, key)
+    xray_link.remove(db, name, key)
     event("xray_key_removed", user, name)
     return {"ok": True}
 

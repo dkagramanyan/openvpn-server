@@ -49,6 +49,8 @@ class Settings:
             raise ValueError("OVPN_RELAY_TRANSPORT must be http2, http3 or http2+http3")
         # New relay profiles make the phone ask the relay for every name, until the relay settings are saved once.
         self.relay_dns = _env("OVPN_RELAY_DNS", "").strip().lower() in ("1", "true")
+        # The name in the relay's certificate, when relay-cert keeps it: Hysteria2 uses it too.
+        self.relay_cert_domain = _env("RELAY_CERT_DOMAIN", "").strip().lower()
         # The profile signer of this server (docker-compose.yml, profile-signer).
         self.relay_signer_url = _env("OVPN_RELAY_SIGNER_URL", "http://127.0.0.1:8085/internal/relay-sign").strip()
         self.relay_signing_required = _env("OVPN_RELAY_REQUIRE_SIGNED", "true").lower() not in ("0", "false")

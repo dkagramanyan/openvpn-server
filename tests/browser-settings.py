@@ -28,6 +28,10 @@ def scenario(browser):
     network = copy.deepcopy(BASE_NETWORK)
     relay = dict(enabled=True, url='https://example.test:9444', transport='http2')
     block_save = [False]
+    xray = dict(enabled=True, inbound_ids=[2], error=None, inbounds=[
+        dict(id=1, title='VLESS REALITY', port=8445, protocol='vless', remark='REALITY', enable=True),
+        dict(id=2, title='VLESS REALITY XHTTP', port=8446, protocol='vless', remark='XHTTP', enable=True)])
+    xray_sent = []
     debug_puts = []
     def handle(route):
         path = urlsplit(route.request.url).path
@@ -40,6 +44,15 @@ def scenario(browser):
             if path == '/api/logs':
                 log_queries.append(urlsplit(route.request.url).query)
                 route.fulfill(content_type='application/json', body=json.dumps([dict(source='relay', ts=1765800000, line='relay line')]))
+                return
+            if path in ('/api/xray/settings', '/api/xray/protocols') and method != 'GET':
+                xray_sent.append(route.request.post_data_json)
+                if path.endswith('protocols'):
+                    xray['inbounds'].append(dict(id=3, title='Hysteria2', port=8446, protocol='hysteria', remark='Hysteria2', enable=True))
+                    xray['inbound_ids'].append(3)
+                else:
+                    xray.update(xray_sent[-1])
+                route.fulfill(content_type='application/json', body='{}')
                 return
             if path == '/api/relay/debug' and method == 'PUT':
                 debug_puts.append(route.request.post_data_json)
@@ -65,7 +78,7 @@ def scenario(browser):
                     '/api/me':dict(username='admin', guest_sub='10.8.0.128/25'),
                     '/api/settings':dict(remote=dict(host='example.test',remotes=[dict(proto='udp',port=21197),dict(proto='tcp',port=21196)]),listen=[dict(proto='udp',port=1197),dict(proto='tcp',port=1196)],tfa_issuer='OpenVPN',poll_interval=5,version='test'),
                     '/api/relay/settings':relay, '/api/network/settings':network,
-                    '/api/xray/settings':dict(enabled=False, inbounds=[]), '/api/telegram/admins':dict(admins=[]),
+                    '/api/xray/settings':xray, '/api/telegram/admins':dict(admins=[]),
                     '/api/relay/status':dict(ready=True, policy_ready=True, events=[], active=[], clients=[], debug=False, metrics={}),
                 }
                 result = data.get(path,{})
@@ -150,6 +163,21 @@ def scenario(browser):
     assert calls.count(('POST','/api/network/discovery'))==detections   # none on this page
     assert page.locator('.nav a.active').inner_text().strip()=='Relay'
     page.screenshot(path=os.path.join(SHOTS,'relay-desktop.png'),full_page=True)
+    # The 3x-ui page: protocols with a toggle each; one that is added is on at once.
+    page.set_viewport_size({'width':390,'height':844})
+    page.goto('http://example.test/#/xui')
+    page.reload()
+    page.get_by_label('Type',exact=True).select_option('hysteria2')
+    assert page.get_by_label('Port',exact=True).input_value()=='8446'
+    page.get_by_role('button',name='Add',exact=True).click()
+    page.get_by_text('UDP port 8446',exact=False).wait_for()
+    assert xray_sent==[{'kind':'hysteria2','port':8446}]
+    page.locator('.check-card',has_text='TCP port 8445').click()
+    page.get_by_role('button',name='Save',exact=True).click()
+    page.get_by_text('Xray settings saved',exact=False).wait_for()
+    assert xray_sent[-1]=={'enabled':True,'inbound_ids':[2,3,1]}         # the order chosen before stays
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    page.screenshot(path=os.path.join(SHOTS,'xui-mobile.png'),full_page=True)
     assert not errors,errors
     context.close()
 
@@ -158,4 +186,4 @@ with sync_playwright() as playwright:
     browser=playwright.chromium.launch(executable_path=os.environ.get('CHROME_BIN','/usr/bin/google-chrome'),headless=True)
     scenario(browser)
     browser.close()
-print('PASS: detected suggestions, kept values, the saved body, readable 403 errors, mobile layouts and the Relay page settings')
+print('PASS: detected suggestions, kept values, the saved body, readable 403 errors, mobile layouts, the Relay page settings and the Xray protocols')

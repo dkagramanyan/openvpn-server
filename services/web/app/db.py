@@ -259,9 +259,19 @@ CREATE TABLE IF NOT EXISTS xray_keys (
     created_at  BIGINT NOT NULL,
     label       TEXT,
     seen_up     BIGINT,     -- 5.2: 3x-ui's traffic counters at the last look (NULL: not looked yet)
-    seen_down   BIGINT
+    seen_down   BIGINT,
+    hwid        TEXT,       -- 5.9: SHA-256 of the device's ID, for a key made through the client's link
+    last_seen   BIGINT      -- 5.9: when the app last loaded the link
 );
 CREATE INDEX IF NOT EXISTS xray_keys_client ON xray_keys (client_name);
+-- The Xray link of each client (5.9). A closed one still serves the devices it added, and adds no new ones.
+CREATE TABLE IF NOT EXISTS xray_links (
+    token       TEXT PRIMARY KEY,
+    client_name TEXT NOT NULL,
+    created_at  BIGINT NOT NULL,
+    closed_at   BIGINT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS xray_links_open ON xray_links (client_name) WHERE closed_at IS NULL;
 -- Clients whose 3x-ui keys could not be removed when they were revoked (2.13): removed at the
 -- next check, and never counted for a new client of the name.
 CREATE TABLE IF NOT EXISTS xray_removals (
@@ -414,7 +424,9 @@ class Database:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS busy_minutes INTEGER NOT NULL DEFAULT 0, "
                              "ADD COLUMN IF NOT EXISTS busy_out BIGINT NOT NULL DEFAULT 0, "
                              "ADD COLUMN IF NOT EXISTS peak_out BIGINT NOT NULL DEFAULT 0")
-            conn.execute("ALTER TABLE xray_keys ADD COLUMN IF NOT EXISTS seen_up BIGINT, ADD COLUMN IF NOT EXISTS seen_down BIGINT")
+            conn.execute("ALTER TABLE xray_keys ADD COLUMN IF NOT EXISTS seen_up BIGINT, ADD COLUMN IF NOT EXISTS seen_down BIGINT, "
+                         "ADD COLUMN IF NOT EXISTS hwid TEXT, ADD COLUMN IF NOT EXISTS last_seen BIGINT")
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS xray_keys_device ON xray_keys (client_name, hwid)")
             conn.execute("CREATE OR REPLACE VIEW relay_policy_settings AS SELECT key, value FROM settings "
                          "WHERE key = 'apple_relay' OR starts_with(key, 'relay_client:')")
             # What the policy service needs of a bound device: never its code, key or certificate.

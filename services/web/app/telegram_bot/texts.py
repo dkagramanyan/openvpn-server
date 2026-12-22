@@ -45,10 +45,10 @@ LINK_STEPS = {
               "3. Нажмите «Установить профиль».\n"
               "4. В Настройках нажмите вверху «Профиль загружен» и установите его.\n\n"
               "Профиль работает на одном устройстве."),
-    "xray": ("1. Установите v2RayTun. На компьютер установите Hiddify.\n"
-             "2. Откройте ссылку, нажмите «Показать мой ключ» и скопируйте ключ.\n"
-             "3. В v2RayTun нажмите «+», выберите «Импорт из буфера обмена» и подключитесь.\n\n"
-             "Ключ виден 10 минут после первого открытия ссылки. Он работает на одном устройстве."),
+    "xray": ("1. Установите Happ.\n"
+             "2. Откройте ссылку, нажмите «Показать мою ссылку», затем «Добавить в Happ».\n"
+             "3. В Happ выберите сервер и подключитесь. Если один не работает, выберите другой.\n\n"
+             "INCY и v2RayTun тоже подходят."),
 }
 # Setting up a device (2.15): what it is decides the way to connect; the others stay one tap away.
 PLATFORMS = {"ios": "iPhone / iPad", "android": "Android", "mac": "Mac", "win": "Windows", "linux": "Linux / роутер"}
@@ -58,24 +58,24 @@ APPS = {("openvpn", "ios"): ("OpenVPN Connect", "Открыть App Store", "htt
         ("openvpn", "android"): ("OpenVPN Connect", "Открыть Google Play",
                                  "https://play.google.com/store/apps/details?id=net.openvpn.openvpn"),
         ("openvpn", "win"): ("OpenVPN Connect", "Скачать OpenVPN Connect", "https://openvpn.net/client/"),
-        ("xray", "ios"): ("v2RayTun", "Открыть App Store", "https://apps.apple.com/app/id6476628951"),
-        ("xray", "mac"): ("v2RayTun", "Открыть App Store", "https://apps.apple.com/app/id6476628951"),
-        ("xray", "android"): ("v2RayTun", "Открыть Google Play", "https://play.google.com/store/apps/details?id=com.v2raytun.android"),
-        ("xray", "win"): ("Hiddify", "Скачать Hiddify", "https://github.com/hiddify/hiddify-app/releases"),
-        ("xray", "linux"): ("Hiddify", "Скачать Hiddify", "https://github.com/hiddify/hiddify-app/releases")}
+        ("xray", "ios"): ("Happ", "Скачать Happ", "https://www.happ.su/main"),
+        ("xray", "mac"): ("Happ", "Скачать Happ", "https://www.happ.su/main"),
+        ("xray", "android"): ("Happ", "Скачать Happ", "https://www.happ.su/main"),
+        ("xray", "win"): ("Happ", "Скачать Happ", "https://www.happ.su/main"),
+        ("xray", "linux"): ("Happ", "Скачать Happ", "https://www.happ.su/main")}
 ABOUT = {"relay": "встроен в iPhone, iPad и Mac, приложение не нужно. Профиль на одно устройство.",
          "openvpn": "приложение OpenVPN Connect. Один профиль на все ваши устройства.",
-         "xray": "приложение v2RayTun или Hiddify. Работает, когда OpenVPN не подключается. Ключ на одно устройство."}
+         "xray": "приложение Happ, INCY или v2RayTun. Работает, когда OpenVPN не подключается. Несколько серверов по одной ссылке."}
 KEY_STEPS = {
     "openvpn": ("Откройте ссылку на этом устройстве и нажмите «Открыть в OpenVPN Connect». Затем включите профиль. "
                 "Если приложение не открылось, скачайте на странице файл .ovpn и откройте его в приложении."),
     "relay": (OLD_PROFILE + "2. Откройте ссылку в Safari. Если она открылась в Telegram, нажмите значок компаса.\n"
               "3. Нажмите «Установить профиль».\n"
               "4. В Настройках нажмите вверху «Профиль загружен» и установите его."),
-    "xray": ("Откройте ссылку, нажмите «Показать мой ключ» и скопируйте ключ. В приложении нажмите «+», выберите "
-             "«Импорт из буфера обмена» и подключитесь. Ссылка показывает ключ 10 минут после первого открытия."),
+    "xray": ("Откройте ссылку на этом устройстве, нажмите «Показать мою ссылку», затем «Добавить в Happ». "
+             "В приложении выберите сервер и подключитесь. Если один не работает, выберите другой."),
 }
-WHAT = {"relay": "профиль", "xray": "ключ"}
+WHAT = {"relay": "профиль", "xray": "доступ Xray"}
 HELP = {
     "conn": ("Не подключается\n\n1. Проверьте, что VPN включён в приложении. Откройте любой сайт.\n"
              "2. Переключите сеть: Wi-Fi или мобильный интернет.\n"

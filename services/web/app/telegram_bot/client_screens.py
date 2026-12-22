@@ -193,7 +193,7 @@ class ClientScreens:
             return ("Apple Relay и Xray вам не выданы. Подключитесь через OpenVPN или попросите администратора.",
                     [[other], [HOME]], "connect")
         lines = [f"Все места заняты: {data['used']} из {data['limit']}", "",
-                 "Каждый профиль Apple Relay и ключ Xray работает на одном устройстве. Чтобы добавить новое "
+                 "Каждое устройство с Apple Relay или Xray занимает одно место. Чтобы добавить новое "
                  "устройство, удалите то, которым больше не пользуетесь."]
         buttons = []
         idle = sorted((i for i in data["items"] if not i.get("online")), key=lambda i: i.get("last_seen") or i["since"])
@@ -280,7 +280,7 @@ class ClientScreens:
         buttons.append([("OpenVPN", "dv:openvpn:-")])
         if items:
             lines += ["", "Нажмите на устройство, чтобы переименовать, перевыпустить или удалить его. "
-                          "Каждый профиль Apple Relay и ключ Xray работает на одном устройстве."]
+                          "Каждое устройство с Apple Relay или Xray занимает одно место."]
         return "\n".join(lines), buttons + [[("+ Устройство", "connect")], [BACK]], "devices"
 
     def find_item(self, name: str, kind: str, key: str) -> dict | None:
@@ -300,7 +300,7 @@ class ClientScreens:
         since = day(item["since"])
         lines = head + [self.device_name(item), "", f"Тип: {KINDS[kind]}",
                         f"Скачан: {since}, не установлен" if item["state"] == "waiting" else
-                        ("Установлен: " if kind == "relay" else "Выдан: ") + since]
+                        ("Установлен: " if kind == "relay" else "Добавлен: ") + since]
         if item.get("online"):
             lines.append("В сети")
         elif item.get("last_seen"):
@@ -413,7 +413,7 @@ class ClientScreens:
                      "«+ Устройство»: выберите, на чём будет VPN. Бот проведёт по шагам: приложение, ссылка, проверка.",
                      "OpenVPN: один профиль работает на всех ваших устройствах."]
             if self.has_configs(info) and info["limit"]:
-                lines.append(f"Apple Relay и Xray: каждый профиль или ключ работает на одном устройстве, всего их у вас до "
+                lines.append(f"Apple Relay и Xray: каждое устройство занимает одно место, всего их у вас до "
                              f"{info['limit']}. Ненужные удаляйте сами в «Мои устройства».")
             elif self.has_configs(info):
                 lines.append("Apple Relay и Xray вам не выданы.")

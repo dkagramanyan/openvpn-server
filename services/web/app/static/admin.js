@@ -165,10 +165,10 @@ function channelChips(c) {
   if (c.state === 'valid' || d.vpn) chips.push(channelChip(d.vpn ? `OpenVPN · ${d.vpn} live` : 'OpenVPN', !!d.vpn,
     d.vpn ? `${plural(d.vpn, 'OpenVPN connection')} now, one per device` : 'One profile for every device'));
   if (d.relay) chips.push(channelChip(d.relay > 1 ? `Relay · ${d.relay} live` : 'Relay · live', true, `Apple relay devices with an open connection (${plural((c.relay_live || {}).active || 0, 'connection')})`));
-  else if (k.relay) chips.push(channelChip(`Relay ${k.relay}/${k.limit}`, false, 'Apple relay devices installed / configs this client may hold (relay devices and Xray keys together)'));
+  else if (k.relay) chips.push(channelChip(`Relay ${k.relay}/${k.limit}`, false, 'Apple relay devices installed / configs this client may hold (relay devices and Xray devices together)'));
   if (k.waiting && !d.relay) chips.push(h('span', { class: 'chip outline', title: 'A relay profile was downloaded or sent but never installed' }, 'Relay · not installed'));
-  if (d.xray) chips.push(channelChip('Xray · live', true, 'Xray keys that 3x-ui reports online (recent traffic)'));
-  else if (k.xray) chips.push(channelChip(`Xray ${k.xray}`, false, 'Xray keys'));
+  if (d.xray) chips.push(channelChip('Xray · live', true, 'Xray devices that 3x-ui reports online (recent traffic)'));
+  else if (k.xray) chips.push(channelChip(`Xray ${k.xray}`, false, 'Xray devices and single keys'));
   return h('span', { class: 'chip-row' }, chips.length ? chips : h('span', { class: 'muted small' }, '—'));
 }
 // Text and a thin bar of the certificate's remaining validity; the warning colour under 30 days.
@@ -438,7 +438,7 @@ function clientsView(el) {
 
 // What a new client can be sent, and how. The certificate is always issued; the chosen
 // profiles are the ones delivered. Relay and Xray are offered only while they are set up.
-const PROFILE_KINDS = [['openvpn', 'OpenVPN profile', 'OpenVPN Connect, any device'], ['relay', 'Apple relay', 'iPhone, iPad, Mac, no app'], ['xray', 'Xray key', 'One key per device']];
+const PROFILE_KINDS = [['openvpn', 'OpenVPN profile', 'OpenVPN Connect, any device'], ['relay', 'Apple relay', 'iPhone, iPad, Mac, no app'], ['xray', 'Xray link', 'Happ, INCY, v2RayTun']];
 const DELIVERIES = [['telegram', 'Telegram bot', 'The client takes them in the bot'], ['link', 'One-time link', 'One link per profile, opens once'], ['email', 'Email', 'One-time links by email'], ['download', 'Download now', 'Files to this computer']];
 const kindName = k => ({ openvpn: 'OpenVPN', relay: 'Apple relay', xray: 'Xray' }[k]);
 
@@ -494,7 +494,7 @@ async function newClientDialog(after) {
       h('details', { class: 'advanced' }, h('summary', null, 'Advanced: validity, passphrase, 2FA, static IP' + (offered.length > 1 ? ', config limit' : '')),
         h('div', { class: 'form cols' }, field('Validity (days)', days), field('Static IP', ip),
           field('Key passphrase', pass, 'Encrypts the key in the profile'),
-          offered.length > 1 ? field('Config limit', limit, 'Relay devices and Xray keys together') : null,
+          offered.length > 1 ? field('Config limit', limit, 'Relay and Xray devices together') : null,
           h('label', { class: 'check full' }, tfa, 'Require a TOTP code (2FA)')))),
     h('div', { class: 'deliver-side' }, h('span', { class: 'label' }, 'Delivery'), viaBox, viaDetail, summary));
   let busy = false;
@@ -541,12 +541,12 @@ async function newClientDialog(after) {
 // browser allows every download).
 function createdDialog(c, via, links, kinds) {
   const enc = encodeURIComponent(c.name);
-  const newKey = async () => { try { xrayKeyDialog(c.name, await api(`/api/clients/${enc}/xray-keys`, { method: 'POST', body: {} })); } catch (e) { toast(e.message, 'err'); } };
+  const newKey = () => xrayLinkDialog(c.name);
   const body = via === 'link'
     ? h('div', { class: 'stack' }, links.map(r => h('div', { class: 'stack', style: 'gap:8px' }, h('b', null, kindName(r.kind)), ...shareResult(r))))
     : h('div', { class: 'stack', style: 'gap:10px' }, h('p', { style: 'margin:0' }, 'Download:'), h('div', { class: 'deliver' }, kinds.map(k =>
       k === 'openvpn' ? h('a', { class: 'btn', href: `/api/clients/${enc}/ovpn`, download: c.name + '.ovpn' }, icon('download'), 'OpenVPN profile')
-        : k === 'relay' ? relayButton(c) : h('button', { class: 'btn', onClick: newKey }, 'New Xray key'))));
+        : k === 'relay' ? relayButton(c) : h('button', { class: 'btn', onClick: newKey }, 'Xray link'))));
   return dialog({ title: 'Created · ' + c.name, wide: via === 'link', body, buttons: [
     { label: 'Open client page', onClick: () => { go('#/clients/' + enc); return true; } }, { label: 'Done', cls: 'primary', value: true }] });
 }
@@ -560,10 +560,10 @@ function tfaDialog(name, uri) {
 
 /* -------------------------------------------------------- client detail */
 const CLIENT_TABS = [['overview', 'Overview'], ['traffic', 'Traffic'], ['sessions', 'Sessions'], ['relay', 'Relay flows'], ['history', 'History']];
-// A dialog with one number: the configs (relay devices and Xray keys) this client may hold.
+// A dialog with one number: the configs (relay devices and Xray devices) this client may hold.
 async function configLimitDialog(name, info, after) {
   const own = h('input', { class: 'input', type: 'number', min: 0, max: 100, placeholder: String(info.default_limit), value: info.own_limit === null ? '' : info.own_limit });
-  dialog({ title: 'Config limit · ' + name, body: h('div', { class: 'form' }, field('Configs for this client', own, `Relay devices and Xray keys together. ${info.used} in use. Empty: default (${info.default_limit}).`)),
+  dialog({ title: 'Config limit · ' + name, body: h('div', { class: 'form' }, field('Configs for this client', own, `Relay and Xray devices together. ${info.used} in use. Empty: default (${info.default_limit}).`)),
     buttons: [{ label: 'Cancel', value: null }, { label: 'Save', cls: 'primary', onClick: async () => {
       try { await api(`/api/clients/${encodeURIComponent(name)}/config-limit`, { method: 'PUT', body: { limit: own.value === '' ? null : Number(own.value) } }); toast('Saved', 'ok'); after(); return true; }
       catch (e) { toast(e.message, 'err'); return false; } } }] });
@@ -606,7 +606,7 @@ function clientDetailView(el) {
   const revokePrevious = async () => { if (await confirmDialog('Revoke previous certificate', 'The old certificate goes on the CRL. The client must already use the new profile.', 'Revoke', true)) await call('/revoke-previous', { method: 'POST' }, 'Previous certificate revoked'); };
   const revoke = async () => { if (await confirmDialog('Revoke certificate', `${name} is disconnected and cannot connect again. This cannot be undone.`, 'Revoke', true)) await call('/revoke', { method: 'POST', body: {} }, 'Certificate revoked'); };
   const remove = async () => { if (await confirmDelete([c])) { await withToast(api(`/api/clients/${enc}`, { method: 'DELETE' }), 'Client deleted'); go('#/clients'); } };
-  const newXrayKey = async () => { try { const k = await api(`/api/clients/${enc}/xray-keys`, { method: 'POST', body: {} }); xrayKeyDialog(name, k); loadDevices(); } catch (e) { toast(e.message, 'err'); } };
+  const showXrayLink = () => xrayLinkDialog(name, loadDevices);
 
   // -- header -----------------------------------------------------------------------
   function drawHead() {
@@ -698,11 +698,18 @@ function clientDetailView(el) {
         if (await confirmDialog('Remove device', `The relay stops working on ${name}'s device ${d.id}.`, 'Remove', true)) {
           await withToast(api(`/api/clients/${enc}/relay-devices/${encodeURIComponent(d.id)}`, { method: 'DELETE' }), 'Device removed'); loadDevices();
         } } }, 'Remove') : null));
-    for (const k of r.xray_keys) rows.push(row('Xray', k.id, 'issued ' + fmtDate(k.created_at), 'issued', false, [
-      h('button', { class: 'btn sm', onClick: async () => { try { xrayKeyDialog(name, await api(`/api/clients/${enc}/xray-keys/${encodeURIComponent(k.id)}`)); } catch (e) { toast(e.message, 'err'); } } }, 'Show'),
+    if (r.xray && c.state === 'valid') {
+      const n = r.xray_keys.filter(k => k.device).length;
+      rows.push(row('Xray', 'Link (Happ, INCY, v2RayTun)', n ? `added on ${plural(n, 'device')}` : 'not added yet', 'any device', false,
+        h('button', { class: 'btn sm', onClick: showXrayLink }, 'Show')));
+    }
+    for (const k of r.xray_keys) rows.push(row('Xray', k.label || (k.device ? 'Device' : 'Single key'),
+      `${k.device ? 'added' : 'issued'} ${fmtDate(k.created_at)}` + (k.last_seen ? ` · updated ${fmtAgo(k.last_seen)}` : ''), k.online ? 'connected' : k.online === null ? 'unknown' : 'idle', !!k.online, [
+      k.device ? null : h('button', { class: 'btn sm', onClick: async () => { try { xrayKeyDialog(name, await api(`/api/clients/${enc}/xray-keys/${encodeURIComponent(k.id)}`)); } catch (e) { toast(e.message, 'err'); } } }, 'Show'),
       h('button', { class: 'btn sm danger', onClick: async () => {
-        if (await confirmDialog('Remove Xray key', `The key ${k.id} stops working.`, 'Remove', true)) {
-          await withToast(api(`/api/clients/${enc}/xray-keys/${encodeURIComponent(k.id)}`, { method: 'DELETE' }), 'Key removed'); loadDevices();
+        if (await confirmDialog(k.device ? 'Remove device' : 'Remove Xray key', k.device
+          ? 'Xray stops on this device now. The link changes, so this device cannot add itself again. Other devices keep working.' : `The key ${k.id} stops working.`, 'Remove', true)) {
+          await withToast(api(`/api/clients/${enc}/xray-keys/${encodeURIComponent(k.id)}`, { method: 'DELETE' }), k.device ? 'Device removed' : 'Key removed'); loadDevices();
         } } }, 'Remove')]));
     if (r.shared) rows.push(row('Relay', 'Unbound profiles', 'shared credential, any device', 'active', false,
       h('button', { class: 'btn sm danger', onClick: async () => {
@@ -731,12 +738,12 @@ function clientDetailView(el) {
   let sendKind = 'openvpn';
   function drawRail() {
     const valid = c.state === 'valid';
-    const kinds = [['openvpn', 'OpenVPN', '.ovpn', true], ['relay', 'Apple relay', '.mobileconfig', c.relay_available], ['xray', 'Xray', 'new key', c.xray_available]].filter(k => k[3]);
+    const kinds = [['openvpn', 'OpenVPN', '.ovpn', true], ['relay', 'Apple relay', '.mobileconfig', c.relay_available], ['xray', 'Xray', 'one link', c.xray_available]].filter(k => k[3]);
     if (!kinds.some(k => k[0] === sendKind)) sendKind = 'openvpn';
     const kindSeg = h('div', { class: 'choice', role: 'radiogroup', 'aria-label': 'Profile' }, kinds.map(([v, label, sub]) =>
       h('button', { role: 'radio', 'aria-checked': String(v === sendKind), class: v === sendKind ? 'active' : '', disabled: !valid, onClick: () => { sendKind = v; drawRail(); } }, h('b', null, label), h('span', { class: 'small muted' }, sub))));
     const download = () => {
-      if (sendKind === 'xray') return newXrayKey();
+      if (sendKind === 'xray') return showXrayLink();
       if (sendKind === 'relay') return relayButton(c).click();
       const a = h('a', { href: `/api/clients/${enc}/ovpn`, download: name + '.ovpn', hidden: true }); document.body.append(a); a.click(); a.remove();
     };
@@ -748,9 +755,9 @@ function clientDetailView(el) {
     const fill = h('i'); fill.style.setProperty('--w', Math.max(3, Math.min(100, (c.days_left || 0) * 86400 / span * 100)).toFixed(1) + '%');
     rail.replaceChildren(...[
       valid ? card('Send a profile', h('div', { class: 'stack rail-stack' }, kindSeg,
-        h('span', { class: 'small muted' }, sendKind === 'xray' ? 'Each download makes a new key, one per device.' : 'Deliver by:'),
+        h('span', { class: 'small muted' }, sendKind === 'xray' ? 'One link for all devices of the client.' : 'Deliver by:'),
         h('div', { class: 'deliver' },
-          act('Download', download, 'sm'), act('One-time link', () => shareDialog(name, c.relay_available, c.xray_available, sendKind), 'sm'),
+          act(sendKind === 'xray' ? 'Show link' : 'Download', download, 'sm'), act('One-time link', () => shareDialog(name, c.relay_available, c.xray_available, sendKind), 'sm'),
           c.suspended ? null : act('Email', () => emailDialog(name, c.relay_available, c.xray_available, sendKind), 'sm'),
           act('Telegram', () => telegramDialog(name).then(load), 'sm')))) : null,
       card('Access', h('div', { class: 'stack rail-stack' },
@@ -787,12 +794,34 @@ function clientDetailView(el) {
     onLive: live => { if (!c) return; const v = onlineClients(live).get(name), via = v ? ['vpn', 'relay'].filter(k => v[k]) : []; if (via.join() !== (c.online_via || []).filter(k => k !== 'xray').join()) load(); },
   };
 }
+// The client's one Xray link: every device adds the same one and gets a key of its own.
+async function xrayLinkDialog(name, after) {
+  const path = `/api/clients/${encodeURIComponent(name)}`, box = h('div', { class: 'stack', style: 'gap:10px' });
+  let r;
+  const load = async renew => { r = await api(path + '/xray-link', { method: 'POST', body: { renew } }); draw(); };
+  const draw = () => setChildren(box,
+    h('textarea', { class: 'input mono', readonly: true, rows: 2, style: 'min-height:0', 'aria-label': 'Xray link', onFocus: e => e.target.select() }, r.url),
+    h('div', { class: 'qr' }, h('div', { class: 'code' }, h('img', { src: 'data:image/svg+xml;base64,' + btoa(r.qr_svg), alt: 'QR code of the link' }))),
+    h('p', { class: 'small muted', style: 'margin:0' }, 'Add it once in Happ, INCY or v2RayTun. The app shows every protocol. Each device takes one config. Internet only, no LAN.'),
+    r.public ? null : warnings(['No website hostname in Settings → Public addresses or OVPN_PROFILE_BASE_URL. The link works only where this admin address is reachable.']),
+    h('div', { class: 'row' },
+      h('button', { class: 'btn sm', onClick: async () => {
+        if (!await confirmDialog('New link', 'The old link adds no new devices. Devices that have it keep working.', 'Make new link')) return;
+        try { await load(true); toast('New link made', 'ok'); } catch (e) { toast(e.message, 'err'); }
+      } }, 'New link'),
+      h('button', { class: 'btn sm', title: 'For an app that sends no device ID', onClick: async () => {
+        try { xrayKeyDialog(name, await api(path + '/xray-keys', { method: 'POST', body: {} })); if (after) after(); } catch (e) { toast(e.message, 'err'); }
+      } }, 'Single key for another app')));
+  try { await load(false); } catch (e) { toast(e.message, 'err'); return; }
+  dialog({ title: `Xray link · ${name}`, body: box,
+    buttons: [{ label: 'Copy', onClick: () => { navigator.clipboard.writeText(r.url).then(() => toast('Link copied', 'ok'), () => toast('Copying needs HTTPS. Select the link instead.', 'err')); return false; } }, { label: 'Done', cls: 'primary', value: true }] });
+}
 function xrayKeyDialog(name, r) {
   const box = h('div', { class: 'code' }, h('img', { src: 'data:image/svg+xml;base64,' + btoa(r.qr_svg), alt: 'QR code of the key' }));
   dialog({ title: `Xray key · ${name}`, body: h('div', { class: 'stack', style: 'gap:10px' },
     h('textarea', { class: 'input mono', readonly: true, rows: 5, 'aria-label': 'Xray key', onFocus: e => e.target.select() }, r.link),
     h('div', { class: 'qr' }, box),
-    h('p', { class: 'small muted', style: 'margin:0' }, 'One key per device. Internet only, no LAN.')),
+    h('p', { class: 'small muted', style: 'margin:0' }, 'For one device, one protocol. Internet only, no LAN.')),
     buttons: [{ label: 'Copy', onClick: async () => { await navigator.clipboard.writeText(r.link); toast('Key copied', 'ok'); return false; } }, { label: 'Done', cls: 'primary', value: true }] });
 }
 // The client's Apple relay connections: the open ones, then the saved log with its destinations.
@@ -852,7 +881,7 @@ function shareResult(r) {
   const copy = (text, what) => navigator.clipboard.writeText(text).then(() => toast(what + ' copied', 'ok'), () => toast('Copying needs HTTPS. Select the link instead.', 'err'));
   return [h('div', { class: 'qr' }, h('div', { class: 'code' }, h('img', { src: 'data:image/svg+xml;base64,' + btoa(r.qr_svg), alt: 'QR code of the link' })),
     h('div', { class: 'stack', style: 'flex:1;min-width:220px;gap:8px' },
-      h('p', { style: 'margin:0' }, `${{ relay: 'Scan with the iPhone or iPad camera. Safari offers the profile.', xray: 'Scan with the phone camera. The page shows the key once.', openvpn: 'Scan with the phone camera. OpenVPN Connect imports the profile.' }[r.kind]} Or send the link. Link previews do not use it up. One download, expires ${fmtDateTime(r.expires_at)}.`),
+      h('p', { style: 'margin:0' }, `${{ relay: 'Scan with the iPhone or iPad camera. Safari offers the profile.', xray: 'Scan with the phone camera. The page adds the Xray link to the app.', openvpn: 'Scan with the phone camera. OpenVPN Connect imports the profile.' }[r.kind]} Or send the link. Link previews do not use it up. One download, expires ${fmtDateTime(r.expires_at)}.`),
       h('div', { class: 'uri mono muted' }, r.url),
       h('div', { class: 'row' }, h('button', { class: 'btn sm', onClick: () => copy(r.url, 'Link') }, 'Copy link'), r.import_url ? h('button', { class: 'btn sm', onClick: () => copy(r.import_url, 'Import link') }, 'Copy import link') : null))),
     r.public ? '' : warnings(['No website hostname in Settings → Public addresses or OVPN_PROFILE_BASE_URL. The link uses this admin address and works only where it is reachable.'])];

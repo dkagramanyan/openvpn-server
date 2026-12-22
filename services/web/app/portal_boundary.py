@@ -1,5 +1,5 @@
-"""What the reverse proxy may reach: one-time links (/p/) and device enrolment (/acme/) from
-anywhere; the admin website, its API and the 3x-ui panel only from the trusted networks of
+"""What the reverse proxy may reach: one-time links (/p/), Xray links (/s/) and device enrolment
+(/acme/) from anywhere; the admin website, its API and the 3x-ui panel only from the trusted networks of
 Settings → Network. Requests straight to this server (LAN, VPN, the relay and health checks on
 loopback) are not restricted here."""
 import ipaddress
@@ -13,9 +13,9 @@ PROXY_HEADERS = (b'x-forwarded-for', b'x-real-ip', b'forwarded')
 
 
 def portal_path(path):
-    # /p/ = one-time profile links; /acme/ = a device-bound relay profile fetches its certificate
+    # /p/ = one-time profile links; /s/ = the Xray link an app loads every few hours; /acme/ = a device-bound relay profile fetches its certificate
     # while it is being installed. Everything else (the admin website, its API) stays hidden.
-    return path.startswith(('/p/', '/acme/'))
+    return path.startswith(('/p/', '/s/', '/acme/'))
 
 
 def in_networks(address, cidrs) -> bool:
@@ -36,7 +36,7 @@ def in_networks(address, cidrs) -> bool:
 
 
 def restricted(scope) -> bool:
-    """True when only /p/ and /acme/ may answer. A proxied request counts as trusted only when it
+    """True when only /p/, /s/ and /acme/ may answer. A proxied request counts as trusted only when it
     comes from a gateway address and its client (from X-Forwarded-For) is in a trusted network;
     anything unclear restricts."""
     headers = scope.get('headers', [])

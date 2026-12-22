@@ -72,7 +72,7 @@ async def security_headers(request: Request, call_next):
     h.setdefault("Content-Security-Policy",
                  "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
                  "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-    if request.url.path.startswith(("/api/", "/p/")):
+    if request.url.path.startswith(("/api/", "/p/", "/s/")):
         h["Cache-Control"] = "no-store"
     elif request.url.path.startswith("/static/"):
         h["Cache-Control"] = "no-cache"

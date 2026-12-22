@@ -6,7 +6,7 @@ import datetime
 import psycopg
 from fastapi import HTTPException
 
-from . import __version__, configs, core, key_usage, pki, relay, relay_devices, telegram_bot, xray
+from . import __version__, configs, core, key_usage, pki, relay, relay_devices, telegram_bot, xray, xray_link
 from .api.clients import _create_client, email_keys, renew, revoke, set_access, set_config_limit, set_suspended
 from .api.server import restart
 from .api.telegram import (
@@ -73,7 +73,7 @@ def bot_configs(name: str) -> dict:
               "since": d["enrolled_at"] or d["created_at"], "last_seen": d["last_seen"], "online": "device:" + d["id"] in relay_on}
              for d in relay_devices.listing(db, name) if d["state"] in ("active", "waiting")]
     items += [{"kind": "xray", "id": k["id"], "key": k["id"].partition("~")[2] or "-", "state": "active", "label": k["label"],
-               "since": k["created_at"], "last_seen": None, "online": None if xray_on is None else k["id"] in xray_on}
+               "since": k["created_at"], "last_seen": k["last_seen"], "online": None if xray_on is None else k["id"] in xray_on}
               for k in xray.keys(db, name)]
     items.sort(key=lambda item: item["since"])
     return {"used": configs.used(db, name), "limit": configs.limit(db, name), "items": items}
@@ -87,7 +87,7 @@ def bot_remove_config(name: str, kind: str, key: str) -> bool:
         email = name if key == "-" else f"{name}~{key}"
         if not any(k["id"] == email for k in xray.keys(db, name)):
             return False
-        xray.remove_key(db, name, email)
+        xray_link.remove(db, name, email)
         return True
     return False
 

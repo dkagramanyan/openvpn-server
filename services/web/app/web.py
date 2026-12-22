@@ -27,7 +27,7 @@ def cookie_secure(request: Request) -> bool:
 
 
 def portal_only(request: Request) -> bool:
-    """A request that may reach only /p/ and /acme/ (PortalBoundary): through the reverse proxy from
+    """A request that may reach only /p/, /s/ and /acme/ (PortalBoundary): through the reverse proxy from
     outside the trusted networks, or with the link address's X-OpenVPN-Portal-Only header."""
     return restricted(request.scope)
 

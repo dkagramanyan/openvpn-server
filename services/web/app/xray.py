@@ -1,7 +1,9 @@
-"""Xray through 3x-ui (the xui service): one 3x-ui client per issued key on the inbound chosen
-on the 3x-ui page. Its email starts with the client name and its comment is MARK, so clients made in the
-3x-ui panel by hand are never touched. Xray gives internet access only: a routing rule of ours
-sends private ranges and the networks of this host to "blocked", for guests and everyone else.
+"""Xray through 3x-ui (the xui service): one 3x-ui client per issued key, on every inbound
+(protocol) chosen on the 3x-ui page. A device gets its key through the client's link
+(xray_link.py); a single key is for apps that cannot use the link. The email of a key starts with
+the client name and its comment is MARK, so clients made in the 3x-ui panel by hand are never
+touched. Xray gives internet access only: a routing rule of ours sends private ranges and the
+networks of this host to "blocked", for guests and everyone else.
 
 services/xui/start.sh writes the panel's base path and an API token to xui/openvpn-ui.json.
 """
@@ -18,12 +20,17 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 from . import configs, network, pki, relay
 from .pki import PkiError
 from .settings import settings
 
 log = logging.getLogger("access.xray")
+
+class KeyGone(PkiError):
+    """The key was deleted in the 3x-ui panel."""
+
 
 MARK = "openvpn-ui"                 # comment of the 3x-ui clients this UI manages
 RULE_TAG = "openvpn-ui-no-lan"      # ruleTag of our routing rule in the Xray template
@@ -38,15 +45,22 @@ _lock = threading.RLock()
 
 def get_settings(db) -> dict:
     saved = json.loads(db.get_setting("xray", "{}"))
-    return {"enabled": bool(saved.get("enabled")), "inbound_id": saved.get("inbound_id")}
+    ids = saved.get("inbound_ids")
+    if ids is None:                 # saved before 5.9: one inbound
+        ids = [saved["inbound_id"]] if saved.get("inbound_id") else []
+    return {"enabled": bool(saved.get("enabled")), "inbound_ids": ids}
 
 
-def save_settings(db, enabled: bool, inbound_id: int | None) -> dict:
+def save_settings(db, enabled: bool, inbound_ids: list[int]) -> dict:
+    ids = list(dict.fromkeys(inbound_ids))
     if enabled:
-        if inbound_id is None:
-            raise PkiError("Choose the inbound clients get")
-        inbound(inbound_id)         # it exists, and the panel answers
-    db.set_setting("xray", json.dumps({"enabled": enabled, "inbound_id": inbound_id}))
+        if not ids:
+            raise PkiError("Choose at least one protocol")
+        known = {row["id"] for row in inbounds()}       # they exist, and the panel answers
+        missing = [i for i in ids if i not in known]
+        if missing:
+            raise PkiError(f"3x-ui has no inbound {missing[0]}")
+    db.set_setting("xray", json.dumps({"enabled": enabled, "inbound_ids": ids}))
     return get_settings(db)
 
 
@@ -109,11 +123,22 @@ def inbounds() -> list[dict]:
             for row in call("GET", "panel/api/inbounds/options") or []]
 
 
-def inbound(inbound_id: int) -> dict:
-    for row in inbounds():
-        if row["id"] == inbound_id:
-            return row
-    raise PkiError(f"3x-ui has no inbound {inbound_id}")
+def targets(config: dict) -> list[dict]:
+    """The chosen inbounds that 3x-ui still has, in the order they were chosen."""
+    rows = {row["id"]: row for row in inbounds()}
+    found = [rows[i] for i in config["inbound_ids"] if i in rows]
+    if not found:
+        raise PkiError("3x-ui has none of the chosen protocols (3x-ui → Settings)")
+    return found
+
+
+def title(target: dict) -> str:
+    """The name of a protocol, as the apps and the 3x-ui page show it."""
+    if target["protocol"] == "hysteria":
+        return "Hysteria2"
+    parts = [target["protocol"].upper(), {"reality": "REALITY", "tls": "TLS"}.get(target.get("security") or "", ""),
+             "" if (target.get("network") or "tcp") == "tcp" else target["network"].upper()]
+    return " ".join(part for part in parts if part)
 
 
 def managed_clients() -> dict[str, dict]:
@@ -127,6 +152,52 @@ def managed_clients() -> dict[str, dict]:
     return out
 
 
+# -- protocols made here ---------------------------------------------------------------
+# What the 3x-ui page can add without the panel. REALITY borrows the TLS handshake of a real website;
+# Hysteria2 needs a certificate of our own: the relay's, which relay-cert copies to CERT_DIR.
+CERT_DIR = "/etc/xui-tls"           # in the xui container (docker-compose.yml)
+CERT_SEEN = Path("/xui-tls/fullchain.pem")      # the same volume in this one
+SNIFFING = {"enabled": True, "destOverride": ["http", "tls", "quic"]}
+
+
+def _reality() -> dict:
+    """REALITY settings with new keys, for the first website of 3x-ui's list that this server can use."""
+    sites = [site for site in call("POST", "panel/api/server/scanRealityTargets", form={"targets": ""}) or [] if site.get("feasible")]
+    if not sites:
+        raise PkiError("3x-ui found no website for REALITY: this server could not reach any of its candidates")
+    pair = call("GET", "panel/api/server/getNewX25519Cert")
+    return {"show": False, "xver": 0, "target": sites[0]["target"], "serverNames": [sites[0]["host"]],
+            "privateKey": pair["privateKey"], "shortIds": [secrets.token_hex(8)],
+            "settings": {"publicKey": pair["publicKey"], "fingerprint": "chrome", "serverName": "", "spiderX": "/"}}
+
+
+def add_protocol(db, kind: str, port: int, certificate_name: str | None) -> dict:
+    """A new inbound in 3x-ui, chosen for the clients too. certificate_name: the relay certificate's name."""
+    if kind == "hysteria2":
+        if not certificate_name:
+            raise PkiError("Hysteria2 uses the relay's certificate: set RELAY_CERT_DOMAIN and ACME_EMAIL in .env first")
+        if not CERT_SEEN.exists():      # Xray does not start at all without the file: every protocol would be down
+            raise PkiError("The relay's certificate is not there yet: docker compose logs relay-cert")
+        protocol, inbound_settings = "hysteria", {"version": 2, "clients": []}
+        stream = {"network": "hysteria", "security": "tls", "hysteriaSettings": {"version": 2, "auth": "", "udpIdleTimeout": 60},
+                  "tlsSettings": {"serverName": certificate_name, "alpn": ["h3"], "minVersion": "1.3", "maxVersion": "1.3",
+                                  "certificates": [{"certificateFile": CERT_DIR + "/fullchain.pem", "keyFile": CERT_DIR + "/privkey.pem",
+                                                    "ocspStapling": 0, "oneTimeLoading": False, "usage": "encipherment"}],
+                                  "settings": {"fingerprint": "", "echConfigList": ""}}}
+    else:
+        protocol, inbound_settings = "vless", {"clients": [], "decryption": "none", "encryption": "none"}
+        stream = {"network": "tcp", "tcpSettings": {"header": {"type": "none"}}} if kind == "reality" else \
+            {"network": "xhttp", "xhttpSettings": {"path": "/" + secrets.token_hex(6), "host": "", "mode": "auto"}}
+        stream.update(security="reality", realitySettings=_reality())
+    name = {"reality": "REALITY", "xhttp": "XHTTP", "hysteria2": "Hysteria2"}[kind]
+    made = call("POST", "panel/api/inbounds/add", body={
+        "enable": True, "remark": name, "listen": "", "port": port, "protocol": protocol, "total": 0, "expiryTime": 0,
+        "settings": json.dumps(inbound_settings), "streamSettings": json.dumps(stream), "sniffing": json.dumps(SNIFFING)})
+    config = get_settings(db)
+    db.set_setting("xray", json.dumps({**config, "inbound_ids": config["inbound_ids"] + [made["id"]]}))
+    return get_settings(db)
+
+
 # -- keys ---------------------------------------------------------------------------
 # One 3x-ui client per issued key. Its email is the client name (the single key of 2.8-2.10)
 # or "<name>~<suffix>"; "~" cannot occur in a client name.
@@ -134,32 +205,46 @@ def owner(email: str) -> str:
     return email.split("~", 1)[0]
 
 
-def _fields(email: str, expiry_ms: int, target: dict) -> dict:
+def _fields(email: str, expiry_ms: int, offered: list[dict]) -> dict:
     """What this UI decides about a 3x-ui client. Everything else stays as 3x-ui has it. The keys of
     a suspended client are switched off, not removed."""
     return {"email": email, "enable": not pki.is_suspended(owner(email)), "expiryTime": expiry_ms, "comment": MARK,
-            "flow": "xtls-rprx-vision" if target.get("tlsFlowCapable") else ""}
+            # 3x-ui leaves it out where an inbound cannot use it
+            "flow": "xtls-rprx-vision" if any(t.get("tlsFlowCapable") for t in offered) else ""}
 
 
-def _update(email: str, expiry_ms: int, target: dict) -> None:
+def _update(email: str, expiry_ms: int, offered: list[dict]) -> None:
     # 3x-ui 3.11 clears omitted fields on update (comment, flow), so the stored settings go back
     # with it. Not the ids: the stored "id" is a row number, while "id" on writes is the credential,
     # which is kept when omitted. Not the protocol-specific fields, stored in other shapes than
     # they are written (allowedIPs).
     stored = call("GET", f"panel/api/clients/get/{urllib.parse.quote(email)}")["client"]
     body = {k: stored[k] for k in KEPT if k in stored}
-    call("POST", f"panel/api/clients/update/{urllib.parse.quote(email)}", body={**body, **_fields(email, expiry_ms, target)})
+    call("POST", f"panel/api/clients/update/{urllib.parse.quote(email)}", body={**body, **_fields(email, expiry_ms, offered)})
 
 
-def _target(db, name: str) -> tuple[dict, dict, int]:
-    """(settings, our inbound, the end of the client's certificate in ms)."""
+def _follow(client: dict, expiry_ms: int, offered: list[dict]) -> None:
+    """The key is on the chosen inbounds and no others, with the client's end date and suspension."""
+    path = f"panel/api/clients/{urllib.parse.quote(client['email'])}"
+    want, have = [t["id"] for t in offered], client.get("inboundIds") or []
+    missing, extra = [i for i in want if i not in have], [i for i in have if i not in want]
+    if missing:
+        call("POST", path + "/attach", body={"inboundIds": missing})
+    if missing or client.get("expiryTime") != expiry_ms or bool(client.get("enable")) == pki.is_suspended(owner(client["email"])):
+        _update(client["email"], expiry_ms, offered)
+    if extra:
+        call("POST", path + "/detach", body={"inboundIds": extra})
+
+
+def _target(db, name: str) -> tuple[list[dict], int]:
+    """(the chosen inbounds, the end of the client's certificate in ms)."""
     config = get_settings(db)
     if not config["enabled"]:
         raise PkiError("Xray is off (3x-ui → Settings)")
     cert = relay.eligible(name)
     if not cert:
         raise PkiError("Xray access requires a valid client certificate")
-    return config, inbound(config["inbound_id"]), int(cert["not_after"]) * 1000
+    return targets(config), int(cert["not_after"]) * 1000
 
 
 def _drop_forgotten(db, managed: dict[str, dict]) -> None:
@@ -193,35 +278,50 @@ def sync(db, managed: dict[str, dict] | None = None) -> dict[str, dict]:
 
 
 def keys(db, name: str) -> list[dict]:
-    return db.query("SELECT email AS id, created_at, label FROM xray_keys WHERE client_name = ? ORDER BY created_at, email", (name,))
+    """device: the key belongs to a device that added the client's link; last_seen: when its app last loaded it."""
+    return db.query("SELECT email AS id, created_at, label, last_seen, hwid IS NOT NULL AS device FROM xray_keys "
+                    "WHERE client_name = ? ORDER BY created_at, email", (name,))
 
 
-def key_link(db, name: str, email: str) -> str:
-    """The share link (vless://… etc.) of one key on our inbound, with the public host in it."""
-    if owner(email) != name or not db.one("SELECT 1 AS x FROM xray_keys WHERE email = ? AND client_name = ?", (email, name)):
-        raise PkiError("No such Xray key")
-    config, target, expiry = _target(db, name)
+def key_links(db, name: str, email: str) -> list[tuple[dict, str]]:
+    """[(inbound, share link)] of one key, a link per chosen protocol, with the public host in it."""
+    offered, expiry = _target(db, name)
     existing = managed_clients().get(email)
     if existing is None:
-        raise PkiError("3x-ui no longer has this key: remove it and issue a new one")
-    if config["inbound_id"] not in existing["inboundIds"]:
-        call("POST", f"panel/api/clients/{urllib.parse.quote(email)}/attach", body={"inboundIds": [config["inbound_id"]]})
-    if existing.get("expiryTime") != expiry or bool(existing.get("enable")) == pki.is_suspended(name):
-        _update(email, expiry, target)
+        raise KeyGone("3x-ui no longer has this key: remove it and issue a new one")
+    _follow(existing, expiry, offered)
     host = pki.get_remote()["host"] or settings.public_host
     if not host:
         raise PkiError("Set the public host of profiles in Settings first")
     links = call("GET", f"panel/api/clients/links/{urllib.parse.quote(email)}", host=host) or []
-    port = f":{target['port']}"
-    mine = [l for l in links if l.startswith(f"{target['protocol']}://") and port in l] or links
-    if not mine:
+    out = []
+    for target in offered:
+        scheme = {"hysteria": "hysteria2", "shadowsocks": "ss"}.get(target["protocol"], target["protocol"])
+        out += [(target, l) for l in links if l.startswith(scheme + "://") and _port(l) in (target["port"], None)]
+    if not out:
         raise PkiError("3x-ui gave no link for this client (does the inbound have a protocol with links?)")
-    return mine[0]
+    return out
 
 
-def link(db, name: str, label: str | None = None) -> str:
-    """A new key for the client (one slot of its configs) and its share link. label: the device's name."""
-    config, target, expiry = _target(db, name)
+def _port(link: str) -> int | None:
+    """The port of a share link, or None when it is not in plain sight (vmess)."""
+    try:
+        return urllib.parse.urlsplit(link).port
+    except ValueError:
+        return None
+
+
+def key_link(db, name: str, email: str) -> str:
+    """The share link (vless://… etc.) of a single key: the first chosen protocol."""
+    if owner(email) != name or not db.one("SELECT 1 AS x FROM xray_keys WHERE email = ? AND client_name = ?", (email, name)):
+        raise PkiError("No such Xray key")
+    return key_links(db, name, email)[0][1]
+
+
+def issue(db, name: str, label: str | None = None, hwid: str | None = None) -> str:
+    """A new key for the client (one slot of its configs): its id. label: the device's name; hwid: the
+    hash of the ID of the device that asked for it through the client's link."""
+    offered, expiry = _target(db, name)
     email = f"{name}~{secrets.token_hex(3)}"
     with _lock:
         sync(db)
@@ -229,14 +329,20 @@ def link(db, name: str, label: str | None = None) -> str:
         # also against a relay download (which checks in a transaction of its own).
         with db.tx() as conn:
             configs.check(db, name, conn=conn)
-            conn.execute("INSERT INTO xray_keys (email, client_name, created_at, label) VALUES (?, ?, ?, ?)",
-                         (email, name, int(time.time()), label))
+            conn.execute("INSERT INTO xray_keys (email, client_name, created_at, label, hwid) VALUES (?, ?, ?, ?, ?)",
+                         (email, name, int(time.time()), label, hwid))
         try:
-            client = {**_fields(email, expiry, target), "limitIp": 0, "totalGB": 0}
-            call("POST", "panel/api/clients/add", body={"client": client, "inboundIds": [config["inbound_id"]]})
+            client = {**_fields(email, expiry, offered), "limitIp": 0, "totalGB": 0}
+            call("POST", "panel/api/clients/add", body={"client": client, "inboundIds": [t["id"] for t in offered]})
         except BaseException:
             db.execute("DELETE FROM xray_keys WHERE email = ?", (email,))
             raise
+    return email
+
+
+def link(db, name: str, label: str | None = None) -> str:
+    """A new single key and its share link."""
+    email = issue(db, name, label)
     try:
         return key_link(db, name, email)
     except PkiError:
@@ -248,13 +354,12 @@ def apply_suspension(db, name: str) -> None:
     """Switch the client's keys off (suspended) or on again now; the hourly check repeats it."""
     if not enabled(db):
         return
-    config = get_settings(db)
-    target = inbound(config["inbound_id"])
+    offered = targets(get_settings(db))
     with _lock:
         managed = managed_clients()
         for email in [k["id"] for k in keys(db, name)]:
             if email in managed:
-                _update(email, managed[email].get("expiryTime") or 0, target)
+                _update(email, managed[email].get("expiryTime") or 0, offered)
 
 
 def remove_key(db, name: str, email: str) -> None:
@@ -273,6 +378,7 @@ def forget(db, name: str) -> None:
     with _lock:
         with db.tx() as conn:
             conn.execute("DELETE FROM xray_keys WHERE client_name = ?", (name,))
+            conn.execute("DELETE FROM xray_links WHERE client_name = ?", (name,))
             if conn.execute("SELECT 1 FROM settings WHERE key = 'xray'").fetchone() is None:
                 return          # Xray was never set up: 3x-ui has no key of ours
             conn.execute("INSERT INTO xray_removals (client_name) VALUES (?) ON CONFLICT DO NOTHING", (name,))
@@ -304,14 +410,21 @@ def blocked_networks() -> list[str]:
     return ["geoip:private"] + sorted(set(host_networks()) | set(network.pushed_routes()))
 
 
-def ensure_rule(inbound_tag: str) -> bool:
-    """Our rule ahead of every other rule of the Xray template: True when it had to be changed
-    (Xray restarted)."""
+def _final_rules(rules: list[dict], networks: list[str]) -> list[dict]:
+    """The rules of a "freedom" outbound with our block first. Xray checks them when it connects, after it
+    has looked a name up. The routing rule sees only the name, so a local website would open by name."""
+    others = [r for r in rules if not (r.get("action") == "block" and (r.get("ip") or [""])[0] == "geoip:private" and set(r) == {"action", "ip"})]
+    return [{"action": "block", "ip": networks}] + (others or [{"action": "allow"}])
+
+
+def ensure_rule(inbound_tags: list[str]) -> bool:
+    """Our rule ahead of every other rule of the Xray template, and the same networks blocked in its
+    "freedom" outbounds: True when something had to be changed (Xray restarted)."""
     answer = call("POST", "panel/api/xray/")
     answer = json.loads(answer) if isinstance(answer, str) else answer      # 3x-ui 3.11 sends it JSON-encoded
     template = answer["xraySetting"]
     template = json.loads(template) if isinstance(template, str) else template
-    rule = {"type": "field", "ruleTag": RULE_TAG, "inboundTag": [inbound_tag], "ip": blocked_networks(), "outboundTag": "blocked"}
+    rule = {"type": "field", "ruleTag": RULE_TAG, "inboundTag": inbound_tags, "ip": blocked_networks(), "outboundTag": "blocked"}
     routing = template.setdefault("routing", {})
     rules = routing.setdefault("rules", [])
     outbounds = template.setdefault("outbounds", [])
@@ -320,9 +433,13 @@ def ensure_rule(inbound_tag: str) -> bool:
     others = [r for r in rules if r.get("ruleTag") != RULE_TAG]
     api = [r for r in others if r.get("inboundTag") == ["api"]]
     wanted = api + [rule] + [r for r in others if r not in api]
-    if rules == wanted and has_blocked:
+    direct = [o.setdefault("settings", {}) for o in outbounds if o.get("protocol") == "freedom"]
+    final = [_final_rules(s.get("finalRules") or [], rule["ip"]) for s in direct]
+    if rules == wanted and has_blocked and [s.get("finalRules") for s in direct] == final:
         return False
     routing["rules"] = wanted
+    for s, rules_now in zip(direct, final):
+        s["finalRules"] = rules_now
     if not has_blocked:
         outbounds.append({"protocol": "blackhole", "tag": "blocked"})
     call("POST", "panel/api/xray/update", form={"xraySetting": json.dumps(template, indent=2)})
@@ -472,8 +589,8 @@ def reconcile(db) -> None:
     if not config["enabled"]:
         return
     try:
-        target = inbound(config["inbound_id"])
-        ensure_rule(target["tag"])
+        offered = targets(config)
+        ensure_rule([t["tag"] for t in offered])        # before any key is on them
         with _lock:
             managed = managed_clients()
             _drop_forgotten(db, managed)
@@ -484,9 +601,8 @@ def reconcile(db) -> None:
                     call("POST", f"panel/api/clients/del/{urllib.parse.quote(email)}")
                     del managed[email]
                     log.info("xray: removed %s (certificate no longer valid)", email)
-                elif (client.get("expiryTime") != int(cert["not_after"]) * 1000
-                      or bool(client.get("enable")) == pki.is_suspended(name)):
-                    _update(email, int(cert["not_after"]) * 1000, target)
+                else:
+                    _follow(client, int(cert["not_after"]) * 1000, offered)
             sync(db, managed)
     except PkiError as exc:
         log.warning("xray: check skipped: %s", exc)

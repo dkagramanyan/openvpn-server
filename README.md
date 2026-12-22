@@ -93,7 +93,8 @@ internet is enough: `access.<domain>`. It is the website hostname and the value
 of `OVPN_PROFILE_BASE_URL` in `.env`. For a request that came through the
 proxy, the UI decides what answers:
 
-* From anywhere: the one-time links (`/p/`) and device enrolment (`/acme/`).
+* From anywhere: the one-time links (`/p/`), the clients' Xray links (`/s/`)
+  and device enrolment (`/acme/`).
 * From the **trusted networks** only (Settings → Network, e.g. your LAN and the
   VPN subnet): the administrators' UI, its API and the
   [3x-ui panel](#xray-3x-ui) at its path. From other addresses they return 404.
@@ -108,8 +109,8 @@ other address gets only the links. So set both lists first, on the LAN at
 not restrict requests that go straight to that port (LAN, VPN).
 
 A separate hostname for the links also works. Make the proxy add the header
-`X-OpenVPN-Portal-Only: 1` for that hostname. The UI then answers only `/p/`
-and `/acme/` there, for everyone.
+`X-OpenVPN-Portal-Only: 1` for that hostname. The UI then answers only `/p/`,
+`/s/` and `/acme/` there, for everyone.
 
 ## Guests: internet, no LAN
 
@@ -645,8 +646,9 @@ records the keys already in use (and all existing Xray keys) without events.
 
 The `xui` service runs [3x-ui](https://github.com/MHSanaei/3x-ui) (Xray with
 a panel) next to OpenVPN and the relay. It is for networks that block
-OpenVPN. The UI gives clients their own Xray keys on one inbound, one key per
-issued link. It removes the keys together with the certificate.
+OpenVPN. Every client has **one link** for Happ, INCY or v2RayTun. The app shows
+all protocols (inbounds) that you choose, and the person can switch between
+them. Each device gets keys of its own.
 
 1. Run `sudo docker compose up -d xui`, then `sudo docker compose logs xui`.
    The first start prints the panel login and its random path once. The web
@@ -656,25 +658,48 @@ issued link. It removes the keys together with the certificate.
    `XUI_LISTEN` (default `127.0.0.1`, port `XUI_PORT=2053`). The value
    `0.0.0.0` also opens it on the LAN. The first start switches off its
    subscription server.
-2. In the panel, add an inbound: VLESS, TCP, security REALITY (pick a target
-   with *Scan* and generate the keys), on a free port such as 8445. On the
-   router, forward that TCP port to this server.
-3. In this UI, open the **3x-ui** page, turn on *Offer Xray keys*, choose the
-   inbound and save. The page also shows the 3x-ui panel log (start-up lines,
-   Xray warnings and errors, see *Logs*). The Xray access log stays off.
+2. In this UI, open the **3x-ui** page. Under *Add a protocol*, choose a type and
+   press **Add**:
 
-Clients then get a key from **Share link** (profile *Xray*) or from the
-**Xray** button of the bot. You get one from **New Xray key** on the client
-page. The one-time page shows the `vless://` key and its QR code once. The key
-goes into v2RayTun, Streisand, v2rayNG or Hiddify. It carries the public host
-of profiles (Settings) and the port of the inbound.
+   | Type | Port | When |
+   | --- | --- | --- |
+   | VLESS REALITY | 8445 TCP | The usual choice |
+   | VLESS XHTTP | 8446 TCP | The network cuts REALITY over plain TCP |
+   | Hysteria2 | 8446 UDP | Weak Wi-Fi and mobile networks |
 
-Every issued link is a new key, with its own 3x-ui client
-(`<name>~<suffix>`). A key is for one device and takes one of the client's
-configs (below). The client page lists the keys. **Show** gives a key again,
-and **Remove** ends it. A key is text, and a person can copy it to another
-device. Separate keys let you see and end each one in the panel.
+   REALITY needs a website to borrow its TLS handshake from. 3x-ui picks the
+   first of its list that this server can use. Hysteria2 uses the
+   relay's certificate, so `RELAY_CERT_DOMAIN` must be set and that name must
+   point at this server. `relay-cert` keeps a copy for 3x-ui in the volume
+   `xui-tls`. An inbound made in the panel by hand can be chosen too.
+3. On the router, forward the port of each protocol to this server.
+4. Turn on *Offer Xray to clients*, turn on the protocols and save. The page also
+   shows the 3x-ui panel log (start-up lines, Xray warnings and errors, see
+   *Logs*). The Xray access log stays off.
 
+The link is `https://.../s/<token>`. A client gets it from **Share link** (profile
+*Xray*), by email or from the **Xray** button of the bot: a one-time page shows
+it with a button for each app. You see it under **Xray → Show** on the client
+page. The keys in it carry the public host of profiles (Settings).
+
+* **Devices.** The app sends an ID of the device (header `X-HWID`) when it loads
+  the link. The UI stores only its hash. A new device gets a 3x-ui client of its
+  own (`<name>~<suffix>`) on every chosen protocol and takes one of the client's
+  configs (below). The app loads the link again every 6 hours, so protocols that
+  you add or remove reach the devices by themselves. When all places are taken, the
+  app shows a message in place of the servers.
+* **Removing a device** ends its keys at once and changes the link. The old link
+  adds no devices any more, so a lost phone cannot come back. The devices that
+  are left keep the old link. A new device needs the new one.
+* **New link** in the same dialog changes the link and removes nothing. Use it when
+  the link got into wrong hands.
+* An app that sends no device ID (v2rayNG, Streisand, or an app with this
+  switched off) gets a message and no keys. For such an app, make a **Single key
+  for another app** in the dialog: one device, the first chosen protocol.
+* The link does not stop a person from copying a key out of an app to another
+  device. Each key belongs to one device in the list, so you see its traffic in
+  the panel and can end it.
+* Keys issued before 5.9 keep working. They are listed as single keys.
 * Clients that this UI makes have the comment `openvpn-ui` in 3x-ui. The UI
   leaves alone the clients that you add in the panel yourself.
 * A key ends with its certificate. When you revoke or delete a client, or
@@ -684,7 +709,10 @@ device. Separate keys let you see and end each one in the panel.
 * Xray gives only the internet, to full-access clients and guests alike. A
   routing rule (`ruleTag` `openvpn-ui-no-lan`, kept right after 3x-ui's own
   `api` rule) sends private ranges, the pushed routes and every network of
-  this host to `blocked`. Use OpenVPN for the LAN.
+  this host to `blocked`. The same networks are blocked once more in every
+  `freedom` outbound (`finalRules`), after Xray has looked a name up. This holds
+  for all inbounds of 3x-ui, also the ones you make in the panel by hand. Use
+  OpenVPN for the LAN.
 * The 3x-ui panel shows the traffic per client. The charts of this UI count
   OpenVPN and the relay.
 * `data/xui/` holds the 3x-ui database and the UI's API token
@@ -700,9 +728,9 @@ sets the default (2). The client page has the client's own number
 (`OVPN_MAX_DEVICES` limits its connections).
 
 * A relay profile holds its place from the download on, until it is
-  installed, removed, or expires unused after 7 days. An Xray key holds a
-  place from the moment it is issued. Removing a device or a key frees the
-  place.
+  installed, removed, or expires unused after 7 days. An Xray device holds a
+  place from the moment its app loads the link, a single key from the moment
+  it is issued. Removing a device or a key frees the place.
 * When all places are taken, the server refuses a new download, key or
   one-time link. The UI says so. The bot and the one-time page tell the person
   to remove one in the bot's **Мои устройства**. A profile downloaded earlier
@@ -767,15 +795,15 @@ person goes back.
   *Другие способы* lists the rest, Xray among them. Then come up to three
   steps:
   1. The app: a button to the App Store, Google Play or the download page
-     (OpenVPN Connect, v2RayTun, Hiddify).
+     (OpenVPN Connect, Happ).
   2. The one-time link: *Открыть ссылку*, *Скопировать ссылку* and *QR-код*
      (a photo to scan with another device, deleted after 10 minutes).
   3. A check: the bot looks at the devices online now and says whether the new
      one is there.
 
   The bot never shows keys in the chat. The one-time page shows them. The
-  relay profile or Xray key gets the name of the device picked (e.g.
-  "Android").
+  relay profile gets the name of the device picked (e.g. "iPhone"). An Xray
+  device has the name that its app sends.
 * When all places are taken, the bot names the device unused for the longest
   time, with a button to delete it. *Попросить ещё место* asks the admin who
   added the person (below) for one more place.
@@ -1264,14 +1292,14 @@ code holds the form `openvpn://import-profile/https://.../p/<token>/download`.
 A phone that scans it opens OpenVPN Connect and imports the profile.
 
 A link is spent only when the profile was really delivered. A spent link gives
-out the same file for 10 more minutes, without a new relay device or Xray key.
+out the same file for 10 more minutes, without a new relay device.
 This is because iOS fetches a relay profile twice: first Safari, then the
 profile installer. After that, the link is dead.
 
 Links use the link address `OVPN_PROFILE_BASE_URL`. If it is empty, they use
 `https://<website hostname>` from Settings → Network. The reverse proxy serves
-that hostname from anywhere. Outside the trusted networks, only `/p/` and
-`/acme/` answer there (see [How the pieces fit](#how-the-pieces-fit)). Set
+that hostname from anywhere. Outside the trusted networks, only `/p/`,
+`/s/` and `/acme/` answer there (see [How the pieces fit](#how-the-pieces-fit)). Set
 Settings → Reverse proxy → Proxy addresses to the address of the proxy. Then
 failed attempts are rate limited per visitor, not per proxy.
 

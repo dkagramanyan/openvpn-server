@@ -111,19 +111,21 @@ def test_telegram_bot_makes_no_link_without_a_public_address(client, telegram, m
     assert "адрес сайта" in api.screen["text"] and db.one("SELECT count(*) AS n FROM share_tokens")["n"] == before
 
 
-def test_xray_share_link_shows_the_key_once(client, xray_on):
+def test_xray_share_link_shows_the_clients_link(client, xray_on):
     from app.core import limiter
     r = client.post("/api/clients/alice/share", json={"kind": "xray"}, headers=H)
     assert r.status_code == 200 and r.json()["import_url"] == ""
     path = "/p/" + r.json()["url"].rsplit("/p/", 1)[1]
     try:
         page = client.get(path)
-        assert page.status_code == 200 and "Показать мой ключ" in page.text and "vless://" not in page.text
-        key = client.get(path + "/download")
-        assert key.status_code == 200 and key.headers["content-type"].startswith("text/html")
-        assert "vless://uuid@vpn.example.test:8445?pbk=QRkey&amp;sid=1#alice&lt;x&gt;" in key.text   # escaped, and "QR" in a key is kept
-        assert "<svg" in key.text and "<?xml" not in key.text and "script-src" not in key.headers["content-security-policy"]
-        assert client.get(path + "/download").text == key.text        # the same key for a few minutes
+        assert page.status_code == 200 and "Показать мою ссылку" in page.text and "/s/" not in page.text
+        shown = client.get(path + "/download")
+        assert shown.status_code == 200 and shown.headers["content-type"].startswith("text/html")
+        token = db.one("SELECT token FROM xray_links WHERE client_name = 'alice' AND closed_at IS NULL")["token"]
+        for button in ("happ://add/https://", "incy://add/https://", "v2raytun://import/https://"):
+            assert re.search(f'href="{button}[^"]+/s/{re.escape(token)}"', shown.text), button
+        assert "<svg" in shown.text and "<?xml" not in shown.text and "script-src" not in shown.headers["content-security-policy"]
+        assert client.get(path + "/download").text == shown.text      # the same page for a few minutes
         db.execute("UPDATE share_tokens SET served_until = 1")
         used = client.get(path + "/download")
         assert used.status_code == 404 and "Ссылка недействительна" in used.text     # a page, not an API error
@@ -138,7 +140,7 @@ def test_xray_links_need_xray_on_and_its_panel(client):
     assert r.status_code == 400 and "Xray is off" in r.json()["detail"]
     info = client.get("/api/xray/settings").json()     # no 3x-ui here: its state file is missing
     assert info["enabled"] is False and info["inbounds"] == [] and "xui" in info["error"]
-    assert client.put("/api/xray/settings", json={"enabled": True, "inbound_id": None}, headers=H).status_code == 400
+    assert client.put("/api/xray/settings", json={"enabled": True, "inbound_ids": []}, headers=H).status_code == 400
 
 
 def test_telegram_bot_offers_xray_when_on(client, telegram, xray_on, monkeypatch):
@@ -155,11 +157,11 @@ def test_telegram_bot_offers_xray_when_on(client, telegram, xray_on, monkeypatch
     bot.handle_button(press("alt:android"))
     assert labels(api.screen) == ["OpenVPN", "Xray", "Назад"]
     bot.handle_button(press("st:android:xray:1"))
-    assert "v2RayTun" in api.screen["text"] and api.screen["reply_markup"]["inline_keyboard"][0][0]["url"].endswith("com.v2raytun.android")
+    assert "Happ" in api.screen["text"] and api.screen["reply_markup"]["inline_keyboard"][0][0]["url"] == "https://www.happ.su/main"
     bot.handle_button(press("st:android:xray:2"))
     screen = api.screen
     url = re.search(r"https://vpn\.example\.test/p/\S+", screen["text"]).group(0)
-    assert "шаг 2 из 3" in screen["text"] and "Показать мой ключ" in screen["text"] and len(screen["text"]) < 700
+    assert "шаг 2 из 3" in screen["text"] and "Показать мою ссылку" in screen["text"] and len(screen["text"]) < 700
     keyboard = screen["reply_markup"]["inline_keyboard"]
     assert keyboard[0][0] == {"text": "Открыть ссылку", "url": url} and keyboard[1][0]["copy_text"] == {"text": url}
     assert labels(screen)[2:] == ["QR-код", "Дальше", "Другие способы", "Главное меню"]
@@ -184,7 +186,9 @@ def test_xray_rule_sits_after_the_api_rule_and_is_written_once(monkeypatch):
     from app import xray
     template = {"routing": {"rules": [{"type": "field", "inboundTag": ["api"], "outboundTag": "api"},
                                       {"type": "field", "ip": ["geoip:cn"], "outboundTag": "blocked"}]},
-                "outbounds": [{"protocol": "freedom", "tag": "direct"}]}
+                "outbounds": [{"protocol": "freedom", "tag": "direct"},
+                              {"protocol": "freedom", "tag": "own", "settings": {"finalRules": [
+                                  {"action": "block", "ip": ["geoip:private"]}, {"action": "block", "port": "25"}, {"action": "allow"}]}}]}
     calls = []
     def call(method, path, body=None, form=None, host=None):
         calls.append(path)
@@ -195,14 +199,17 @@ def test_xray_rule_sits_after_the_api_rule_and_is_written_once(monkeypatch):
     monkeypatch.setattr(xray, "call", call)
     monkeypatch.setattr(xray, "host_networks", lambda: ["192.0.2.0/24"])
     monkeypatch.setattr(xray.network, "pushed_routes", lambda: ["198.51.100.0/24"])
-    assert xray.ensure_rule("in-8445-tcp") is True
+    assert xray.ensure_rule(["in-8445-tcp"]) is True
     rules = template["routing"]["rules"]
     assert rules[0]["inboundTag"] == ["api"] and rules[1]["ruleTag"] == xray.RULE_TAG and rules[2]["ip"] == ["geoip:cn"]
     assert rules[1]["ip"] == ["geoip:private", "192.0.2.0/24", "198.51.100.0/24"] and rules[1]["inboundTag"] == ["in-8445-tcp"]
     assert {"protocol": "blackhole", "tag": "blocked"} in template["outbounds"]
+    ours = {"action": "block", "ip": rules[1]["ip"]}            # the same networks after a name is looked up
+    assert template["outbounds"][0]["settings"]["finalRules"] == [ours, {"action": "allow"}]
+    assert template["outbounds"][1]["settings"]["finalRules"] == [ours, {"action": "block", "port": "25"}, {"action": "allow"}]
     assert "panel/api/server/restartXrayService" in calls
     calls.clear()
-    assert xray.ensure_rule("in-8445-tcp") is False and calls == ["panel/api/xray/"]    # unchanged: no restart
+    assert xray.ensure_rule(["in-8445-tcp"]) is False and calls == ["panel/api/xray/"]    # unchanged: no restart
 
 
 def test_telegram_token_and_admin_chat_are_set_in_the_ui(client, monkeypatch):

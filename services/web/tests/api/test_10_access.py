@@ -78,7 +78,7 @@ def test_a_revoked_clients_xray_key_never_passes_to_a_reused_name(client, panel,
         raise pki.PkiError("3x-ui is not reachable: connection refused")
     try:
         if "off" in when:
-            db.set_setting("xray", json.dumps({"enabled": False, "inbound_id": 1}))
+            db.set_setting("xray", json.dumps({"enabled": False, "inbound_ids": [1]}))
         if "down" in when:
             monkeypatch.setattr(xray, "call", down)
         xray.forget(db, "alice")        # revoked,
@@ -87,7 +87,7 @@ def test_a_revoked_clients_xray_key_never_passes_to_a_reused_name(client, panel,
         if when == "off and down":
             xray.reconcile(db)          # 3x-ui answers again, Xray still off: the key goes all the same
             assert old not in panel.clients
-        db.set_setting("xray", json.dumps({"enabled": True, "inbound_id": 1}))
+        db.set_setting("xray", json.dumps({"enabled": True, "inbound_ids": [1]}))
         if when != "down, then a key":
             xray.reconcile(db)
             assert old not in panel.clients and xray.keys(db, "alice") == []
@@ -168,17 +168,17 @@ def test_a_profile_that_cannot_be_signed_holds_no_place(client, bound, monkeypat
 
 
 def test_a_waiting_second_fetch_gets_the_file_when_the_first_fails(client, panel, monkeypatch):
-    from app import share_links, xray
+    from app import share_links
     token = share_token(client, "xray")
-    real, go, calls = xray.link, threading.Event(), []
+    real, go, calls = share_links.xray_url, threading.Event(), []
 
-    def link(db_, name, label=None):
+    def link(name, request=None):
         calls.append(name)
         if len(calls) == 1:
             go.wait(5)
-            raise pki.PkiError("3x-ui is not reachable")
-        return real(db_, name)
-    monkeypatch.setattr(xray, "link", link)
+            raise pki.PkiError("no link now")
+        return real(name, request)
+    monkeypatch.setattr(share_links, "xray_url", link)
 
     def second():
         time.sleep(0.3)
@@ -189,33 +189,33 @@ def test_a_waiting_second_fetch_gets_the_file_when_the_first_fails(client, panel
         go.set()
     (_, first), (content, error), _ = run_threads(lambda: share_links.share_content(token, "alice", "xray", Peer), second, fail_first)
     assert isinstance(first, pki.PkiError) and error is None, error
-    assert content.startswith(b"vless://") and len(panel.clients) == 1
+    assert b"/s/" in content
 
 
 def test_a_link_whose_first_fetch_died_works_again_later(client, panel, monkeypatch):
-    from app import share_links, xray
+    from app import share_links
     token = share_token(client, "xray")
-    real, stuck, calls = xray.link, threading.Event(), []
+    real, stuck, calls = share_links.xray_url, threading.Event(), []
 
-    def link(db_, name, label=None):
+    def link(name, request=None):
         calls.append(name)
         if len(calls) == 1:
             stuck.wait(10)              # the request that spent the link never comes back (the UI stopped)
             raise pki.PkiError("gone")
-        return real(db_, name)
-    monkeypatch.setattr(xray, "link", link)
+        return real(name, request)
+    monkeypatch.setattr(share_links, "xray_url", link)
     first = threading.Thread(target=run_threads, args=(lambda: share_links.share_content(token, "alice", "xray", Peer),))
     first.start()
     time.sleep(0.3)
     try:
         monkeypatch.setattr(share_links, "time", Later(300))
         again = client.get(f"/p/{token}/download")
-        assert again.status_code == 200 and "vless://" in again.text
+        assert again.status_code == 200 and "/s/" in again.text
     finally:
         stuck.set()
         first.join(5)
     # The dead request ending late does not make the link unused again.
-    assert client.get(f"/p/{token}/download").text == again.text and len(panel.clients) == 1
+    assert client.get(f"/p/{token}/download").text == again.text
 
 
 def test_a_served_link_stays_spent_after_its_grace(client, panel, monkeypatch):
@@ -225,7 +225,7 @@ def test_a_served_link_stays_spent_after_its_grace(client, panel, monkeypatch):
     db.execute("UPDATE share_tokens SET served_until = ? WHERE served_until IS NOT NULL", (int(time.time()) - 1,))
     db.rollup()
     monkeypatch.setattr(share_links, "time", Later(300))
-    assert client.get(f"/p/{token}/download").status_code == 404 and len(panel.clients) == 1
+    assert client.get(f"/p/{token}/download").status_code == 404
 
 
 def test_a_reused_name_starts_with_the_default_number_and_no_devices(client, monkeypatch):

@@ -328,6 +328,10 @@ class FakePanel:
     """3x-ui's client API as xray.py uses it (shapes verified against 3x-ui 3.11)."""
     def __init__(self):
         self.clients, self.xray_state, self.restarts = {}, "running", 0
+        self.on = {}            # email: the inbounds its key is on
+        self.inbounds = [{"id": 1, "remark": "reality", "port": 8445, "protocol": "vless", "tag": "in-8445", "network": "tcp",
+                          "security": "reality", "enable": True, "tlsFlowCapable": True}]
+        self.template = {}
 
     def __call__(self, method, path, body=None, form=None, host=None):
         from urllib.parse import unquote
@@ -337,18 +341,43 @@ class FakePanel:
             self.restarts += 1
             return None
         if path == "panel/api/inbounds/options":
-            return [{"id": 1, "remark": "reality", "port": 8445, "protocol": "vless", "tag": "in-8445", "tlsFlowCapable": True}]
+            return [dict(row) for row in self.inbounds]
+        if path == "panel/api/server/scanRealityTargets":
+            return [{"target": "bad.example:443", "host": "bad.example", "feasible": False},
+                    {"target": "site.example:443", "host": "site.example", "feasible": True}]
+        if path == "panel/api/server/getNewX25519Cert":
+            return {"privateKey": "private", "publicKey": "public"}
+        if path == "panel/api/inbounds/add":
+            stream = json.loads(body["streamSettings"])
+            row = {"id": len(self.inbounds) + 1, "remark": body["remark"], "port": body["port"], "protocol": body["protocol"],
+                   "tag": f"in-{body['port']}-{stream['network']}", "network": stream["network"], "security": stream["security"],
+                   "enable": True, "tlsFlowCapable": stream["network"] == "tcp", "stream": stream}
+            self.inbounds.append(row)
+            return dict(row)
+        if path == "panel/api/xray/":
+            return json.dumps({"xraySetting": self.template})
+        if path == "panel/api/xray/update":
+            self.template = json.loads(form["xraySetting"])
+            return None
         if path == "panel/api/clients/list":
-            return [{"client": dict(c), "inboundIds": [1]} for c in self.clients.values()]
+            return [{"client": dict(c), "inboundIds": list(self.on.get(email, [1]))} for email, c in self.clients.items()]
         if path == "panel/api/clients/add":
             self.clients[body["client"]["email"]] = dict(body["client"])
+            self.on[body["client"]["email"]] = list(body["inboundIds"])
             return None
         if path.startswith("panel/api/clients/del/"):
             del self.clients[unquote(path.rsplit("/", 1)[1])]
             return None
         if path.startswith("panel/api/clients/links/"):
             email = unquote(path.rsplit("/", 1)[1])
-            return [f"vless://uuid-{email}@{host}:8445?security=reality#{email}"]
+            schemes = {"vless": "vless", "hysteria": "hysteria2"}
+            return [f"{schemes[row['protocol']]}://uuid-{email}@{host}:{row['port']}?security={row['security']}#{email}"
+                    for row in self.inbounds if row["id"] in self.on.get(email, [1])]
+        if path.endswith(("/attach", "/detach")):
+            email = unquote(path.split("/")[-2])
+            on = self.on.setdefault(email, [1])
+            self.on[email] = on + body["inboundIds"] if path.endswith("/attach") else [i for i in on if i not in body["inboundIds"]]
+            return None
         if path.startswith("panel/api/clients/get/"):
             return {"client": dict(self.clients[unquote(path.rsplit("/", 1)[1])])}
         if path.startswith("panel/api/clients/update/"):

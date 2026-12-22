@@ -58,7 +58,7 @@ def test_every_route_needs_a_session_and_every_change_the_csrf_header(client):
     from app.core import limiter
     from app.main import app
     from fastapi.routing import APIRoute
-    public = {"/healthz", "/", "/p/{token}", "/p/{token}/download"}
+    public = {"/healthz", "/", "/p/{token}", "/p/{token}/download", "/s/{token}"}
     # ACME for device-bound relay profiles: phones authenticate with signed requests (JWS), not sessions.
     acme = {"/acme/directory", "/acme/new-nonce", "/acme/{resource:path}"}
     cookies = dict(client.cookies)

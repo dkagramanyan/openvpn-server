@@ -111,8 +111,10 @@ function relaySigningCard() {
   const url = h('input', { class: 'input', type: 'url', placeholder: 'http://127.0.0.1:8085/internal/relay-sign' });
   const token = h('input', { class: 'input', type: 'password', autocomplete: 'new-password' });
   const required = h('input', { type: 'checkbox', checked: true });
+  const details = h('details', { class: 'advanced signing' });
   let initialized = false;
   function show(s) {
+    if (!initialized) details.open = !s.ready;       // nothing to do while it works
     if (!initialized) {
       url.value = s.url || '';
       required.checked = s.required; initialized = true;
@@ -123,7 +125,8 @@ function relaySigningCard() {
       h('span', { class: 'small muted' }, s.ready ? `${s.subject} · expires ${fmtDateTime(s.expires_at)}` : s.message));
   }
   async function load() { try { show(await api('/api/relay/signing')); } catch(e) { status.textContent = e.message; } }
-  const result = card('Profile signing', h('div', { class: 'stack' }, status,
+  const result = card('Profile signing', h('div', { class: 'stack' }, status, details));
+  details.append(h('summary', null, 'Signing settings'), h('div', { class: 'stack' },
     h('div', { class: 'form cols' },
       field('Signer URL', url, 'The signer on this server: http://127.0.0.1:8085/internal/relay-sign'),
       field('Signing token', token, 'RELAY_PROFILE_SIGNING_TOKEN in .env. This page never shows it.')),

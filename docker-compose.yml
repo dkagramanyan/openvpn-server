@@ -73,6 +73,7 @@ services:
       - ./services/relay-cert/relay-cert.sh:/app/relay-cert.sh:ro
       - { type: bind, source: ./data/config/acme, target: /data, bind: { create_host_path: false } }
       - { type: bind, source: "${APPLE_RELAY_TLS_DIR:-./data/relay-tls}", target: /tls, bind: { create_host_path: false } }
+      - xui-tls:/xui-tls                     # a copy for Hysteria2 in the xui service
     cap_drop: [ALL]
     # write into data/relay-tls/ whoever owns it, and hand the files to the relay's user
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
@@ -110,8 +111,8 @@ services:
     logging: *logging
     restart: unless-stopped
 
-  # Xray through 3x-ui. The web UI adds and removes the clients of the inbound chosen in
-  # 3x-ui → Settings; the inbound itself is made in the 3x-ui panel. Host network: inbounds bind
+  # Xray through 3x-ui. The web UI adds and removes the clients of the inbounds (protocols) chosen in
+  # 3x-ui → Settings, and can make the inbounds. Host network: inbounds bind
   # this host's ports and leave through it like OpenVPN clients.
   xui:
     container_name: access-xui
@@ -126,6 +127,7 @@ services:
     volumes:
       - ./services/xui/start.sh:/opt/xui-start.sh:ro
       - { type: bind, source: ./data/xui, target: /etc/x-ui, bind: { create_host_path: false } }
+      - xui-tls:/etc/xui-tls:ro              # the relay's certificate, for Hysteria2 (relay-cert keeps it)
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]              # an inbound on port 443
     security_opt: [no-new-privileges:true]
@@ -187,6 +189,7 @@ services:
       OVPN_PROFILE_BASE_URL: ${OVPN_PROFILE_BASE_URL:-}     # public base of one-time profile links (/p/...)
       OVPN_TELEGRAM_BOT_TOKEN: ${OVPN_TELEGRAM_BOT_TOKEN:-} # Telegram bot for clients; empty = off
       XUI_PORT: ${XUI_PORT:-2053}                           # the 3x-ui panel, reached at 127.0.0.1
+      RELAY_CERT_DOMAIN: ${RELAY_CERT_DOMAIN:-}             # the certificate Hysteria2 uses
       OVPN_BACKUP_RECIPIENT: ${OVPN_BACKUP_RECIPIENT:-}     # age public key: backup archives are encrypted to it
       OVPN_RELAY_TRANSPORT: ${APPLE_RELAY_TRANSPORT:-http2+http3}
       OVPN_RELAY_DNS: ${APPLE_RELAY_DNS:-}                  # "1": the Relay page switch "Phones look up names through the relay" starts on
@@ -200,6 +203,7 @@ services:
       # For the UI's backup archives (Settings → Backups): the Compose file and .env, read only.
       - { type: bind, source: ./docker-compose.yml, target: /opt/host/docker-compose.yml, read_only: true, bind: { create_host_path: false } }
       - { type: bind, source: ./.env, target: /opt/host/.env, read_only: true, bind: { create_host_path: false } }
+      - xui-tls:/xui-tls:ro                  # to see whether Hysteria2 has its certificate
       # - /mnt/nas/openvpn-backups:/etc/openvpn/backups   # keep the archives on another machine
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
@@ -269,4 +273,5 @@ services:
     restart: unless-stopped
 
 volumes:
+  xui-tls:
   postgres-data:

@@ -64,12 +64,11 @@ def telegram(client, monkeypatch):
 
 
 @pytest.fixture
-def xray_on(monkeypatch):
-    from app import xray
+def xray_on():
     old = db.get_setting("xray")
-    db.set_setting("xray", json.dumps({"enabled": True, "inbound_id": 1}))
-    monkeypatch.setattr(xray, "link", lambda db, name, label=None: f"vless://uuid@vpn.example.test:8445?pbk=QRkey&sid=1#{name}<x>")
+    db.set_setting("xray", json.dumps({"enabled": True, "inbound_ids": [1]}))
     yield
+    db.execute("DELETE FROM xray_links")
     if old is None:
         db.execute("DELETE FROM settings WHERE key = 'xray'")
     else:
@@ -87,6 +86,7 @@ def bound(client, configured, monkeypatch):
     from app import relay_devices
     relay_devices.forget(db, "alice")
     db.execute("DELETE FROM xray_keys")
+    db.execute("DELETE FROM xray_links")
     db.execute("UPDATE clients SET config_limit = NULL")
 
 
@@ -95,7 +95,7 @@ def panel(client, bound, monkeypatch):
     from app import xray
     fake = FakePanel()
     old = db.get_setting("xray")
-    db.set_setting("xray", json.dumps({"enabled": True, "inbound_id": 1}))
+    db.set_setting("xray", json.dumps({"enabled": True, "inbound_ids": [1]}))
     monkeypatch.setattr(xray, "call", fake)
     monkeypatch.setattr(pki, "get_remote", lambda: {"host": "vpn.example.com", "remotes": []})
     yield fake

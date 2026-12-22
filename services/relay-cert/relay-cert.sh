@@ -13,10 +13,22 @@ set -u
 DATA=/data
 TLS=/tls
 CURRENT=$DATA/current
+XUI_TLS=/xui-tls             # the volume the xui service reads (Hysteria2)
 
 LEGO=${LEGO:-/lego}        # the image keeps it at /, not on PATH
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') [relay-cert] $*"; }
+
+# A second copy for the xui service. Its root has no right to read other users' files, so the copy is root's.
+publish_xui() {
+    [ -d "$XUI_TLS" ] || return 0
+    cmp -s "$CURRENT/fullchain.pem" "$XUI_TLS/fullchain.pem" && cmp -s "$CURRENT/privkey.pem" "$XUI_TLS/privkey.pem" && return 0
+    for f in privkey.pem fullchain.pem; do
+        cp "$CURRENT/$f" "$XUI_TLS/.$f.new" && chown 0:0 "$XUI_TLS/.$f.new" && chmod 0600 "$XUI_TLS/.$f.new" &&
+            mv -f "$XUI_TLS/.$f.new" "$XUI_TLS/$f" || { log "cannot write $XUI_TLS/$f"; return 0; }
+    done
+    log "certificate for $DOMAIN handed to 3x-ui"
+}
 
 # Copy the kept pair to /tls when it differs (also after relay-tls/ was emptied).
 publish() {
@@ -26,6 +38,7 @@ publish() {
         log "the new certificate has no issuer chain; the relay keeps the one it has"
         return 1
     fi
+    publish_xui
     cmp -s "$CURRENT/fullchain.pem" "$TLS/fullchain.pem" && cmp -s "$CURRENT/privkey.pem" "$TLS/privkey.pem" && return 0
     for f in privkey.pem fullchain.pem; do
         cp "$CURRENT/$f" "$TLS/.$f.new" && chown 65532:65532 "$TLS/.$f.new" && chmod 0600 "$TLS/.$f.new" &&

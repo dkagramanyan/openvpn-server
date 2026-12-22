@@ -237,8 +237,9 @@ def test_a_spent_link_gives_the_same_config_without_a_second_slot(client, panel)
     link = client.post("/api/clients/alice/share", json={"kind": "xray"}, headers=H).json()["url"]
     first = client.get(urlsplit_path(link) + "/download")
     second = client.get(urlsplit_path(link) + "/download")
-    assert first.status_code == second.status_code == 200 and first.text == second.text and "vless://" in first.text
-    assert len(panel.clients) == 1 and client.get("/api/clients/alice/relay-devices").json()["used"] == 1
+    assert first.status_code == second.status_code == 200 and first.text == second.text and "/s/" in first.text
+    assert not panel.clients and client.get("/api/clients/alice/relay-devices").json()["used"] == 0     # the device takes the place, not the link
+    client.post("/api/clients/alice/xray-keys", json={}, headers=H)
     relay_link = client.post("/api/clients/alice/share", json={"kind": "relay"}, headers=H).json()["url"]
     a = client.get(urlsplit_path(relay_link) + "/download")
     b = client.get(urlsplit_path(relay_link) + "/download")
@@ -250,10 +251,10 @@ def test_a_spent_link_gives_the_same_config_without_a_second_slot(client, panel)
 
 
 def test_a_failed_download_leaves_the_link_usable(client, panel, monkeypatch):
-    from app import xray
+    from app import share_links
     link = client.post("/api/clients/alice/share", json={"kind": "xray"}, headers=H).json()["url"]
-    real = xray.link
-    monkeypatch.setattr(xray, "link", lambda db, name, label=None: (_ for _ in ()).throw(pki.PkiError("3x-ui is not reachable")))
+    real = share_links.xray_url
+    monkeypatch.setattr(share_links, "xray_url", lambda name, request=None: (_ for _ in ()).throw(pki.PkiError("no link now")))
     assert client.get(urlsplit_path(link) + "/download").status_code == 400
-    monkeypatch.setattr(xray, "link", real)
-    assert client.get(urlsplit_path(link) + "/download").status_code == 200 and len(panel.clients) == 1
+    monkeypatch.setattr(share_links, "xray_url", real)
+    assert client.get(urlsplit_path(link) + "/download").status_code == 200
