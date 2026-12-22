@@ -204,8 +204,10 @@ def renew(name: str, body: DaysBody, user: dict[str, Any] = Authed):
     row = find_client(name)
     if row["state"] == "revoked":
         raise HTTPException(400, "Cannot renew a revoked certificate; create a new client instead")
-    pki.renew_client(name, body.days)
-    relay.renewed(db, name, row["cert"]["serial"])
+    try:
+        pki.renew_client(name, body.days)
+    finally:    # a failure after the new certificate was signed must not lock the relay profile out
+        relay.renewed(db, name, row["cert"]["serial"])
     event("client_renewed", user, name)
     return {"client": find_client(name)}
 

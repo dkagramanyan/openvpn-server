@@ -20,6 +20,7 @@ from .texts import (
     ONCE,
     PLATFORM_LABELS,
     PLATFORMS,
+    REMOVE_PROFILE,
     SUSPENDED,
     TOO_MANY,
     UNKNOWN_LIMIT,
@@ -333,7 +334,9 @@ class ClientScreens:
             return None
         if not sure:
             self.render(ctx, f"Перевыпустить «{self.device_name(item)}»? Старый {WHAT[kind]} сразу перестанет работать. "
-                             "Бот даст ссылку на новый для этого же устройства.",
+                             "Бот даст ссылку на новый для этого же устройства."
+                        + (f"\n\nСразу после этого удалите старый профиль на устройстве: {REMOVE_PROFILE}. "
+                           "Пока он установлен, ссылка может не открыться." if kind == "relay" else ""),
                         [[("Да, перевыпустить", f"re:{kind}:{key}:y", "danger"), ("Нет", f"dv:{kind}:{key}")]], "devices")
             return "Подтвердите"
         if not self.allowed(ctx["sender"]["id"]):
@@ -384,7 +387,9 @@ class ClientScreens:
             self.render(ctx, *self.devices_view(ctx, info))
             return "Уже удалено"
         if verb == "ask":
-            self.render(ctx, f"Удалить «{self.device_name(item)}» ({KINDS[kind]})? На этом устройстве VPN перестанет работать.",
+            self.render(ctx, f"Удалить «{self.device_name(item)}» ({KINDS[kind]})? На этом устройстве VPN перестанет работать."
+                        + (f"\n\nПотом удалите профиль и на самом устройстве: {REMOVE_PROFILE}. "
+                           "С ним сайты могут не открываться." if kind == "relay" else ""),
                         [[("Да, удалить", f"rm:{kind}:{key}", "danger"), ("Нет", "keep")]], "devices")
             return "Подтвердите удаление"
         if not self.allowed(sender["id"]):

@@ -8,7 +8,6 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -210,12 +209,31 @@ func (s *relayServer) serveHTTP3(ctx context.Context, address string, files *cer
 		return err
 	}
 	defer listener.Close()
-	go func() { <-ctx.Done(); server.Close() }()
+	// As on HTTP/2: clients see GOAWAY and flows get two seconds to end.
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		<-ctx.Done()
+		drain, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = server.Shutdown(drain) // closes the server at the end
+	}()
 	up(true)
 	defer up(false)
 	log.Printf("Apple Network Relay HTTP/3 listening on %s/udp", udp.LocalAddr())
 	err = server.ServeListener(listener)
 	if ctx.Err() != nil {
+		// Nobody serves a connection that comes now: the client tries again until
+		// the relay is back, and one that got in is told at once.
+		listener.Close()
+		for {
+			late, err := listener.Accept(context.Background())
+			if err != nil {
+				break
+			}
+			_ = late.CloseWithError(quic.ApplicationErrorCode(http3.ErrCodeNoError), "")
+		}
+		<-stopped // ServeListener returns when the shutdown starts; the socket is still needed
 		return ctx.Err()
 	}
 	return err
@@ -282,7 +300,7 @@ func (s *relayServer) proxyHTTP3UDP(ctx context.Context, w http.ResponseWriter, 
 		defer closeFlow()
 		buffer := make([]byte, 1+maxUDPPayload+1) // buffer[0] = context ID 0
 		for {
-			n, err := conn.Read(buffer[1:])
+			n, err := readUDP(conn, buffer[1:])
 			if err != nil {
 				flow.endIdle(err)
 				return
@@ -302,10 +320,9 @@ func (s *relayServer) proxyHTTP3UDP(ctx context.Context, w http.ResponseWriter, 
 			_ = conn.SetReadDeadline(time.Now().Add(udpIdle))
 		}
 	}()
-	// The request stream carries only capsules we do not use; its end is the
-	// client closing the flow.
-	_, err := io.Copy(io.Discard, stream)
-	flow.endErr("client", err)
+	// A client may send its datagrams as capsules on the request stream too
+	// (RFC 9297 3.5). The stream's end is the client closing the flow.
+	flow.endErr("client", countedCapsulesToUDP(stream, conn, gate, flow))
 	closeFlow()
 	wg.Wait()
 }

@@ -181,7 +181,7 @@ function networkForm(saved, relay, general, shown) {
         h('div', { class: 'form' },
           checkField(relayEnabled, 'Offer relay profiles', 'Clients can download a relay profile on their page, by link, email or the Telegram bot.'),
           checkField(relayDevices, 'One device per profile',
-            'A copied profile does not work on another device. A new install takes a new slot, so remove the old device first.')),
+            'A copied profile does not work on another device. A new install takes a new slot, so remove the old device first, and delete its profile on the phone.')),
         h('div', { class: 'form cols' },
           field('Configs per client', relayLimit, 'Relay devices and Xray keys together. A client page can change it.'),
           field('Remove devices not used for (days)', relayInactive, 'This frees the slot. 0: never.')))),

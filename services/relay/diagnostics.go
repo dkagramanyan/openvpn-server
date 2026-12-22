@@ -210,6 +210,17 @@ func (f *flowLog) end(by, how string) {
 	f.mu.Unlock()
 }
 
+// note is shown and saved with an open flow (upstream_error). The status page
+// may be reading the event already.
+func (f *flowLog) note(text string) {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	f.event.UpstreamError = text
+	f.mu.Unlock()
+}
+
 // endErr: reading from a side ("client" or "target"), or writing to it,
 // ended with err; nil is its end of data.
 func (f *flowLog) endErr(from string, err error) {
@@ -227,6 +238,7 @@ func (f *flowLog) endErr(from string, err error) {
 func ending(from string, err error, c *connLog) (by, how string) {
 	var application *quic.ApplicationError
 	var idle *quic.IdleTimeoutError
+	var forgotten *quic.StatelessResetError
 	var stream *quic.StreamError
 	var h2 http2.StreamError
 	var timeout net.Error
@@ -243,6 +255,8 @@ func ending(from string, err error, c *connLog) (by, how string) {
 		return from, "reset" // the client closed its connection: see its "relay conn" line
 	case errors.As(err, &idle):
 		return from, "timeout" // nothing came from the client for the idle time
+	case errors.As(err, &forgotten):
+		return from, "reset" // the client no longer knows the connection
 	case errors.As(err, &stream) && stream.Remote:
 		if stream.ErrorCode == quic.StreamErrorCode(http3.ErrCodeRequestCanceled) {
 			return from, "cancel"
@@ -290,17 +304,37 @@ func refusedBy(e flowEvent) (by, how string) {
 // gate's refusal is the relay's, anything else the destination's.
 func (f *flowLog) sendUp(gate *quicGate, conn *net.UDPConn, payload []byte) (int, error) {
 	if f == nil {
-		return gate.write(conn, payload)
+		n, err := gate.write(conn, payload)
+		if errors.Is(err, syscall.EMSGSIZE) {
+			return 0, nil
+		}
+		return n, err
 	}
 	began := f.began(false, payload)
 	n, err := gate.write(conn, payload)
 	f.wrote(false, n, began)
+	if errors.Is(err, syscall.EMSGSIZE) {
+		// Larger than the path takes: lost, as on any UDP path. The flow goes on.
+		f.drops.Add(1)
+		return 0, nil
+	}
 	if err != nil {
 		f.endErr("target", err)
 	} else {
 		f.datagram(false, n)
 	}
 	return n, err
+}
+
+// readUDP is conn.Read without the error that an earlier datagram was too large
+// for the path (a router's ICMP "fragmentation needed"): the socket still works.
+func readUDP(conn *net.UDPConn, b []byte) (int, error) {
+	for {
+		n, err := conn.Read(b)
+		if !errors.Is(err, syscall.EMSGSIZE) {
+			return n, err
+		}
+	}
 }
 
 // sendDown passes one of the destination's datagrams to the client with send.

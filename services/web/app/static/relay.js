@@ -131,7 +131,7 @@ function relaySigningCard() {
       field('Signer URL', url, 'The signer on this server: http://127.0.0.1:8085/internal/relay-sign'),
       field('Signing token', token, 'RELAY_PROFILE_SIGNING_TOKEN in .env. This page never shows it.')),
     h('div', { class: 'field' }, h('label', { class: 'check' }, required, 'Block unsigned downloads'),
-      h('div', { class: 'help' }, 'Installed unsigned profiles keep working. Download a profile again to get a signed one.')),
+      h('div', { class: 'help' }, 'Installed unsigned profiles keep working. To get a signed one, delete the old profile on the device and download it again.')),
     h('div', { class: 'row' }, h('button', { class: 'btn primary', onClick: async () => {
       try {
         const s = await withToast(api('/api/relay/signing', { method: 'PUT', body: { url: url.value.trim(), token: token.value.trim() || null, required: required.checked } }), 'Signing settings saved');

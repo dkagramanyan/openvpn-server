@@ -98,7 +98,7 @@ type flowEvent struct {
 	DgramsDown int64     `json:"dgrams_down,omitempty"`
 	DgramMaxUp int64     `json:"dgram_max_up,omitempty"`
 	DgramMaxDn int64     `json:"dgram_max_down,omitempty"`
-	DgramDrops int64     `json:"dgram_drops,omitempty"` // larger than the client's path takes
+	DgramDrops int64     `json:"dgram_drops,omitempty"` // larger than the path takes, either way
 }
 
 type flowLog struct {

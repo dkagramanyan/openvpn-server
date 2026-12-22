@@ -57,17 +57,21 @@ def test_dns_settings_in_the_profile_only_when_switched_on(client, configured):
     from urllib.parse import quote
 
     profile, token = download(client)
-    assert len(profile["PayloadContent"]) == 1 and "ExcludedDomains" not in profile["PayloadContent"][0]
+    assert len(profile["PayloadContent"]) == 1 and "ExcludedFQDNs" not in profile["PayloadContent"][0]
+    assert "PayloadScope" not in profile
     assert client.put("/api/relay/settings", json={"phone_dns": True}, headers=H).status_code == 200
     profile, new_token = download(client)
     relay_payload, dns = profile["PayloadContent"]
+    assert profile["PayloadScope"] == "System"      # macOS takes DNS settings in no other profile
     assert new_token == token and relay_payload["PayloadType"] == "com.apple.relay.managed"
     assert dns["PayloadType"] == "com.apple.dnsSettings.managed" and dns["PayloadIdentifier"] == profile["PayloadIdentifier"] + ".dns"
     assert dns["DNSSettings"] == {"DNSProtocol": "HTTPS", "AllowFailover": True, "ServerURL":
                                   configured["url"] + "/dns-query/" + quote(token.removeprefix("Bearer "), safe="")}
     assert ":" not in dns["DNSSettings"]["ServerURL"].rpartition("/")[2]
     from urllib.parse import urlsplit
-    assert relay_payload["ExcludedDomains"] == [urlsplit(configured["url"]).hostname]
+    # The relay's own name only: ExcludedDomains would also take its subdomains (local websites) off the relay.
+    assert relay_payload["ExcludedFQDNs"] == [urlsplit(configured["url"]).hostname]
+    assert "ExcludedDomains" not in relay_payload and "MatchDomains" not in relay_payload
 
 
 def test_phone_dns_switch_on_the_relay_page_wins_over_the_environment(client, configured, monkeypatch):
@@ -82,7 +86,7 @@ def test_phone_dns_switch_on_the_relay_page_wins_over_the_environment(client, co
     monkeypatch.setattr(settings, "relay_dns", False)
     assert client.put("/api/relay/settings", json={"phone_dns": True}, headers=H).status_code == 200
     relay_payload, dns = download(client)[0]["PayloadContent"]
-    assert dns["PayloadType"] == "com.apple.dnsSettings.managed" and relay_payload["ExcludedDomains"]
+    assert dns["PayloadType"] == "com.apple.dnsSettings.managed" and relay_payload["ExcludedFQDNs"]
 
 
 def test_auth_and_csrf(client, configured):
@@ -189,6 +193,18 @@ def test_ui_certificate_renewal_preserves_relay_profile(client, configured, monk
     assert authorize(token).status_code == 200
     assert download(client)[1] == token
     assert download(client)[0]["PayloadIdentifier"] == original["PayloadIdentifier"]
+
+
+def test_failed_renewal_with_a_new_certificate_keeps_the_relay_profile(client, configured, monkeypatch):
+    _, token = download(client)
+    updated = {**relay.eligible("alice"), "serial": "RENEWED-SERIAL"}
+
+    def signed_then_failed(name, days):
+        monkeypatch.setattr(relay, "eligible", lambda name: updated)
+        raise pki.PkiError("no space left on the device")
+    monkeypatch.setattr(pki, "renew_client", signed_then_failed)
+    assert client.post("/api/clients/alice/renew", json={"days": 365}, headers=H).status_code >= 400
+    assert authorize(token).status_code == 200
 
 
 def test_only_administrators_sign_in(client):

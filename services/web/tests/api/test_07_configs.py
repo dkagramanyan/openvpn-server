@@ -180,7 +180,7 @@ def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram,
     sent = len(api.sent)
     # Reissue: the old profile stops at once and a link to a new one, for the same device, takes its place.
     bot.handle_button(press(f"re:relay:{device}"))
-    assert "Перевыпустить «iPhone Анны»" in api.edits[-1]["text"]
+    assert "Перевыпустить «iPhone Анны»" in api.edits[-1]["text"] and "удалите старый профиль на устройстве" in api.edits[-1]["text"]
     bot.handle_button(press(f"re:relay:{device}:y"))
     assert client.get("/api/clients/alice/relay-devices").json()["devices"][0]["state"] == "revoked"
     assert api.edits[-1]["text"].startswith("iPhone Анны · новый профиль") and "/p/" in api.edits[-1]["text"]

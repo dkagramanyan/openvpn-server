@@ -347,7 +347,7 @@ func TestDNSOverHTTPS(t *testing.T) {
 			t.Fatalf("no %q in the log:\n%s", refused, out)
 		}
 	}
-	if !strings.Contains(out, "relay doh client=full name=i.instagram.com. type=TypeA rcode=0") || strings.Contains(out, "secret") {
+	if !strings.Contains(out, `relay doh client=full name="i.instagram.com." type=TypeA rcode=0`) || strings.Contains(out, "secret") {
 		t.Fatalf("log:\n%s", out)
 	}
 }

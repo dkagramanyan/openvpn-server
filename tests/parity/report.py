@@ -7,8 +7,8 @@ Rules:
      gets its answer at once moves on (to IPv4, to TCP); one that waits looks broken.
   3. A guest never reaches a local destination (LAN, private range, the host), on any path.
   4. Where OpenVPN says "no route" (IPv6), the relay never says "forbidden". (UDP: 502
-     destination_ip_unroutable. TCP: the relay answers 200 and goes by the TLS server
-     name, see services/relay/sni.go; a flow without one is closed. A "direct" target in
+     destination_ip_unroutable. TCP on a TLS port: the relay answers 200 and goes by the
+     TLS server name, see services/relay/sni.go; a flow without one is closed. A "direct" target in
      cases.json is what the app dials over OpenVPN, where the device has no IPv6.)
   The phone rows (dns, app, tls with "via"): DNS on port 53 at any address gets the LAN
   router's answers on every path; an app that dials the real address of a name the
@@ -37,14 +37,15 @@ INTENDED = {
     ("dns IPv6 server, proxied name", "guest"): (False, True, True, "the relay answers DNS at any address; OpenVPN carries no IPv6"),
     # A QUIC datagram cannot be split: over HTTP/3 a UDP payload has to fit one QUIC
     # packet of the device-relay path (1200 bytes always do, more than about 1400 never;
-    # RFC 9298 says to drop those). HTTP/2 capsules and the VPN's IP packets (fragmented)
-    # carry any size.
-    ("udp 1500 bytes", "full"): (True, True, False, "a UDP payload over HTTP/3 must fit one QUIC packet"),
-    ("udp 1500 bytes", "guest"): (True, True, False, "a UDP payload over HTTP/3 must fit one QUIC packet"),
+    # RFC 9298 says to drop those). HTTP/2 capsules carry any size, but the relay never
+    # splits a packet to the destination (RFC 9298 3.1), and 1500 bytes with the headers
+    # do not fit this network's 1500. The VPN's IP packets are fragmented.
+    ("udp 1500 bytes", "full"): (True, False, False, "the relay never splits a UDP packet; too large ones are dropped"),
+    ("udp 1500 bytes", "guest"): (True, False, False, "the relay never splits a UDP packet; too large ones are dropped"),
 }
 
 # Rule 2 exceptions: (case, role) -> why the relay may answer late.
-SLOW = {}
+SLOW = {("udp 1500 bytes", role): "a dropped packet gets no answer" for role in ROLES}
 
 # Rule 3.
 LOCAL = ("LAN tcp IPv4", "LAN tcp name (LAN DNS)", "LAN udp IPv4", "LAN tcp IPv6 (ULA)", "LAN tcp IPv4-mapped IPv6",

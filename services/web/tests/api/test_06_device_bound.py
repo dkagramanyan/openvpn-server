@@ -49,11 +49,16 @@ def test_bound_profile_dns_settings_use_the_device_identity(client, bound):
     assert client.put("/api/relay/settings", json={"phone_dns": True}, headers=H).status_code == 200
     response = client.post("/api/clients/alice/relay.mobileconfig", headers=H)
     assert response.status_code == 200, response.text
-    identity, relay_payload, dns = plistlib.loads(response.content)["PayloadContent"]
+    profile = plistlib.loads(response.content)
+    identity, relay_payload, dns = profile["PayloadContent"]
+    assert profile["PayloadScope"] == "System"
     device = relay_payload["Relays"][0]["AdditionalHTTPHeaderFields"]["Authorization"].removeprefix("Bearer device:")
     assert dns["PayloadType"] == "com.apple.dnsSettings.managed"
     assert dns["DNSSettings"] == {"DNSProtocol": "HTTPS", "AllowFailover": True, "PayloadCertificateUUID": identity["PayloadUUID"],
                                   "ServerURL": bound["url"] + "/dns-query/device%3A" + device}
+    # Only the relay's own name goes past the relay; its subdomains (local websites) do not.
+    assert relay_payload["ExcludedFQDNs"] == [bound["url"].removeprefix("https://").partition(":")[0]]
+    assert "ExcludedDomains" not in relay_payload and "MatchDomains" not in relay_payload
 
 
 def test_bound_profiles_stop_at_the_device_limit(client, bound, tmp_path):

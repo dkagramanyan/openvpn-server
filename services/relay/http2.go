@@ -143,22 +143,32 @@ func serveHTTP2Context(ctx context.Context, listener net.Listener, handler http.
 
 // Stop blocked writes on revocation, and join the watcher before returning the
 // ResponseWriter to net/http. Normal completion must not reset a finished stream.
-func (s *relayServer) watchHTTP2(w http.ResponseWriter, r *http.Request, conn net.Conn,
-	token string, addr netip.Addr, origin string) (abort func(), finish func()) {
+// hangUp closes a TCP flow's connection on an abort; nil: conn is just closed.
+func (s *relayServer) watchHTTP2(w http.ResponseWriter, r *http.Request, conn net.Conn, hangUp func(clientGone bool),
+	token string, addr netip.Addr, origin string) (abort func(clientGone bool), finish func()) {
 	ctx, cancel := context.WithCancel(r.Context())
 	var complete atomic.Bool
 	var once sync.Once
-	abort = func() {
+	abort = func(clientGone bool) {
 		once.Do(func() {
+			if complete.Load() {
+				conn.Close()
+				r.Body.Close()
+				return
+			}
+			if hangUp != nil {
+				hangUp(clientGone) // before the body is closed, which drops what it still holds
+			}
 			conn.Close()
 			r.Body.Close()
-			if !complete.Load() {
-				_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
-			}
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now()) // resets the stream; x/net has no other error code for it
 		})
 	}
 	done := make(chan struct{})
-	go func() { defer close(done); s.watch(ctx, token, addr, origin, abort) }()
+	go func() {
+		defer close(done)
+		s.watch(ctx, token, addr, origin, func() { abort(r.Context().Err() != nil) })
+	}()
 	finish = func() {
 		complete.Store(true)
 		cancel()
@@ -184,13 +194,15 @@ func (w flushedWriter) Write(b []byte) (int, error) {
 // request body as it is; answered: the 200 went out before them.
 func (s *relayServer) proxyHTTP2TCP(w http.ResponseWriter, r *http.Request, conn *net.TCPConn,
 	token string, addr netip.Addr, origin string, upload io.Reader, answered bool) {
-	abort, finish := s.watchHTTP2(w, r, conn, token, addr, origin)
+	up := newTCPUpload(conn)
+	abort, finish := s.watchHTTP2(w, r, conn, up.hangUp, token, addr, origin)
 	defer finish()
 	rc := http.NewResponseController(w)
 	if !answered {
 		w.WriteHeader(http.StatusOK)
 		if rc.Flush() != nil {
-			abort()
+			close(up.done) // it never starts
+			abort(true)
 			return
 		}
 	}
@@ -201,18 +213,16 @@ func (s *relayServer) proxyHTTP2TCP(w http.ResponseWriter, r *http.Request, conn
 	var responseDone atomic.Bool
 	go func() {
 		defer close(done)
-		_, err := io.Copy(trafficWriter{conn, flowFrom(r.Context()), true}, upload)
-		flowFrom(r.Context()).endErr("client", err)
-		_ = conn.CloseWrite()
-		if err != nil && !responseDone.Load() {
-			abort()
+		if up.copy(flowFrom(r.Context()), upload) != nil && !responseDone.Load() {
+			abort(true)
 		}
 	}()
-	_, err := io.Copy(trafficWriter{flushedWriter{w, rc}, flowFrom(r.Context()), false}, conn)
+	down := &clientWriter{Writer: flushedWriter{w, rc}}
+	_, err := io.Copy(trafficWriter{down, flowFrom(r.Context()), false}, conn)
 	flowFrom(r.Context()).endErr("target", err)
 	responseDone.Store(true)
 	if err != nil {
-		abort()
+		abort(down.failed)
 	}
 	// Returning the handler sends END_STREAM; release the request reader first.
 	r.Body.Close()
@@ -269,15 +279,15 @@ func countedCapsulesToUDP(reader io.Reader, conn *net.UDPConn, gate *quicGate, f
 
 func (s *relayServer) proxyHTTP2UDP(w http.ResponseWriter, r *http.Request, conn *net.UDPConn,
 	token string, addr netip.Addr, origin string, gate *quicGate) {
-	abort, finish := s.watchHTTP2(w, r, conn, token, addr, origin)
+	abort, finish := s.watchHTTP2(w, r, conn, nil, token, addr, origin)
 	defer finish()
 	flow := flowFrom(r.Context())
-	gate.resetWith(func() { flow.end("relay", "policy"); abort() })
+	gate.resetWith(func() { flow.end("relay", "policy"); abort(false) })
 	w.Header().Set(http3.CapsuleProtocolHeader, "?1")
 	w.WriteHeader(http.StatusOK)
 	rc := http.NewResponseController(w)
 	if rc.Flush() != nil {
-		abort()
+		abort(false)
 		return
 	}
 	done := make(chan struct{})
@@ -295,7 +305,7 @@ func (s *relayServer) proxyHTTP2UDP(w http.ResponseWriter, r *http.Request, conn
 		defer close(datagrams)
 		for {
 			buffer := udpBuffers.Get().([]byte)
-			n, err := conn.Read(buffer[1:])
+			n, err := readUDP(conn, buffer[1:])
 			if err != nil {
 				flow.endIdle(err)
 				udpBuffers.Put(buffer)

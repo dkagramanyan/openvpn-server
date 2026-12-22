@@ -1,6 +1,73 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 5.8.1 - 2026-12-22
+
+Fixes from a check of the relay against Apple's documentation and the RFCs.
+Nothing changes in `.env` or the database. The relay and web images are
+rebuilt: the relay, the web UI and relay-policy restart once, and open relay
+connections end. OpenVPN does not restart. Run `docker compose restart
+relay-cert` once: it reads its script at the start.
+
+**New profiles**
+
+* **Local websites did not open over the relay** with **Phones look up names
+  through the relay** on, when the relay's address is the bare domain
+  (`example.com`). New profiles took the relay's own name off the relay with
+  `ExcludedDomains`, which also covers every subdomain. So the phone went to
+  `nas.example.com` directly, outside the relay. Profiles now use
+  `ExcludedFQDNs`, which covers the exact name only. **Install a new relay
+  profile** on each phone that got one with the switch on: an installed profile
+  does not change by itself.
+* **Order for a new profile**: with one device per profile, remove the old
+  device on the client's page. Then delete the old relay profile on the phone
+  (Settings > General > VPN & Device Management). Only then open the link to the
+  new profile. iOS refuses a new profile over one that an earlier certificate
+  signed. While a profile whose device was removed is on the phone, the phone
+  cannot get its new certificate. The one-time page and the bot now say this.
+* `ExcludedFQDNs` needs iOS 18.4 or macOS 15.4. An earlier one may ignore it and
+  send its DNS queries through the relay to the relay's own public address. If this
+  server cannot reach that address, names do not resolve on such a device: turn
+  the switch off before you make its profile.
+* **Mac**: a profile with the phone DNS is now for the whole Mac
+  (`PayloadScope`). macOS allows DNS settings in no other profile, and people
+  report that macOS 26 refuses to install one without this key.
+
+**Relay**
+
+* **DNS over the relay and on the phone now agree.** With DNS servers set, the
+  relay's own lookups go to them only. Before, this server's `/etc/hosts` came
+  first, and its search domains were tried for names that do not exist. If you
+  keep local names in `/etc/hosts`, add them to your DNS server. A name without
+  a dot works as before. IPv4 addresses are tried before IPv6 ones.
+* A lost DNS packet is sent again after 1 second. A DNS server that never
+  answers IPv6 questions no longer makes a name fail. The phone's DNS goes to
+  the next server when one answers with a failure. One short silence no longer
+  moves every client to the second DNS server.
+* **UDP** (calls, QUIC): a "packet too large" message from the network no longer
+  ends the connection. Packets to a destination are never split: one that
+  is too large for the path is dropped, as the standard asks.
+* **Slow mobile links**: the relay waits 1 second, not 300 ms, for the server
+  name of a connection to an IPv4 address on 443, so it still follows the
+  router's rules.
+* **One client cannot take every slot** with unfinished DNS queries: they count
+  towards the client's limit and end after 3 seconds.
+* TCP to an IPv6 address that the relay cannot use is refused at once, except
+  on ports where TLS comes first. The app then takes IPv4.
+* An upload that the client breaks off ends with a reset at the destination, not
+  with a normal end. What a client sent before it closed is still passed on, for
+  up to 2 seconds.
+* HTTP/3 clients get the same 2 seconds as HTTP/2 clients when the relay stops,
+  the right code after a normal end, and datagrams sent as capsules.
+* A relay URL with capitals or `:443` no longer breaks UDP.
+* A client that leaves early is no longer counted as a failure of the relay.
+* The relay's certificate keeps its private key when it is renewed, so phones
+  learn at once that their old HTTP/3 connection is gone.
+* A certificate renewal that fails halfway no longer locks out the client's
+  relay profile.
+
+Not tested on a phone or a Mac yet.
+
 ## 5.8.0 - 2026-12-20
 
 Nothing changes in `.env` or the database tables. Only the web image is

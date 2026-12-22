@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // policy is the relay-policy service's answer for one credential. Full-access
@@ -215,8 +217,11 @@ func (c *dnsCache) answered(server netip.AddrPort, ok bool) {
 		s = &dnsSilence{}
 		c.silent[server] = s
 	}
-	s.times++
-	s.last = time.Now()
+	// Names looked up at the same moment fail together: one silence, one strike.
+	if time.Since(s.last) >= dnsTry/2 {
+		s.times++
+		s.last = time.Now()
+	}
 }
 
 // noAnswer: the server did not answer (a timeout, or nothing listening), as
@@ -240,7 +245,11 @@ func (c *dnsCache) ask(ctx context.Context, servers []netip.AddrPort, host strin
 	for i, server := range servers {
 		try, cancel := ctx, context.CancelFunc(func() {})
 		if i < len(servers)-1 {
-			try, cancel = context.WithTimeout(ctx, dnsTry)
+			wait := dnsTry
+			if deadline, ok := ctx.Deadline(); ok { // the last of many servers gets its turn too
+				wait = min(wait, time.Until(deadline)/time.Duration(len(servers)-i))
+			}
+			try, cancel = context.WithTimeout(ctx, wait)
 		}
 		var addrs []netip.Addr
 		addrs, err = c.query(try, server, host)
@@ -257,16 +266,28 @@ func (c *dnsCache) ask(ctx context.Context, servers []netip.AddrPort, host strin
 // exchange sends a client's DNS message to its servers in the same way.
 func (c *dnsCache) exchange(query []byte, servers []netip.AddrPort) ([]byte, error) {
 	if len(servers) == 0 {
-		return dnsExchange(query, dnsServer())
+		return dnsExchange(query, dnsServer(), dohTimeout)
 	}
+	var failed []byte
 	var err error
-	for _, server := range c.order(servers) {
+	for i, server := range c.order(servers) {
+		wait := dohTimeout
+		if i < len(servers)-1 {
+			wait = min(wait, dnsTry)
+		}
 		var answer []byte
-		answer, err = dnsExchange(query, server)
+		answer, err = dnsExchange(query, server, wait)
 		c.answered(server, err == nil || errors.Is(err, errDNSFailed)) // a short message is still an answer
-		if err == nil {
+		if err != nil {
+			continue
+		}
+		if code := dnsmessage.RCode(answer[3] & 0x0f); code != dnsmessage.RCodeServerFailure && code != dnsmessage.RCodeRefused {
 			return answer, nil
 		}
+		failed = answer
+	}
+	if failed != nil { // no server did better: the client gets the error answer itself
+		return failed, nil
 	}
 	return nil, err
 }
@@ -285,6 +306,10 @@ var lookup = &dnsCache{query: func(ctx context.Context, server netip.AddrPort, h
 	if !server.IsValid() {
 		return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 	}
+	if strings.Contains(normalHost(host), ".") {
+		return lookupHost(ctx, server, host)
+	}
+	// A name without a dot ("printer") may need this host's search domain.
 	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 		var dialer net.Dialer
 		return dialer.DialContext(ctx, network, server.String())

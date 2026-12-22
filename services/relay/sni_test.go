@@ -60,10 +60,12 @@ func returned(flow *tunnel, sent []byte) error {
 // instead, under the same policy as a CONNECT to that name; without a usable
 // name the flow is closed and logged as the refusal it would have been.
 func TestIPv6LiteralGoesByServerName(t *testing.T) {
-	defer func(wait time.Duration, cache *dnsCache) { helloWait, lookup = wait, cache }(helloWait, lookup)
+	savedWait, savedLookup, savedPorts := helloWait, lookup, tlsPorts
+	t.Cleanup(func() { helloWait, lookup, tlsPorts = savedWait, savedLookup, savedPorts }) // after the relay below has stopped
 	helloWait = 400 * time.Millisecond
 	fx := newRelayFixture(t, nil)
 	echoIP, echoPort, _ := net.SplitHostPort(fx.tcp)
+	tlsPorts = []string{echoPort}
 	lookup = &dnsCache{query: func(_ context.Context, _ netip.AddrPort, host string) ([]netip.Addr, error) {
 		switch host {
 		case "echo.test":
@@ -80,6 +82,14 @@ func TestIPv6LiteralGoesByServerName(t *testing.T) {
 		return 200, policy{Client: name, URL: fx.origin, Guest: name == "guest:secret", CIDRs: []string{"0.0.0.0/0"}}
 	})
 	literal := net.JoinHostPort("2001:db8::1", echoPort)
+	// A port where TLS does not come first: refused at once, so the app takes IPv4.
+	for _, path := range []string{"h2", "h3"} {
+		flow := fx.connect(path, "[2001:db8::1]:22", false, "Bearer full:secret", nil)
+		flow.close()
+		if flow.status != 502 {
+			t.Fatalf("%s: IPv6 on port 22 gets %d", path, flow.status)
+		}
+	}
 	hello := helloBytes(t, "echo.test")
 	if len(hello) < 1300 {
 		t.Fatalf("ClientHello of %d bytes: expected one larger than a packet", len(hello))

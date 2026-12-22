@@ -24,10 +24,15 @@ var helloWait = 2 * time.Second
 
 const helloLimit = 16 << 10
 
+// Only on ports where the client's TLS hello comes first: on any other (22, 80)
+// the 200 would promise a connection that cannot be made, and the app would
+// not try IPv4.
+var tlsPorts = []string{"443", "465", "853", "993", "995", "5223", "8443"}
+
 func ipv6Literal(target string) bool {
-	host, _, _ := net.SplitHostPort(target)
+	host, port, _ := net.SplitHostPort(target)
 	addr, err := netip.ParseAddr(host)
-	return err == nil && addr.Is6() && !addr.Is4In6()
+	return err == nil && addr.Is6() && !addr.Is4In6() && slices.Contains(tlsPorts, port)
 }
 
 // helloConn lets crypto/tls parse the client's first bytes and keeps them for
@@ -95,8 +100,9 @@ func (s *relayServer) connectByName(ctx context.Context, name, port string, p po
 // the flow goes by that name, as a CONNECT to it would (same policy). Anything
 // else - another name, no name, not TLS, a server that speaks first (nothing
 // arrives within literalWait) - is carried to the address as asked, with the
-// bytes read so far.
-var literalWait = 300 * time.Millisecond
+// bytes read so far. The wait includes a round trip to the phone, which sends
+// its hello only after the 200: a slow mobile path takes most of a second.
+var literalWait = time.Second
 
 var literalPort = "443"
 
@@ -118,7 +124,8 @@ func (s *relayServer) proxiedName(ctx context.Context, p policy, name string) bo
 	if _, err := netip.ParseAddr(name); name == "" || err == nil || len(s.proxied) == 0 {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	// Long enough for the second DNS server when the first one is silent.
+	ctx, cancel := context.WithTimeout(ctx, dnsTry+time.Second)
 	defer cancel()
 	addrs, err := lookup.resolve(ctx, p.upstreams(), name)
 	return err == nil && slices.ContainsFunc(addrs, s.inProxied)

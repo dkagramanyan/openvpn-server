@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -183,6 +184,12 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		request := r.Clone(ctx)
 		request.Proto = "connect-udp" // masque-go's HTTP/3 representation
+		// masque-go compares the authority as text and refuses a false or
+		// malformed Capsule-Protocol, which RFC 9297 treats as absent.
+		if configured, err := url.Parse(p.URL); err == nil && sameAuthority(request.Host, configured.Host) {
+			request.Host = configured.Host
+		}
+		request.Header.Del(http3.CapsuleProtocolHeader)
 		udpReq, err = masque.ParseProxyRequest(request, template)
 		if err != nil {
 			reject(w, r, 400, "invalid_udp_request", "Invalid UDP request", "http_request_error")
@@ -258,10 +265,11 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer conn.Close()
+		neverFragment(conn)
 		flow.dialled(addr)
 		flow.connected()
-		if dns && flow != nil {
-			flow.event.UpstreamError = "dns=local" // shown and saved with the flow
+		if dns {
+			flow.note("dns=local")
 		}
 		// QUIC to an IPv4 address on 443 waits for its server name (quic.go).
 		var gate *quicGate
@@ -303,6 +311,10 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		rc := http.NewResponseController(w)
 		if rc.Flush() != nil {
+			flow.reason("client_cancelled")
+			if flow != nil {
+				flow.event.Status = 499
+			}
 			return
 		}
 		upload = r.Body
@@ -337,7 +349,10 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err != nil {
-			// The answer was 200 already; the log keeps what a refusal would have said.
+			// The answer was 200 already; the log keeps what a refusal would have said (reject).
+			if r.Context().Err() != nil {
+				status, reason = 499, "client_cancelled"
+			}
 			flow.reason(reason)
 			if flow != nil {
 				flow.event.Status, flow.event.UpstreamError = status, proxyError
@@ -358,12 +373,11 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer conn.Close()
 	flow.dialled(addr)
 	flow.connected()
-	if name != "" && flow != nil {
-		flow.event.UpstreamError = "sni=" + name // shown and saved with the flow
-	} else if dns && flow != nil {
-		flow.event.UpstreamError = "dns=local"
+	if name != "" {
+		flow.note("sni=" + name)
 	}
 	if dns {
+		flow.note("dns=local")
 		closeIdle(r.Context(), flow, conn)
 	}
 	if r.ProtoMajor == 2 {
@@ -381,37 +395,106 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		upload = stream
 	}
 	var outputComplete atomic.Bool
-	closeFlow := func() {
-		conn.Close()
-		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeConnectError))
+	up := newTCPUpload(conn)
+	closeFlow := func(clientGone bool) {
 		// Resetting a successfully closed QUIC write side discards queued final
 		// packets. Let its FIN/data be acknowledged after the handler returns.
-		if !outputComplete.Load() {
-			stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeConnectError))
+		if outputComplete.Load() {
+			conn.Close()
+			stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
+			return
 		}
+		up.hangUp(clientGone)
+		stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeConnectError))
+		stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeConnectError))
 	}
-	defer closeFlow()
-	go s.watch(ctx, token, addr.Addr(), p.URL, closeFlow)
+	defer closeFlow(false)
+	go s.watch(ctx, token, addr.Addr(), p.URL, func() { closeFlow(ctx.Err() != nil) })
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, err := io.Copy(trafficWriter{conn, flow, true}, upload)
-		flow.endErr("client", err)
-		_ = conn.(*net.TCPConn).CloseWrite()
-		if err != nil && !outputComplete.Load() {
-			closeFlow()
+		if up.copy(flow, upload) != nil && !outputComplete.Load() {
+			closeFlow(true)
 		}
 	}()
-	_, err = io.Copy(trafficWriter{stream, flow, false}, conn)
+	down := &clientWriter{Writer: stream}
+	_, err = io.Copy(trafficWriter{down, flow, false}, conn)
 	flow.endErr("target", err)
 	if err != nil {
-		closeFlow()
+		closeFlow(down.failed)
 	} else {
 		outputComplete.Store(true)
 		_ = stream.Close()
 	}
 	conn.Close() // Release an upload that remains open after the destination's FIN.
 	<-done
+}
+
+// uploadEnd: how long the last bytes of a client that has gone may take to a
+// slow destination.
+const uploadEnd = 2 * time.Second
+
+// tcpUpload is the client's half of a TCP flow.
+type tcpUpload struct {
+	conn  *net.TCPConn
+	done  chan struct{} // closed when the copy has ended
+	whole bool          // the client ended it and all of it was passed on; read after done
+}
+
+func newTCPUpload(conn net.Conn) *tcpUpload {
+	return &tcpUpload{conn: conn.(*net.TCPConn), done: make(chan struct{})}
+}
+
+func (u *tcpUpload) copy(flow *flowLog, reader io.Reader) error {
+	defer close(u.done)
+	_, err := io.Copy(trafficWriter{u.conn, flow, true}, reader)
+	flow.endErr("client", err)
+	if err == nil {
+		u.whole = true
+		_ = u.conn.CloseWrite()
+	}
+	return err
+}
+
+// hangUp closes the destination's connection before the destination has ended
+// it. An app may send its data and close at once: what a client that has gone
+// sent before is passed on first. A cut-off upload ends with a reset: after a
+// normal end the destination could take half of it for the whole (RFC 9113 8.5).
+func (u *tcpUpload) hangUp(clientGone bool) {
+	if clientGone {
+		select {
+		case <-u.done:
+		case <-time.After(uploadEnd):
+		}
+	}
+	select {
+	case <-u.done:
+		if u.whole {
+			u.conn.Close()
+			return
+		}
+	default:
+	}
+	_ = u.conn.SetLinger(0)
+	u.conn.Close()
+}
+
+// clientWriter remembers that a write to the client failed: the client has
+// gone, not the destination.
+type clientWriter struct {
+	io.Writer
+	failed bool
+}
+
+func (w *clientWriter) Write(b []byte) (int, error) {
+	n, err := w.Writer.Write(b)
+	w.failed = w.failed || err != nil
+	return n, err
+}
+
+// sameAuthority compares host[:port] of two https URLs.
+func sameAuthority(a, b string) bool {
+	return strings.EqualFold(strings.TrimSuffix(a, ":443"), strings.TrimSuffix(b, ":443"))
 }
 
 func env(key, fallback string) string {

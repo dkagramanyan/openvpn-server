@@ -185,6 +185,7 @@ type tunnel struct {
 	send   func([]byte) error
 	recv   func([]byte) (int, error)
 	half   func() // the client has no more to send (TCP flows)
+	abort  func() // the client gives the flow up (TCP flows)
 	close  func()
 }
 
@@ -290,7 +291,14 @@ func (fx *relayFixture) connect(path, target string, udp bool, token string, cer
 		tu.status = resp.StatusCode
 		tu.send = func(b []byte) error { _, err := stream.Write(b); return err }
 		tu.recv = stream.Read
-		tu.half = func() { stream.Close() }
+		ended := false
+		tu.half = func() { ended = true; stream.Close() }
+		tu.abort = func() {
+			stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+			if !ended { // as over HTTP/2, data before the end stays valid
+				stream.CancelWrite(quic.StreamErrorCode(http3.ErrCodeRequestCanceled))
+			}
+		}
 		tu.close = func() {
 			stream.CancelRead(quic.StreamErrorCode(http3.ErrCodeNoError))
 			stream.Close()
@@ -344,6 +352,7 @@ func (fx *relayFixture) connect(path, target string, udp bool, token string, cer
 		tu.send = func(b []byte) error { _, err := output.Write(b); return err }
 		tu.recv = resp.Body.Read
 		tu.half = func() { output.Close() }
+		tu.abort = func() { resp.Body.Close() } // RST_STREAM(CANCEL)
 	}
 	return tu
 }

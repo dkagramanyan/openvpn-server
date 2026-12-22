@@ -20,8 +20,8 @@ import (
 // in two, split inside the hello, and with the client's end of data right
 // after them.
 func TestBytesAfterTheClientHelloArrive(t *testing.T) {
-	savedLookup, savedPort := lookup, literalPort
-	t.Cleanup(func() { lookup, literalPort = savedLookup, savedPort })
+	savedLookup, savedPort, savedPorts := lookup, literalPort, tlsPorts
+	t.Cleanup(func() { lookup, literalPort, tlsPorts = savedLookup, savedPort, savedPorts })
 	ip := localIP(t)
 	lookup = &dnsCache{query: func(_ context.Context, _ netip.AddrPort, host string) ([]netip.Addr, error) {
 		switch host {
@@ -38,7 +38,7 @@ func TestBytesAfterTheClientHelloArrive(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	})
 	_, port, _ := net.SplitHostPort(target)
-	literalPort = port // before the relays start: their handlers read it
+	literalPort, tlsPorts = port, []string{port} // before the relays start: their handlers read them
 	open := func(proxied string) *relayFixture {
 		fx := newRelayFixture(t, func(s *relayServer) { s.proxied = []netip.Prefix{netip.MustParsePrefix(proxied)} })
 		fx.setPolicy(func(r *http.Request) (int, policy) { // no IPv6, as a guest's or a host without it

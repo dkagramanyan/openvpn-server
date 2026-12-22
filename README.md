@@ -237,33 +237,47 @@ How it behaves:
   addresses that the relay cannot use. The relay carries such a connection to
   the server name in its TLS hello instead, by the rules for a connection to
   that name. The Relay page shows it with `sni=<name>`. Without such a name,
-  the relay closes the connection. The relay refuses UDP to such an address at
-  once ("no route").
+  the relay closes the connection. This applies to ports where TLS comes first
+  (443, 465, 853, 993, 995, 5223, 8443). The relay refuses UDP, and TCP to any
+  other port, at such an address at once ("no route").
 * **DNS**: the relay asks its DNS servers (**Relay → Settings → Relay
   network**) in their order. When a server gives no answer within 2 seconds,
   or answers with an error, the relay asks the next one. A server that gave
-  no answer to 3 lookups in a row is asked last for the next 30 seconds. "No such name" is an answer: the next server is not asked.
+  no answer 3 times in a row is asked last for the next 30 seconds. Names
+  looked up at the same moment count once. "No such name" is an answer: the
+  next server is not asked. The relay asks again after 1 second when a query
+  gets no answer.
   Until you change the list there, these are the DNS servers of OpenVPN
   (**OpenVPN → VPN network**), so the relay asks what an OpenVPN phone asks.
   With an empty list, it asks this server's resolver (the first `nameserver` in
-  `/etc/resolv.conf`). This applies to the relay's own lookups for a
-  connection by name, and to DNS to port 53 at any address (8.8.8.8, an IPv6
-  server, a name), over UDP or TCP. This applies to guests too. An app that
+  `/etc/resolv.conf`). This applies to the phone's DNS over HTTPS and to the
+  relay's own lookups for a connection by name. The relay does not read this
+  server's `/etc/hosts` for them, except with an empty list or for a name
+  without a dot. DNS to port 53 at any address (8.8.8.8, an IPv6
+  server, a name), over UDP or TCP, goes to the first server in that order.
+  The relay does not try the next one for it: an app sends its query again
+  itself. This applies to guests too. An app that
   asks a public DNS server gets the same answers as on the VPN. It shows as
   `dns=local`.
 * **The phone's own DNS** (**Relay → Settings → Relay network → Phones look
-  up names through the relay**): iOS resolves a name with the network's DNS before it relays
-  the connection. On another Wi-Fi or on mobile data, a network that refuses
+  up names through the relay**): without it, a phone may resolve a name with
+  the network's DNS before it relays the connection. Apple does not document
+  when it does. On another Wi-Fi or on mobile data, a network that refuses
   or redirects a name thus breaks the connection before the relay sees it.
   With the switch on, every new relay profile also carries DNS settings
   (`com.apple.dnsSettings.managed`). The phone then asks the relay over HTTPS
   (`<relay URL>/dns-query/<credential>`, RFC 8484) and gets the answers of
   the same DNS server, as over OpenVPN. Until the relay settings are saved
   once, `APPLE_RELAY_DNS=1` in `.env` turns the switch on. No public DNS server is
-  involved. The credential is the profile's own, and the relay checks it as
+  involved. The profile takes the relay's own name, and no other, off the relay
+  (`ExcludedFQDNs`, iOS 18.4 or macOS 15.4 and later), so the phone reaches this
+  DNS directly.
+  The credential is the profile's own, and the relay checks it as
   for a connection (a device-bound profile needs its certificate). The Relay
   page's list does not show the queries. `/metrics` counts them
-  (`relay_doh_queries_total`, `..._failures_total`, `..._denied_total`).
+  (`relay_doh_queries_total`, `..._failures_total`, `..._denied_total`). On a
+  Mac, such a profile is for the whole Mac (`PayloadScope`), so it asks for an
+  administrator's password. macOS takes DNS settings in no other way.
 
   The profile sets `AllowFailover`, so the phone uses the network's DNS when
   the relay's DNS does not work. Apple lists this key for iOS 26 and later. An
@@ -278,7 +292,7 @@ How it behaves:
   server name of the connection resolves here into the router's range
   (`APPLE_RELAY_UDP_REFUSED`), the connection goes by that name
   (`sni=<name>`). Otherwise it goes to the address as asked. A server that
-  speaks first waits 300 ms.
+  speaks first waits 1 second.
 
   The relay holds QUIC to such an address until it reads the server name in
   the first packets. It refuses a name in the router's range in the same way
@@ -347,7 +361,7 @@ log has two kinds of JSON lines:
     `psk`, `ech`, `len`). `tls_server`: the destination's first bytes after it
     (`handshake`, `alert:<description>`, `other`, `none`).
   * UDP flows count `dgrams_up` / `dgrams_down`, the largest each way, and
-    `dgram_drops` (larger than the client's path takes).
+    `dgram_drops` (larger than the path takes, either way).
 * `relay conn {...}`: one line per client connection (HTTP/3: a QUIC
   connection, HTTP/2: a TCP connection). The lines are:
   * `open`: ALPN, TLS resumption, handshake time.
@@ -392,9 +406,10 @@ them):
 * `RELAY_TRANSPORT` should be `http2+http3` (the default). A profile keeps the
   relay addresses it was downloaded with. After you change
   `APPLE_RELAY_TRANSPORT`, run `docker compose up -d apple-relay web` and
-  install the profile again on each phone. Before you install it, remove a
-  profile whose device was deleted. While that profile is active, the phone
-  does not reach the server for the new certificate
+  install the profile again on each phone. Before you open the link to a new
+  profile, delete the old one on the phone (**Settings → General → VPN &
+  Device Management**). While a profile whose device was deleted is active, the
+  phone does not reach the server for the new certificate
   (`NSURLErrorDomain -1004`).
 * `RELAY_CLIENT_CERTS` must stay `request`. With `off`, the relay refuses
   every one-device profile (`authorization_denied`).
@@ -406,8 +421,8 @@ number: HTTP/3 on UDP 8443 and HTTP/2 over TLS on TCP 8443. Every relay
 profile lists HTTP/3 first and HTTP/2 as the fallback, at the same address
 with the same credential. Thus a device uses HTTP/3 and falls back to HTTP/2
 when UDP does not get through. Profiles installed before keep working (same
-address). A device gets HTTP/3 when its profile is downloaded again. No proxy
-is in the path of the relay.
+address). A device gets HTTP/3 with a new profile (delete the old one first).
+No proxy is in the path of the relay.
 
 1. **The certificate**: the `relay-cert` service issues and renews it. The
    service uses lego (the ACME client) with the DNS challenge at your DNS
@@ -499,18 +514,23 @@ email, Telegram bot). A copy of the file then works nowhere else:
   that is not installed within 7 days expires.
 * The client page lists the devices (installed, waiting, revoked) and when
   each was last seen. **Remove** stops one device. A new profile on the same
-  phone takes a new slot, so remove the old device. **Revoke relay access**
+  phone takes a new slot, so remove the old device, and delete its profile on
+  the phone before you open the new link. **Revoke relay access**
   stops all of them.
 * **Remove devices not seen for N days** (default 30, 0 = never): every hour,
   the server removes each device that did not use the relay for that long.
   The removal is the same as with **Remove**. For a device that was never seen, the time counts from its
   install. iOS tells the server nothing when a profile is deleted, so "not
   seen" is the only sign. A phone that is switched off for that long is also
-  removed, and it can download a new profile.
+  removed. It can download a new profile after its old one is deleted.
 * Profiles installed earlier (one shared credential) keep working until you
   **Revoke** them in the same list. A device-bound profile has the same
-  identifier as the client's earlier profile, so it replaces that profile on
-  the phone when it installs.
+  identifier as the client's earlier profile, so a phone never has both. iOS
+  replaces a profile only when the same certificate signed the new one
+  (Apple: "the exact same signing identity"). The relay's certificate signs
+  them and changes about every two months, so delete the old profile first.
+* The key is made in the device's hardware: a Mac needs Apple silicon or a T2
+  chip. The iMac models of 2019 have neither: use OpenVPN there.
 
 This feature is tested on iOS 18.7 (`tests/iphone/`). It needs the relay's
 own TLS, which is the only way in. A proxy that ended TLS would pass no device
@@ -755,7 +775,8 @@ person goes back.
   and when it was last seen. It has *Переименовать* (the person types the name
   as an answer), *Перевыпустить* and *Удалить*. *Перевыпустить* is for a lost
   or broken phone: the old profile or key stops at once, and a link to a new
-  one for the same device follows. Removing a device frees its place without
+  one for the same device follows. On a phone that is still in use, delete the
+  old relay profile before you open the link. Removing a device frees its place without
   asking you. It counts toward the 20 actions an hour, and the event log
   records it (`config_removed_by_client`).
 * **Помощь**: short fixes for "не подключается", "не открывается сайт" and

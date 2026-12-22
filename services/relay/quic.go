@@ -12,6 +12,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/quic-go/quic-go/quicvarint"
@@ -108,7 +109,7 @@ func (g *quicGate) flush() error {
 	held := g.held
 	g.held = nil
 	for _, datagram := range held {
-		if _, err := g.conn.Write(datagram); err != nil {
+		if _, err := g.conn.Write(datagram); err != nil && !errors.Is(err, syscall.EMSGSIZE) {
 			return err
 		}
 	}

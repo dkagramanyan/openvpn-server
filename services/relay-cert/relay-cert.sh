@@ -60,7 +60,9 @@ while :; do
     publish
     # lego run gets the certificate the first time and renews it when due (a third of its
     # lifetime left, or as the CA's renewal info says); otherwise it changes nothing.
-    if "$LEGO" run --path "$DATA" --log.format text --accept-tos --email "$ACME_EMAIL" --domains "$DOMAIN" \
+    # The private key stays the same: the relay derives from it what tells a phone, after a
+    # restart, that its old HTTP/3 connection is gone.
+    if "$LEGO" run --reuse-key --path "$DATA" --log.format text --accept-tos --email "$ACME_EMAIL" --domains "$DOMAIN" \
             --dns "$provider" ${ACME_DNS_RESOLVERS:+--dns.resolvers "$ACME_DNS_RESOLVERS"} \
             --dns.propagation.wait "${ACME_DNS_WAIT:-120s}" \
             ${ACME_CA_SERVER:+--server "$ACME_CA_SERVER"} \

@@ -208,7 +208,8 @@ def profile(db, name: str, label: str | None = None) -> bytes:
             conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                          (key, json.dumps(grant)))
     token = name + ":" + grant["secret"]
-    # Stable identifiers replace a previous installation of the same profile.
+    # Stable identifiers replace a previous installation of the same profile, if the same
+    # certificate signed both. After a renewal the old profile must be deleted first.
     identity = hashlib.sha256((instance_id + "/" + name).encode()).hexdigest()
     identifier = "org.openvpn.apple-relay." + identity
 
@@ -233,7 +234,12 @@ def profile(db, name: str, label: str | None = None) -> bytes:
     content = [relay]
     if config["phone_dns"]:
         # The DNS server is this relay's own address: reached directly, never through the relay.
-        relay["ExcludedDomains"] = [urlsplit(config["url"]).hostname]
+        # That exact name only (iOS 18.4, macOS 15.4): ExcludedDomains also takes its subdomains off the relay,
+        # which are the local websites when the relay is at the bare domain.
+        relay["ExcludedFQDNs"] = [urlsplit(config["url"]).hostname]
+        # Without MatchDomains everything is relayed too; next to a list, Apple says an excluded
+        # name must be under one of its domains to have any effect.
+        del relay["MatchDomains"]
         dns = payload("com.apple.dnsSettings.managed", ".dns", title)
         dns["DNSSettings"] = dns_settings(config, token)
         content.append(dns)
@@ -242,6 +248,9 @@ def profile(db, name: str, label: str | None = None) -> bytes:
                    ("Internet access through your server, without your local network. " if guest
                     else "Internet and LAN access through your server. ")
                    + "This profile contains a personal access credential."})
+    if config["phone_dns"]:
+        # macOS takes DNS settings only from a profile for the whole Mac (iOS ignores this key).
+        result["PayloadScope"] = "System"
     return sign_profile(plistlib.dumps(result, sort_keys=False), urlsplit(config["url"]).hostname, db=db)
 
 
@@ -296,7 +305,7 @@ def bound_profile(db, name: str, config: dict, *, device: str, code: str) -> byt
     guest = is_guest(name)
     instance = instance_id(db)
     # The same identifier per client (as unbound profiles), so a new profile on the same phone
-    # replaces the old one: a new profile on the same phone replaces the old one.
+    # replaces the old one, as in profile().
     identifier = "org.openvpn.apple-relay." + hashlib.sha256((instance + "/" + name).encode()).hexdigest()
     title = ("Guest Relay · " if guest else "Full Access Relay · ") + name
 
@@ -315,7 +324,8 @@ def bound_profile(db, name: str, config: dict, *, device: str, code: str) -> byt
                   "MatchDomains": []})
     content = [acme, relay]
     if config["phone_dns"]:
-        relay["ExcludedDomains"] = [urlsplit(config["url"]).hostname]
+        relay["ExcludedFQDNs"] = [urlsplit(config["url"]).hostname]     # as in profile()
+        del relay["MatchDomains"]
         dns = payload("com.apple.dnsSettings.managed", ".dns", str(uuid.uuid5(uuid.NAMESPACE_URL, identifier + ".dns")).upper())
         dns["DNSSettings"] = {**dns_settings(config, "device:" + device), "PayloadCertificateUUID": acme["PayloadUUID"]}
         content.append(dns)
@@ -324,6 +334,8 @@ def bound_profile(db, name: str, config: dict, *, device: str, code: str) -> byt
                    ("Internet access through your server, without your local network. " if guest
                     else "Internet and LAN access through your server. ")
                    + "This profile works on one device only."})
+    if config["phone_dns"]:
+        result["PayloadScope"] = "System"     # as in profile()
     return plistlib.dumps(result, sort_keys=False)
 
 
