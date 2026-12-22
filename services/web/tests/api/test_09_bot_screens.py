@@ -23,12 +23,12 @@ def test_bot_keeps_one_menu_message_per_chat(client, telegram, monkeypatch):
     # A button of any other message (a list of 2.13, sent without protection) gets a new, protected
     # menu, and that message goes: a link never shows in a message that can be forwarded.
     bot.handle_button(press("devices", message_id=5))
-    assert api.screen is api.sent[-1] and api.sent[-1]["protect_content"] is True and api.sent[-1]["text"].startswith("Мои устройства")
+    assert api.screen is api.sent[-1] and api.sent[-1]["protect_content"] is True and api.sent[-1]["text"].startswith("alice\n")
     assert (1001, 5) in api.deleted and (1001, first) in api.deleted
     # A typed command sends the menu anew (it stays at the bottom) and the old one goes.
     menu = len(api.sent)
     bot.handle({**tg("/devices"), "message_id": 90})
-    assert api.screen["text"].startswith("Мои устройства") and (1001, menu) in api.deleted and (1001, 90) in api.deleted
+    assert api.screen["text"].startswith("alice\n") and (1001, menu) in api.deleted and (1001, 90) in api.deleted
     # Telegram lets a bot delete only messages of the last 48 hours: an older menu loses its buttons.
     def old_menu(method, http_timeout=15, **params):
         if method == "deleteMessage":

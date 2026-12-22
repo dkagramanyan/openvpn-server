@@ -224,7 +224,7 @@ class AdminClients:
                     return "Кнопка устарела"
                 expires = self.admin.renew(name, days, actor)
                 self.notify_client(name, f"Доступ продлён до {day(expires)}. Получите новый профиль OpenVPN: "
-                                         "/start → «Мои устройства» → OpenVPN. Apple Relay и Xray работают как раньше.")
+                                         "/start → «OpenVPN». Apple Relay и Xray работают как раньше.")
                 self.render(ctx, *self.user_view(ctx, name, "Продлено."))
                 return "Продлено"
             if verb == "ug":

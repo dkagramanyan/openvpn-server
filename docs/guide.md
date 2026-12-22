@@ -630,8 +630,8 @@ login, the panel asks for it again. The panel listens on `XUI_LISTEN` (default
 first start switches off its subscription server.
 
 The link is `https://.../s/<token>`. A client gets it from **Share link** (profile
-*Xray*), by email or from the **Xray** button of the bot: a one-time page shows
-it with a button for each app. You see it under **Xray → Show** on the client
+*Xray*) or by email, where a one-time page shows it with a button for each app. The
+bot shows it under **Ключ Xray**. You see it under **Xray → Show** on the client
 page. The keys in it carry the public host of profiles (Settings).
 
 * **Devices.** The app sends an ID of the device (header `X-HWID`) when it loads
@@ -686,7 +686,7 @@ sets the default (2). The client page has the client's own number
   it is issued. Removing a device or a key frees the place.
 * When all places are taken, the server refuses a new download, key or
   one-time link. The UI says so. The bot and the one-time page tell the person
-  to remove one in the bot's **Мои устройства**. A profile downloaded earlier
+  to remove one in the bot's main menu. A profile downloaded earlier
   does not install either.
 * Relay profiles without device binding (one shared credential) do not count,
   because they are not tied to devices. Revoke them on the client page.
@@ -696,9 +696,9 @@ sets the default (2). The client page has the client's own number
 ## Telegram bot
 
 Clients get access themselves from a Telegram bot. The bot gives a one-time
-link to their OpenVPN profile, their Apple relay profile (when relay profiles
-are on) or an Xray key (when Xray is on). It also shows their status and their
-devices.
+link to their OpenVPN profile and their Apple relay profile (when relay profiles
+are on), and their Xray link (when Xray is on). It also shows their status and
+their devices.
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`). Paste
    its token in **Settings → Telegram**, or set `OVPN_TELEGRAM_BOT_TOKEN` in
@@ -737,34 +737,38 @@ The first menu after the upgrade also removes the old keyboard. Menus are protec
 forwarding or saving), so a link shown in a menu leaves the chat when the
 person goes back.
 
-* A person who was linked a moment ago starts with **setting up a device**.
-  Everyone else gets the main menu. It shows "N из K" devices and a line per
-  Apple relay device and Xray key (● online now, ○ not, with its name and when
-  it was last seen). It also shows the OpenVPN devices connected now, the
-  access (full or guest) and its end date.
-* **+ Устройство**: the bot first asks *what the device is* (iPhone / iPad,
+* **Main menu**: the access (full or guest) with its end date, "N из K" devices and a
+  line per Apple relay device and Xray key (● online now, ○ not, with its name and
+  when it was last seen), and the OpenVPN devices connected now. The buttons are
+  *+ Подключить устройство*, *Ключ Xray* (when Xray is on), *OpenVPN*, one per
+  device, and *Помощь*. A person who was linked a moment ago starts with the
+  question of *+ Подключить устройство*.
+* **+ Подключить устройство**: the bot asks *what the device is* (iPhone / iPad,
   Android, Mac, Windows, Linux / router). The answer picks the way to connect:
-  Apple Relay on iPhone, iPad and Mac (no app), OpenVPN elsewhere.
-  *Другие способы* lists the rest, Xray among them. Then come up to three
-  steps:
-  1. The app: a button to the App Store, Google Play or the download page
-     (OpenVPN Connect, Happ).
-  2. The one-time link: *Открыть ссылку*, *Скопировать ссылку* and *QR-код*
-     (a photo to scan with another device, deleted after 10 minutes).
-  3. A check: the bot looks at the devices online now and says whether the new
-     one is there.
+  Apple Relay on iPhone, iPad and Mac (no app), OpenVPN elsewhere. One screen then
+  has everything:
+  * the app (OpenVPN Connect or Happ) and the steps;
+  * the link: *Открыть ссылку*, *Скопировать ссылку* and *QR-код* (a photo to scan
+    with another device, deleted after 10 minutes);
+  * *Проверить подключение*: the bot looks at the devices online now and says
+    whether this way is in use;
+  * the other ways: *Через OpenVPN*, *Через Xray*.
 
-  The bot never shows keys in the chat. The one-time page shows them. The
-  relay profile gets the name of the device picked (e.g. "iPhone"). An Xray
-  device has the name that its app sends.
+  The links to OpenVPN and relay profiles work once. A link that nobody has used is
+  shown again, so going back and forth makes no new ones. The relay profile gets the
+  name of the device picked (e.g. "iPhone").
+* **Ключ Xray** shows the person's own Xray link (`/s/…`, see [Xray](#xray-3x-ui)) in
+  the chat, the same one every time. The message cannot be forwarded. Each device that
+  adds the link takes a place and gets the name that its app sends. The event log
+  records `xray_link_shown`.
 * When all places are taken, the bot names the device unused for the longest
   time, with a button to delete it. *Попросить ещё место* asks the admin who
-  added the person (below) for one more place.
-* **Мои устройства**: a button per relay device and Xray key, and one for
-  OpenVPN. A device's card shows the type, when it was installed or issued,
-  and when it was last seen. It has *Переименовать* (the person types the name
-  as an answer), *Перевыпустить* and *Удалить*. *Перевыпустить* is for a lost
-  or broken phone: the old profile or key stops at once, and a link to a new
+  added the person (below) for one more place. A person whose device has the Xray
+  link still sees the link, with a note that a new device will not connect.
+* **A device's card** (its button in the main menu) shows the type, when it was
+  installed or issued, and when it was last seen. It has *Переименовать* (the person
+  types the name as an answer), *Перевыпустить* and *Удалить*. *Перевыпустить* is for
+  a lost or broken phone: the old profile or key stops at once, and a link to a new
   one for the same device follows. On a phone that is still in use, delete the
   old relay profile before you open the link. Removing a device frees its place without
   asking you. It counts toward the 20 actions an hour, and the event log

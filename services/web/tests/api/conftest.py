@@ -55,7 +55,7 @@ def telegram(client, monkeypatch):
     bot = telegram_bot.Bot(api, db, link=bot_service.bot_link, info=bot_service.bot_info,
                            configs=bot_service.bot_configs, remove=bot_service.bot_remove_config,
                            add_client=bot_service.bot_add_client, admin=bot_service.BotAdmin(),
-                           rename=bot_service.bot_rename_config)
+                           rename=bot_service.bot_rename_config, xray_link=bot_service.bot_xray_link)
     bot.username = "access_bot"
     monkeypatch.setattr(core, "bot", bot)
     yield bot, api

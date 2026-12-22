@@ -32,7 +32,7 @@ from .schemas import (
     SuspendBody,
     TelegramAdminBody,
 )
-from .share_links import create_share_link, share_base
+from .share_links import create_share_link, share_base, xray_url
 from .web import event
 
 
@@ -63,10 +63,16 @@ def bot_link(name: str, kind: str, label: str | None = None) -> dict:
     return link
 
 
+def bot_xray_link(name: str) -> dict:
+    """The client's own Xray link: the same for all its devices, and it does not expire."""
+    url, public = xray_url(name)
+    return {"url": url, "public": public}
+
+
 def bot_configs(name: str) -> dict:
-    """The client's relay devices and Xray keys for "Мои устройства", oldest first. key: what the
+    """The client's relay devices and Xray keys for the main menu, oldest first. key: what the
     bot's buttons carry (64 bytes at most): the device id, or the part of the Xray key after "~".
-    online: connected now (None: unknown); label: the device's name, if it has one. last_seen: None for
+    device: it has the client's Xray link (a single key has not). online: connected now (None: unknown); label: the device's name, if it has one. last_seen: None for
     Xray, where only the last load of the link is known, which is no connection."""
     relay_on = set(next((c.get("credentials") or [] for c in collector.snapshot().get("relay", []) if c["client"] == name), []))
     xray_on = xray.online_keys() if xray.enabled(db) else None
@@ -74,6 +80,7 @@ def bot_configs(name: str) -> dict:
               "since": d["enrolled_at"] or d["created_at"], "last_seen": d["last_seen"], "online": "device:" + d["id"] in relay_on}
              for d in relay_devices.listing(db, name) if d["state"] in ("active", "waiting")]
     items += [{"kind": "xray", "id": k["id"], "key": k["id"].partition("~")[2] or "-", "state": "active", "label": k["label"],
+               "device": k["device"],
                "since": k["created_at"], "last_seen": None, "online": None if xray_on is None else k["id"] in xray_on}
               for k in xray.keys(db, name)]
     items.sort(key=lambda item: item["since"])
@@ -277,8 +284,7 @@ _tg = telegram_config()
 core.bot = telegram_bot.Bot(telegram_bot.Api(_tg["token"]) if _tg["token"] else None, db, link=bot_link,
                             info=bot_info, admin_chat=_tg["admin_chat_id"],
                             configs=bot_configs, remove=bot_remove_config, add_client=bot_add_client, admin=BotAdmin(),
-                            rename=bot_rename_config)
-     
+                            rename=bot_rename_config, xray_link=bot_xray_link)
 
 # 5.2: the first use of a key is an event in the log only, no message to the admins
 key_watch = key_usage.Watcher(db, lambda item: None)

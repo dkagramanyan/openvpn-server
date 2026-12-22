@@ -1,6 +1,25 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 5.11.0 - 2026-12-23
+
+Nothing changes in `.env` or the database. The web image is rebuilt, and only the
+web UI and the relay policy restart. OpenVPN, the relay and 3x-ui keep running.
+
+* **Telegram bot: *Ключ Xray* in the main menu.** One tap shows the person's own Xray
+  link, with the app, a copy button and a QR code. Before, it took about seven taps
+  and a one-time page. The link is now in the chat, in a message that cannot be
+  forwarded; each device that adds it still takes a place.
+* **A device is set up on one screen**: the app, the link, the check and the other ways
+  to connect. The steps 1-3 and *Другие способы* are gone.
+* **One main menu.** *Мои устройства* is part of it: a button per device. The *OpenVPN*
+  button gives the profile at once.
+* The check answers over the same screen, so the link stays in sight.
+* A one-time link that nobody has used is shown again instead of a new one.
+* Titles are bold, and a tap on a link copies it. Buttons of older menus keep working.
+* The screens of bot admins and of the owner did not change.
+* **Docs**: a short README; the manual is now `docs/guide.md`.
+
 ## 5.10.0 - 2026-12-23
 
 Nothing changes in `.env` or the database. The web image is rebuilt, and the web

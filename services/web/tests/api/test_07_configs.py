@@ -117,11 +117,20 @@ def test_bot_says_when_the_number_is_used_up(client, panel, telegram):
     client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
     client.post("/api/clients/alice/xray-keys", json={}, headers=H)
     client.post("/api/clients/alice/xray-keys", json={}, headers=H)
-    bot.handle_button(press("st:-:xray:2"))
+    bot.handle_button(press("st:-:xray"))
     text = api.screen["text"]
+    assert "/s/" not in text        # two single keys: the link would open nothing
     assert "Все места заняты: 2 из 2" in text and "администратор" not in text and "/p/" not in text
     # The way out is one tap: the device unused the longest.
     assert labels(api.screen)[0].startswith("Удалить «Xray от") and api.screen["reply_markup"]["inline_keyboard"][0][0]["style"] == "danger"
+    assert labels(api.screen)[1:] == ["Попросить ещё место", "Подключить через OpenVPN", "Главное меню"]
+    # A device that has the link may need it again: it is shown, with a word about new devices.
+    db.execute("UPDATE xray_keys SET hwid = 'x' WHERE email = (SELECT min(email) FROM xray_keys)")
+    bot.handle_button(press("st:-:xray"))
+    assert "/s/" in api.screen["text"] and "Все места заняты: 2 из 2. Новое устройство не подключится" in api.screen["text"]
+    db.execute("UPDATE clients SET config_limit = 0 WHERE name = 'alice'")
+    bot.handle_button(press("st:-:xray"))
+    assert "вам не выданы" in api.screen["text"] and labels(api.screen) == ["Подключить через OpenVPN", "Главное меню"]
 
 
 def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram, tmp_path, monkeypatch):
@@ -132,7 +141,7 @@ def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram,
     client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
     bot.handle(tg("/start"))
     bot.handle_button(press("home"))
-    assert api.screen["text"].startswith("alice · устройств 0 из 2")
+    assert api.screen["text"].startswith("alice\n") and "Мои устройства: 0 из 2\n" in api.screen["text"]
     _, code, device = bound_download(client)
     db.set_setting("telegram_enrolled", str(int(time.time()) - 100))
     assert Phone(client, tmp_path / "phone").enrol(code, "relay-device-" + device)[0].status_code == 200
@@ -147,8 +156,9 @@ def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram,
     key = db.one("SELECT email FROM xray_keys WHERE client_name = 'alice'")["email"].partition("~")[2]
     bot.handle(tg("/devices"))
     message = api.screen
-    assert message["text"].startswith("Мои устройства · 2 из 2") and "○ Apple Relay от" in message["text"] and "○ Xray от" in message["text"]
-    assert [label.split(" от ")[0] for label in labels(message)] == ["Apple Relay", "Xray", "OpenVPN", "+ Устройство", "Назад"]
+    assert "Мои устройства: 2 из 2\n" in message["text"] and "○ Apple Relay от" in message["text"] and "○ Xray от" in message["text"]
+    assert [label.split(" от ")[0] for label in labels(message)] == \
+        ["+ Подключить устройство", "Ключ Xray", "OpenVPN", "Apple Relay", "Xray", "Помощь"]
     buttons = [b for row in message["reply_markup"]["inline_keyboard"] for b in row]
     assert all(len(b["callback_data"].encode()) <= 64 for b in buttons)
     sent = len(api.sent)
@@ -166,7 +176,7 @@ def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram,
     bot.handle_button(press(confirm, sender=2002, username="mallory_tg"))
     assert len(panel.clients) == 1 and api.notes[-1] == "У вас нет доступа"
     bot.handle_button(press(confirm))
-    assert panel.clients == {} and "Удалено" in api.edits[-1]["text"] and "· 1 из 2" in api.edits[-1]["text"]
+    assert panel.clients == {} and api.edits[-1]["text"].startswith("Удалено.") and ": 1 из 2" in api.edits[-1]["text"]
     assert api.notes[-1] == "Удалено"
     assert client.post("/api/clients/alice/xray-keys", json={}, headers=H).status_code == 200      # room again
     # A device gets a name of its own, typed as an answer.
@@ -189,7 +199,7 @@ def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram,
     # An old button pressed again changes nothing: the message shows what is left.
     edits = len(api.edits)
     bot.handle_button(press(f"rm:relay:{device}"))
-    assert api.notes[-1] == "Уже удалено" and len(api.edits) == edits + 1 and "· 1 из 2" in api.edits[-1]["text"]
+    assert api.notes[-1] == "Уже удалено" and len(api.edits) == edits + 1 and ": 1 из 2" in api.edits[-1]["text"]
     assert len(api.sent) == sent and len(api.answered) == len(api.notes)      # no new messages; every press answered
 
 
@@ -211,14 +221,14 @@ def test_bot_home_shows_each_device_and_help_answers(client, panel, telegram, mo
     bot.handle(tg("/start"))
     bot.handle(tg("/start"))
     text = api.screen["text"]
-    assert text.startswith("alice · устройств 2 из 2") and "● Pixel · Xray · в сети" in text
+    assert "Мои устройства: 2 из 2\n" in text and "● Pixel · Xray · в сети" in text
     assert "○ Apple Relay от" in text and "не установлен" in text and "● OpenVPN · в сети: 1" in text
     bot.handle_button(press("help"))
     assert labels(api.screen)[:2] == ["Не подключается", "Не открывается сайт или приложение"]
     bot.handle_button(press("hp:conn"))
-    assert api.screen["text"].startswith("Не подключается\n\n1.") and labels(api.screen)[-1] == "Назад"
+    assert api.screen["text"].startswith("Не подключается\n\n1.") and labels(api.screen)[1:] == ["Назад", "Главное меню"]
     bot.handle_button(press("hp:about"))
-    assert "всего их у вас до 2" in api.screen["text"]
+    assert "всего их у вас до 2" in api.screen["text"] and "\nXray: приложение Happ" in api.screen["text"]
     bot.handle_button(press("hp:nothing"))
     assert api.notes[-1] == "Кнопка устарела"
 
@@ -228,9 +238,9 @@ def test_bot_hides_configs_when_nothing_is_counted(client, configured, telegram)
     client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
     bot.handle(tg("/start"))
     bot.handle_button(press("home"))
-    assert "устройств" not in api.screen["text"].split("\n")[0] and "Apple Relay и Xray" not in api.screen["text"]
+    assert "Мои устройства\n" in api.screen["text"] and "Apple Relay и Xray" not in api.screen["text"]
     bot.handle(tg("/devices"))
-    assert "○ OpenVPN" in api.screen["text"] and labels(api.screen) == ["OpenVPN", "+ Устройство", "Назад"]
+    assert "○ OpenVPN" in api.screen["text"] and labels(api.screen) == ["+ Подключить устройство", "OpenVPN", "Помощь"]
 
 
 def test_a_spent_link_gives_the_same_config_without_a_second_slot(client, panel):

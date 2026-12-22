@@ -28,8 +28,9 @@ def test_telegram_bot_binds_a_username_once_then_trusts_the_id(client, configure
     assert screen["protect_content"] is True
     bot.handle_button(press("home"))
     screen = api.screen
-    assert screen["text"].startswith("alice") and "полный" in screen["text"] and "Действует до: 01.01.2036" in screen["text"]
-    assert labels(screen) == ["Мои устройства", "+ Устройство", "Помощь"]
+    assert screen["text"].startswith("alice") and "Полный доступ до 01.01.2036" in screen["text"]
+    assert labels(screen) == ["+ Подключить устройство", "OpenVPN", "Помощь"]
+    assert screen["entities"] == [{"type": "bold", "offset": 0, "length": 5}]
     info = client.get("/api/clients/alice/telegram").json()
     assert info["telegram_linked"] and info["telegram_name"] == "Alice"
     assert any(e["kind"] == "telegram_linked" for e in client.get("/api/events").json()["events"])
@@ -38,16 +39,16 @@ def test_telegram_bot_binds_a_username_once_then_trusts_the_id(client, configure
     assert "нет доступа" in api.text
     # The bound account keeps working after it changes its username.
     bot.handle(tg("/start", username="renamed"))
-    bot.handle_button(press("st:-:openvpn:2", username="renamed"))
+    bot.handle_button(press("st:-:openvpn", username="renamed"))
     url = re.search(r"https://vpn\.example\.test(/p/\S+)", api.screen["text"])
     assert url and "OpenVPN Connect" in api.screen["text"] and "одноразовая" in api.screen["text"]
     assert "<cert>" in client.get(url.group(1) + "/download").text
-    bot.handle_button(press("st:-:relay:2"))
+    bot.handle_button(press("st:-:relay"))
     assert "Safari" in api.screen["text"]
     url = re.search(r"https://vpn\.example\.test(/p/\S+)", api.screen["text"])
     assert plistlib.loads(client.get(url.group(1) + "/download").content)["PayloadContent"][0]["Relays"]
     bot.handle(tg("/start"))
-    assert api.screen["text"].startswith("alice") and "Действует до: 01.01.2036" in api.screen["text"]
+    assert api.screen["text"].startswith("alice") and "до 01.01.2036" in api.screen["text"]
     calls = len(api.calls)
     bot.handle(tg("Status", kind="group"))                       # groups are ignored
     assert len(api.calls) == calls
@@ -65,10 +66,14 @@ def test_telegram_bot_refuses_ended_access_and_limits_requests(client, telegram,
     assert r.status_code == 400 and "already set for alice" in r.json()["detail"]
     monkeypatch.setattr(telegram_bot.bot, "ACTIONS_PER_HOUR", 2)
     bot.handle(tg("/start"))
+    seen = set()
     for _ in range(2):
-        bot.handle_button(press("st:-:openvpn:2"))
-        assert "/p/" in api.screen["text"]
-    bot.handle_button(press("st:-:openvpn:2"))
+        for _ in range(2):              # back and forth: the link nobody has used is shown again
+            bot.handle_button(press("st:-:openvpn"))
+            seen.add(re.search(r"/p/\S+", api.screen["text"]).group(0))
+        db.execute("UPDATE share_tokens SET used_at = 1 WHERE used_at IS NULL")
+    assert len(seen) == 2
+    bot.handle_button(press("st:-:openvpn"))
     assert "Слишком много запросов" in api.screen["text"]
     monkeypatch.setattr(relay, "eligible", lambda name: None)
     bot.handle(tg("Status"))
@@ -107,7 +112,7 @@ def test_telegram_bot_makes_no_link_without_a_public_address(client, telegram, m
     assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
     before = db.one("SELECT count(*) AS n FROM share_tokens")["n"]
     bot.handle(tg("/start"))
-    bot.handle_button(press("st:-:openvpn:2"))
+    bot.handle_button(press("st:-:openvpn"))
     assert "адрес сайта" in api.screen["text"] and db.one("SELECT count(*) AS n FROM share_tokens")["n"] == before
 
 
@@ -143,43 +148,94 @@ def test_xray_links_need_xray_on_and_its_panel(client):
     assert client.put("/api/xray/settings", json={"enabled": True}, headers=H).status_code == 400
 
 
-def test_telegram_bot_offers_xray_when_on(client, telegram, xray_on, monkeypatch):
-    """A device in three steps: what it is, the app, the link (with its QR code), then the check."""
+def test_telegram_bot_sets_a_device_up_on_one_screen(client, telegram, xray_on, monkeypatch):
+    """What the device is, then the app, the link, the check and the other ways together."""
     from app import auth, xray
     bot, api = telegram
     assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
     bot.handle(tg("/start"))
     menu = len(api.sent)
-    bot.handle_button(press("pf:android"))                      # Android: OpenVPN first, then its app
-    screen = api.screen
-    assert screen["message_id"] == menu and screen["text"].startswith("Android · OpenVPN · шаг 1 из 3")
-    assert screen["reply_markup"]["inline_keyboard"][0][0]["url"].endswith("id=net.openvpn.openvpn")
-    bot.handle_button(press("alt:android"))
-    assert labels(api.screen) == ["OpenVPN", "Xray", "Назад"]
-    bot.handle_button(press("st:android:xray:1"))
-    assert "Happ" in api.screen["text"] and api.screen["reply_markup"]["inline_keyboard"][0][0]["url"] == "https://www.happ.su/main"
-    bot.handle_button(press("st:android:xray:2"))
+    bot.handle_button(press("pf:android"))                      # Android: OpenVPN first
     screen = api.screen
     url = re.search(r"https://vpn\.example\.test/p/\S+", screen["text"]).group(0)
-    assert "шаг 2 из 3" in screen["text"] and "Показать мою ссылку" in screen["text"] and len(screen["text"]) < 700
+    assert screen["message_id"] == menu and screen["text"].startswith("Android · OpenVPN\n") and "шаг" not in screen["text"]
     keyboard = screen["reply_markup"]["inline_keyboard"]
-    assert keyboard[0][0] == {"text": "Открыть ссылку", "url": url} and keyboard[1][0]["copy_text"] == {"text": url}
-    assert labels(screen)[2:] == ["QR-код", "Дальше", "Другие способы", "Главное меню"]
-    assert db.one("SELECT label FROM share_tokens WHERE token_hash = ?", (auth.token_hash(url.rsplit("/", 1)[1]),))["label"] == "Android"
+    assert keyboard[0][0]["url"].endswith("id=net.openvpn.openvpn") and keyboard[1][0]["url"] == url
+    assert keyboard[2][0]["copy_text"] == {"text": url}
+    assert labels(screen) == ["Скачать OpenVPN Connect", "Открыть ссылку", "Скопировать ссылку", "QR-код", "Проверить подключение",
+                              "Не получается", "Через Xray", "Назад", "Главное меню"]
+    # The title is bold and a tap on the link copies it.
+    assert [e["type"] for e in screen["entities"]] == ["bold", "code"]
+    code = screen["entities"][1]
+    assert screen["text"].encode("utf-16-le")[code["offset"] * 2:(code["offset"] + code["length"]) * 2].decode("utf-16-le") == url
     bot.handle_button(press("qr"))                              # the QR code: a photo of its own, gone in 10 minutes
     photo = api.photos[-1]
     assert photo["protect_content"] is True and photo["files"]["photo"][1].startswith(b"\x89PNG") and api.notes[-1] == "QR-код отправлен"
     assert 1000 + len(api.photos) in [entry[2] for entry in json.loads(db.get_setting("telegram_delete", "[]"))]
-    monkeypatch.setattr(xray, "online", lambda: {"alice": 1})
-    bot.handle_button(press("st:android:xray:3"))
-    assert "Подключено. Xray в сети" in api.screen["text"] and api.notes[-1] == "Подключение есть"
-    monkeypatch.setattr(xray, "online", lambda: {})
-    bot.handle_button(press("st:android:xray:3"))
-    assert "Подключения пока нет" in api.screen["text"] and api.notes[-1] == "Пока не видно"
-    bot.handle_button(press("st:-:xray:2"))
-    assert "/p/" in api.screen["text"]
-    bot.handle_button(press("st:-:relay:2"))                    # a way that is off
+    # Another way and back: the same link, and a download still works.
+    bot.handle_button(press(data_of(screen, "Через Xray")))
+    assert api.screen["text"].startswith("Android · Xray\n") and "/s/" in api.screen["text"]
+    bot.handle_button(press(data_of(api.screen, "Через OpenVPN")))
+    assert url in api.screen["text"] and "<cert>" in client.get(url.removeprefix("https://vpn.example.test") + "/download").text
+    # The check: not yet - a note that stays, over the same screen; connected - the main menu.
+    edits, check = len(api.edits), data_of(api.screen, "Проверить подключение")
+    bot.handle_button(press(check))
+    assert len(api.edits) == edits and api.notes[-1].startswith("Подключения пока не видно") and api.log[-1][1]["show_alert"] is True
+    from app import core
+    live = {**core.collector.snapshot(), "clients": [{"cn": "alice", "proto": "udp"}]}
+    monkeypatch.setattr(core.collector, "snapshot", lambda: live)
+    bot.handle_button(press(check))
+    assert api.screen["text"].startswith("Подключено. OpenVPN в сети: 1.\n\nalice") and "show_alert" not in api.log[-1][1]
+    bot.handle_button(press("pf:linux"))                        # no app to offer: a package and the file
+    assert "NetworkManager" in api.screen["text"] and labels(api.screen)[0] == "Открыть ссылку"
+    bot.handle_button(press("st:-:relay"))                      # a way that is off
     assert "Этот способ сейчас не работает" in api.screen["text"]
+    monkeypatch.setattr(xray, "online", lambda: None)
+    bot.handle_button(press("st:-:xray:3"))
+    assert "сервер Xray не отвечает" in api.notes[-1]
+
+
+def test_telegram_bot_shows_the_xray_key_in_one_tap(client, telegram, xray_on, monkeypatch):
+    from app import relay
+    bot, api = telegram
+    assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
+    bot.handle(tg("/start"))
+    bot.handle_button(press("home"))
+    db.execute("DELETE FROM events WHERE kind = 'xray_link_shown'")
+    before = db.one("SELECT count(*) AS n FROM share_tokens")["n"]
+    key = data_of(api.screen, "Ключ Xray")
+    for _ in range(2):
+        bot.handle_button(press(key))
+    token = db.one("SELECT token FROM xray_links WHERE client_name = 'alice' AND closed_at IS NULL")["token"]
+    url, screen = "https://vpn.example.test/s/" + token, api.screen
+    assert screen["text"].startswith("Ключ Xray\n\n" + url + "\n") and "без локальной сети" in screen["text"] and "одноразовая" not in screen["text"]
+    assert labels(screen) == ["Скачать Happ", "Открыть ссылку", "Скопировать ссылку", "QR-код", "Проверить подключение", "Не получается", "Главное меню"]
+    assert screen["reply_markup"]["inline_keyboard"][1][0]["url"] == url
+    # The client's own link, no one-time one; the event log has it once.
+    assert db.one("SELECT count(*) AS n FROM share_tokens")["n"] == before
+    assert len([e for e in client.get("/api/events").json()["events"] if e["kind"] == "xray_link_shown"]) == 1
+    page = client.get("/s/" + token, headers={"accept": "text/html"})       # the button's page adds it to the app at once
+    assert page.status_code == 200 and f'href="happ://add/{url}"' in page.text
+    photos = len(api.photos)
+    bot._links.clear()                                          # a restart, or an hour later: this link does not expire
+    bot.handle_button(press(data_of(screen, "QR-код")))
+    assert len(api.photos) == photos + 1 and api.notes[-1] == "QR-код отправлен"
+    monkeypatch.setattr(relay, "is_guest", lambda name: True)
+    bot.handle_button(press(key))
+    assert "без локальной сети" not in api.screen["text"]
+
+
+def test_buttons_of_menus_sent_before_5_11_still_work(client, telegram, xray_on):
+    bot, api = telegram
+    assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
+    bot.handle(tg("/start"))
+    for data, title in (("st:android:openvpn:1", "Android · OpenVPN"), ("st:android:xray:2", "Android · Xray"), ("alt:win", "Windows · OpenVPN"),
+                        ("st:-:openvpn:2", "OpenVPN"), ("devices", "alice"), ("dv:openvpn:-", "alice"), ("qr", None)):
+        bot.handle_button(press(data))
+        assert api.notes[-1] != "Кнопка устарела" and (title is None or api.screen["text"].split("\n")[0] == title), data
+    for data in ("pf:-", "pf:tv", "st:android:smoke", "st:tv:xray", "dv:smoke:1"):
+        bot.handle_button(press(data))
+        assert api.notes[-1] == "Кнопка устарела", data
 
 
 def test_xray_rule_sits_after_the_api_rule_and_is_written_once(monkeypatch):

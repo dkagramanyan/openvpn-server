@@ -53,7 +53,7 @@ class ClientRequests:
                                    [[(f"Разрешить {info['limit'] + 1}", f"rq:{rid}:y", "success"), ("Отказать", f"rq:{rid}:n")],
                                     [("Открыть карточку", "nu:" + self.key(name))]])
         self.render(ctx, "Запрос отправлен администратору. Когда он ответит, бот напишет вам." if sent else
-                    "Не получилось отправить запрос: администратор не подключил бота.", [[("Мои устройства", "devices")], [HOME]], "home-note")
+                    "Не получилось отправить запрос: администратор не подключил бота.", [[HOME]], "home-note")
         return "Отправлено" if sent else "Не отправлено"
 
     def message_input(self, ctx: dict, text: str) -> tuple:
@@ -102,11 +102,11 @@ class ClientRequests:
                 self.db.execute("UPDATE telegram_requests SET answered_at = NULL WHERE id = ?", (int(rid),))
                 return f"Не получилось: {exc}"
             self.notify_client(name, f"Администратор добавил место для устройства: теперь их {limit}. "
-                                     "Подключите новое: /start → «+ Устройство».")
+                                     "Подключите новое: /start → «+ Подключить устройство».")
             result = f"Разрешено: у {name} одним местом больше, всего {limit}."
         elif row["kind"] == "place":
-            self.notify_client(name, "Администратор не добавил место. Чтобы подключить новое устройство, удалите старое "
-                                     "в «Мои устройства».")
+            self.notify_client(name, "Администратор не добавил место. Чтобы подключить новое устройство, удалите старое: "
+                                     "/start и нажмите на него.")
             result = "Отказано."
         else:
             result = "Отмечено как прочитанное."

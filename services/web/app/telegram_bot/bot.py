@@ -4,6 +4,7 @@ from __future__ import annotations
 import collections
 import hashlib
 import json
+import re
 import secrets
 import threading
 import time
@@ -40,6 +41,7 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
     configs(name) -> {"used", "limit", "items": [{"kind", "id", "key", "state", "label", "since", "last_seen", "online"}]};
     remove(name, kind, key) -> bool: the client's relay device or Xray key ends (False: it was not there);
     rename(name, kind, key, label) -> bool: a new name for one of them;
+    xray_link(name) -> {"url", "public"}: the client's own Xray link, the same one every time;
     add_client(name, username, guest=False, days=None, limit=None, added_by=None) -> name: a new client,
     or AddRefused;
     admin: the operations of bot admins (see bot_service.BotAdmin): clients(scope), card(name), renew(name, days, actor),
@@ -47,10 +49,11 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
 
     def __init__(self, api: Api | None, db, link: Callable, info: Callable, admin_chat: int | None = None,
                  configs: Callable | None = None, remove: Callable | None = None, add_client: Callable | None = None,
-                 admin=None, rename: Callable | None = None):
+                 admin=None, rename: Callable | None = None, xray_link: Callable | None = None):
         self.api, self.db, self.admin_chat = api, db, admin_chat
         self.link, self.info = link, info
         self.configs, self.remove, self.add_client, self.admin, self.rename = configs, remove, add_client, admin, rename
+        self.xray_link = xray_link
         self.username: str | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -64,6 +67,7 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
         self._wizards: dict[int, dict] = {}         # chat -> an admin's unfinished "add a user"
         self._asks: dict[int, dict] = {}            # chat -> what the bot asked to type (a device's name)
         self._links: dict[int, tuple] = {}          # chat -> (the last link shown, when): for its QR code
+        self._made: dict[tuple, tuple] = {}         # (chat, client, kind, label) -> (its one-time link, when)
         self._full: dict[str, float] = {}           # client -> when its admin was told all its places are taken
         self._confirms: dict[int, tuple] = {}       # owner's chat -> (what to restart, nonce, when asked)
         self._search: dict[int, str] = {}           # admin's chat -> the last search in the users list
@@ -230,13 +234,25 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
             self._stop.wait(exc.retry_after)
             return api.call(method, **params)
 
-    def send(self, chat_id: int, text: str, buttons: list[list] | None = None, protect: bool = False) -> dict:
+    @staticmethod
+    def entities(text: str) -> list[dict]:
+        """How a screen looks: its title is bold, a link of ours is code (a tap copies it). Telegram counts UTF-16 units."""
+        at = lambda i: len(text[:i].encode("utf-16-le")) // 2
+        title, more, _ = text.partition("\n")
+        spans = [("bold", 0, len(title))] if more and len(title) <= 64 and ": " not in title else []
+        spans += [("code", *m.span()) for m in re.finditer(r"https://\S+/[ps]/[\w-]+", text)]
+        return [{"type": kind, "offset": at(i), "length": at(j) - at(i)} for kind, i, j in spans]
+
+    def send(self, chat_id: int, text: str, buttons: list[list] | None = None, protect: bool = False,
+             entities: list[dict] | None = None) -> dict:
         """A plain message (notices, answers in the admin chat), with buttons under it if given."""
         params = {"chat_id": chat_id, "text": text, "link_preview_options": {"is_disabled": True}}
         if buttons:
             params["reply_markup"] = self.inline(buttons)
         if protect:             # no forwarding or saving of a link or password
             params["protect_content"] = True
+        if entities:
+            params["entities"] = entities
         return self.call("sendMessage", **params)
 
     @staticmethod
@@ -247,11 +263,12 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
                                      {"text": b[0], "callback_data": b[1], **({"style": b[2]} if len(b) > 2 else {})}
                                      for b in row] for row in buttons]}
 
-    def edit(self, chat_id: int, message_id: int, text: str, buttons: list[list] | None = None) -> bool:
+    def edit(self, chat_id: int, message_id: int, text: str, buttons: list[list] | None = None,
+             entities: list[dict] | None = None) -> bool:
         """Change a message of the bot in place; without buttons, those under it go. False when
         Telegram refused (the message is gone, or too old); a second identical press is no failure."""
         params = {"chat_id": chat_id, "message_id": message_id, "text": text, "link_preview_options": {"is_disabled": True},
-                  "reply_markup": self.inline(buttons or [])}
+                  "reply_markup": self.inline(buttons or []), **({"entities": entities} if entities else {})}
         try:
             self.call("editMessageText", **params)
             return True
@@ -291,13 +308,13 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
         2.13, a notice to the admin), a typed command, or a screen that cannot be edited gets a new
         screen, sent first, and the old ones go after: deleting first would leave the chat empty for a
         moment. Screens are protected: no forwarding or saving of the links and passwords they show."""
-        old = self.screen(chat)
-        if message_id is not None and old and old["message_id"] == message_id and self.edit(chat, message_id, text, buttons):
+        old, entities = self.screen(chat), self.entities(text)
+        if message_id is not None and old and old["message_id"] == message_id and self.edit(chat, message_id, text, buttons, entities):
             if old and old["message_id"] != message_id:
                 self.drop(chat, old["message_id"])
             self.remember(chat, message_id, view)
             return message_id
-        sent = self.send(chat, text, buttons, protect=True)
+        sent = self.send(chat, text, buttons, protect=True, entities=entities)
         self.remember(chat, sent["message_id"], view)
         # keep: the pressed message is a notice (a request, a new device): it stays as a record.
         for gone in {old["message_id"] if old else None, None if keep else message_id} - {None, sent["message_id"]}:
@@ -591,13 +608,14 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
     # -- button presses --------------------------------------------------------------
     def handle_button(self, query: dict) -> None:
         """A press on a button under a message. Each step edits that one message; the press is answered
-        with a short note, never a new message."""
+        with a note, never a new message: a long one stays until the person closes it."""
         note = "Не получилось. Попробуйте ещё раз через минуту."
         try:
             note = self.press(query)
         finally:
             try:
-                self.call("answerCallbackQuery", callback_query_id=query["id"], **({"text": note} if note else {}))
+                self.call("answerCallbackQuery", callback_query_id=query["id"], **({"text": note} if note else {}),
+                          **({"show_alert": True} if note and len(note) > 64 else {}))
             except ApiError:
                 pass
 
@@ -635,7 +653,7 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
         if verb in ("pf", "alt", "st"):
             return self.press_step(ctx, verb, rest)
         if verb == "qr":
-            return self.press_qr(ctx)
+            return self.press_qr(ctx, rest)
         if verb == "more":
             return self.press_more(ctx)
         if verb == "msg":

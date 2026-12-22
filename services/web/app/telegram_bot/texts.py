@@ -21,7 +21,6 @@ ALIASES = {"/start": "home", "/menu": "home", "/connect": "connect", "/devices":
            "/users": "users"}
 COMMANDS = [{"command": "start", "description": "Меню"},
             {"command": "connect", "description": "Подключить устройство"},
-            {"command": "devices", "description": "Мои устройства"},
             {"command": "help", "description": "Помощь"}]
 KINDS = {"openvpn": "OpenVPN", "relay": "Apple Relay", "xray": "Xray"}
 HOME, BACK = ("Главное меню", "home"), ("Назад", "home")
@@ -34,7 +33,7 @@ DAYS = ((30, "30 дн."), (90, "90 дн."), (365, "1 год"))
 REMOVE_PROFILE = ("Настройки → Основные → VPN и управление устройством (на Mac: Системные настройки → Основные → "
                   "Управление устройством). В списке он называется «… Relay · имя»")
 OLD_PROFILE = f"1. Если на устройстве уже есть старый профиль Relay, удалите его: {REMOVE_PROFILE}.\n"
-# The steps after a link, when the bot does not know the device.
+# The steps under a link. xray: for the one-time link that an admin forwards (KEY_STEPS: the person's own key).
 LINK_STEPS = {
     "openvpn": ("1. Установите приложение OpenVPN Connect.\n"
                 "2. Откройте ссылку на этом же устройстве и нажмите «Открыть в OpenVPN Connect».\n"
@@ -50,37 +49,31 @@ LINK_STEPS = {
              "3. В Happ выберите сервер и подключитесь. Если один не работает, выберите другой.\n\n"
              "INCY и v2RayTun тоже подходят."),
 }
-# Setting up a device (2.15): what it is decides the way to connect; the others stay one tap away.
+# Setting up a device: what it is decides the way to connect; the others stay one tap away.
 PLATFORMS = {"ios": "iPhone / iPad", "android": "Android", "mac": "Mac", "win": "Windows", "linux": "Linux / роутер"}
 PLATFORM_LABELS = {"ios": "iPhone/iPad", "android": "Android", "mac": "Mac", "win": "Windows", "linux": "Linux"}
-APPS = {("openvpn", "ios"): ("OpenVPN Connect", "Открыть App Store", "https://apps.apple.com/app/id590379981"),
-        ("openvpn", "mac"): ("OpenVPN Connect", "Скачать OpenVPN Connect", "https://openvpn.net/client/"),
-        ("openvpn", "android"): ("OpenVPN Connect", "Открыть Google Play",
-                                 "https://play.google.com/store/apps/details?id=net.openvpn.openvpn"),
-        ("openvpn", "win"): ("OpenVPN Connect", "Скачать OpenVPN Connect", "https://openvpn.net/client/"),
-        ("xray", "ios"): ("Happ", "Скачать Happ", "https://www.happ.su/main"),
-        ("xray", "mac"): ("Happ", "Скачать Happ", "https://www.happ.su/main"),
-        ("xray", "android"): ("Happ", "Скачать Happ", "https://www.happ.su/main"),
-        ("xray", "win"): ("Happ", "Скачать Happ", "https://www.happ.su/main"),
-        ("xray", "linux"): ("Happ", "Скачать Happ", "https://www.happ.su/main")}
+# (kind, platform; "-": any other) -> (label, URL) of the app; None: no app to offer.
+APPS = {("openvpn", "ios"): ("Скачать OpenVPN Connect", "https://apps.apple.com/app/id590379981"),
+        ("openvpn", "android"): ("Скачать OpenVPN Connect", "https://play.google.com/store/apps/details?id=net.openvpn.openvpn"),
+        ("openvpn", "linux"): None,
+        ("openvpn", "-"): ("Скачать OpenVPN Connect", "https://openvpn.net/client/"),
+        ("xray", "-"): ("Скачать Happ", "https://www.happ.su/main")}
 ABOUT = {"relay": "встроен в iPhone, iPad и Mac, приложение не нужно. Профиль на одно устройство.",
          "openvpn": "приложение OpenVPN Connect. Один профиль на все ваши устройства.",
          "xray": "приложение Happ, INCY или v2RayTun. Работает, когда OpenVPN не подключается. Несколько серверов по одной ссылке."}
-KEY_STEPS = {
-    "openvpn": ("Откройте ссылку на этом устройстве и нажмите «Открыть в OpenVPN Connect». Затем включите профиль. "
-                "Если приложение не открылось, скачайте на странице файл .ovpn и откройте его в приложении."),
-    "relay": (OLD_PROFILE + "2. Откройте ссылку в Safari. Если она открылась в Telegram, нажмите значок компаса.\n"
-              "3. Нажмите «Установить профиль».\n"
-              "4. В Настройках нажмите вверху «Профиль загружен» и установите его."),
-    "xray": ("Откройте ссылку на этом устройстве, нажмите «Показать мою ссылку», затем «Добавить в Happ». "
-             "В приложении выберите сервер и подключитесь. Если один не работает, выберите другой."),
-}
+KEY_STEPS = ("1. Установите Happ.\n"
+             "2. Нажмите «Открыть ссылку», затем «Добавить в Happ».\n"
+             "3. В Happ выберите сервер и подключитесь. Если один не работает, выберите другой.\n\n"
+             "INCY и v2RayTun тоже подходят. Ссылка одна на все ваши устройства. Она личная, не пересылайте её.")
+LINUX_STEPS = ("1. Установите клиент OpenVPN. На компьютере: пакет openvpn или NetworkManager. На роутере: его клиент OpenVPN.\n"
+               "2. Откройте ссылку, скачайте файл .ovpn и добавьте его в клиент.")
+NO_LAN = "\n\nЧерез Xray открывается только интернет, без локальной сети."
 WHAT = {"relay": "профиль", "xray": "доступ Xray"}
 HELP = {
     "conn": ("Не подключается\n\n1. Проверьте, что VPN включён в приложении. Откройте любой сайт.\n"
              "2. Переключите сеть: Wi-Fi или мобильный интернет.\n"
-             "3. Попробуйте другой способ: Apple Relay на iPhone и Mac, Xray на других устройствах.\n"
-             "4. Если не помогло, перевыпустите профиль или ключ в «Мои устройства»."),
+             "3. Попробуйте другой способ: «+ Подключить устройство», ваше устройство, кнопка «Через …».\n"
+             "4. Если не помогло, нажмите на устройство в главном меню и выберите «Перевыпустить»."),
     "site": ("Не открывается сайт или приложение\n\n1. Выключите и снова включите VPN.\n"
              "2. Попробуйте другой способ подключения.\n"
              "3. Если не открывается только один сайт, напишите администратору его адрес."),
