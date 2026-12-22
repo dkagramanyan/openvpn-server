@@ -664,7 +664,7 @@ them. Each device gets keys of its own.
    | Type | Port | When |
    | --- | --- | --- |
    | VLESS REALITY | 8445 TCP | The usual choice |
-   | VLESS XHTTP | 8446 TCP | The network cuts REALITY over plain TCP |
+   | VLESS XHTTP | 8447 TCP | The network cuts REALITY over plain TCP |
    | Hysteria2 | 8446 UDP | Weak Wi-Fi and mobile networks |
 
    REALITY needs a website to borrow its TLS handshake from. 3x-ui picks the
@@ -698,7 +698,8 @@ page. The keys in it carry the public host of profiles (Settings).
   for another app** in the dialog: one device, the first chosen protocol.
 * The link does not stop a person from copying a key out of an app to another
   device. Each key belongs to one device in the list, so you see its traffic in
-  the panel and can end it.
+  the panel. End it with **Remove** in this UI. A device that you delete or switch
+  off in the panel gets a working key again: to the UI this is lost data.
 * Keys issued before 5.9 keep working. They are listed as single keys.
 * Clients that this UI makes have the comment `openvpn-ui` in 3x-ui. The UI
   leaves alone the clients that you add in the panel yourself.

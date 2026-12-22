@@ -23,7 +23,7 @@ APPS = [("Happ", "happ://add/{url}"), ("INCY", "incy://add/{url}"), ("v2RayTun",
 NOTES = {
     "no_id": "Включите отправку HWID в настройках приложения или установите Happ",
     "closed": "Эта ссылка закрыта. Получите новую в боте или у администратора",
-    "full": "Все места заняты: {used} из {limit}. Удалите старое устройство в боте",
+    "full": "Все места заняты: {used} из {limit}. Удалите старое устройство в боте и получите там новую ссылку",
 }
 
 
@@ -41,12 +41,17 @@ def close(db, name: str) -> None:
 
 def remove(db, name: str, email: str) -> None:
     """Remove a key. A device's key: the link it has adds no device again."""
-    if db.one("SELECT 1 AS x FROM xray_keys WHERE email = ? AND client_name = ? AND hwid IS NOT NULL", (email, name)):
-        close(db, name)
-    xray.remove_key(db, name, email)
+    with xray._lock:                # a device loading its link right now waits, and then finds it closed
+        key = db.one("SELECT hwid FROM xray_keys WHERE email = ? AND client_name = ? AND hwid IS NOT NULL", (email, name))
+        if key:
+            close(db, name)
+            db.execute("DELETE FROM xray_devices WHERE client_name = ? AND hwid = ?", (name, key["hwid"]))
+        xray.remove_key(db, name, email)
 
 
 def find(db, token: str) -> dict | None:
+    if "\x00" in token:             # PostgreSQL refuses it
+        return None
     return db.one("SELECT token, client_name, closed_at FROM xray_links WHERE token = ?", (token,))
 
 
@@ -61,15 +66,19 @@ def _note(text: str, *headers: str) -> tuple[str, dict]:
 
 
 def _device(db, row: dict, hwid: str, label: str) -> str:
-    """The id of the device's key; made now for a new device."""
+    """The id of the device's key; made now for a new device, and for a known one whose key is gone (its
+    certificate had expired, or 3x-ui lost it)."""
     name = row["client_name"]
     with xray._lock:                # an app that asks twice at once is one device
         key = db.one("SELECT email FROM xray_keys WHERE client_name = ? AND hwid = ?", (name, hwid))
         if key:
             return key["email"]
-        if row["closed_at"]:
+        link = find(db, row["token"])       # again: it may have been closed since the request began
+        known = db.one("SELECT 1 AS x FROM xray_devices WHERE client_name = ? AND hwid = ?", (name, hwid))
+        if link is None or (link["closed_at"] and not known):
             raise Closed()
         email = xray.issue(db, name, label or None, hwid)
+        db.execute("INSERT INTO xray_devices (client_name, hwid) VALUES (?, ?) ON CONFLICT DO NOTHING", (name, hwid))
         db.add_event("xray_device_added", name, None, label or email)
         return email
 

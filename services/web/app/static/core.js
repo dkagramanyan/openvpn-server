@@ -160,6 +160,12 @@ async function withToast(promise, okMsg) {
   catch (e) { toast(e.message, 'err'); throw e; }
 }
 
+// Browsers give a page the clipboard on HTTPS and localhost only.
+async function copyText(text, what) {
+  try { await navigator.clipboard.writeText(text); toast(what + ' copied', 'ok'); }
+  catch (_) { toast('Copying needs HTTPS. Select the text instead.', 'err'); }
+}
+
 /* -------------------------------------------------------------- dialogs */
 function dialog({ title, body, buttons, wide }) {
   return new Promise(resolve => {

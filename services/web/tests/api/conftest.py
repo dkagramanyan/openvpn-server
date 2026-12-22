@@ -69,6 +69,7 @@ def xray_on():
     db.set_setting("xray", json.dumps({"enabled": True, "inbound_ids": [1]}))
     yield
     db.execute("DELETE FROM xray_links")
+    db.execute("DELETE FROM xray_devices")
     if old is None:
         db.execute("DELETE FROM settings WHERE key = 'xray'")
     else:
@@ -87,6 +88,7 @@ def bound(client, configured, monkeypatch):
     relay_devices.forget(db, "alice")
     db.execute("DELETE FROM xray_keys")
     db.execute("DELETE FROM xray_links")
+    db.execute("DELETE FROM xray_devices")
     db.execute("UPDATE clients SET config_limit = NULL")
 
 

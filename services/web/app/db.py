@@ -272,6 +272,13 @@ CREATE TABLE IF NOT EXISTS xray_links (
     closed_at   BIGINT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS xray_links_open ON xray_links (client_name) WHERE closed_at IS NULL;
+-- The devices a client's links added (5.9), until each is removed. Kept apart from the key, which
+-- goes when the certificate expires: a device then gets a new key through its closed link too.
+CREATE TABLE IF NOT EXISTS xray_devices (
+    client_name TEXT NOT NULL,
+    hwid        TEXT NOT NULL,
+    PRIMARY KEY (client_name, hwid)
+);
 -- Clients whose 3x-ui keys could not be removed when they were revoked (2.13): removed at the
 -- next check, and never counted for a new client of the name.
 CREATE TABLE IF NOT EXISTS xray_removals (

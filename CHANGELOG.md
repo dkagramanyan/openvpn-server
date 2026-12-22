@@ -3,7 +3,7 @@
 
 ## 5.9.0 - 2026-12-22
 
-Nothing changes in `.env`. The database gets a new table and two columns by
+Nothing changes in `.env`. The database gets two new tables and two columns by
 itself. All images are rebuilt or replaced, so every service restarts once, and
 open connections end.
 
@@ -15,6 +15,10 @@ open connections end.
   a private range (3x-ui blocks those itself). The networks are now blocked
   after the name is looked up as well. The UI adds this at its start, no action is
   needed. It holds for all inbounds of 3x-ui, also those made in the panel by hand.
+* **The block covers IPv6 too.** Until now the UI listed only the IPv4 networks of
+  this host, so a LAN with public IPv6 addresses was open to Xray clients.
+* The web service writes no access log any more: one-time links and Xray links
+  stood in it in full.
 
 **Xray: one link per client**
 
@@ -37,6 +41,7 @@ open connections end.
 
 **Web UI**
 
+* The copy buttons say why they cannot copy when the page is open over plain HTTP.
 * The Relay page fits a phone's screen. **Profile signing** folds its settings
   while signing works.
 

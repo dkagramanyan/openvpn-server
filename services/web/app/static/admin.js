@@ -814,7 +814,7 @@ async function xrayLinkDialog(name, after) {
       } }, 'Single key for another app')));
   try { await load(false); } catch (e) { toast(e.message, 'err'); return; }
   dialog({ title: `Xray link · ${name}`, body: box,
-    buttons: [{ label: 'Copy', onClick: () => { navigator.clipboard.writeText(r.url).then(() => toast('Link copied', 'ok'), () => toast('Copying needs HTTPS. Select the link instead.', 'err')); return false; } }, { label: 'Done', cls: 'primary', value: true }] });
+    buttons: [{ label: 'Copy', onClick: () => { copyText(r.url, 'Link'); return false; } }, { label: 'Done', cls: 'primary', value: true }] });
 }
 function xrayKeyDialog(name, r) {
   const box = h('div', { class: 'code' }, h('img', { src: 'data:image/svg+xml;base64,' + btoa(r.qr_svg), alt: 'QR code of the key' }));
@@ -822,7 +822,7 @@ function xrayKeyDialog(name, r) {
     h('textarea', { class: 'input mono', readonly: true, rows: 5, 'aria-label': 'Xray key', onFocus: e => e.target.select() }, r.link),
     h('div', { class: 'qr' }, box),
     h('p', { class: 'small muted', style: 'margin:0' }, 'For one device, one protocol. Internet only, no LAN.')),
-    buttons: [{ label: 'Copy', onClick: async () => { await navigator.clipboard.writeText(r.link); toast('Key copied', 'ok'); return false; } }, { label: 'Done', cls: 'primary', value: true }] });
+    buttons: [{ label: 'Copy', onClick: () => { copyText(r.link, 'Key'); return false; } }, { label: 'Done', cls: 'primary', value: true }] });
 }
 // The client's Apple relay connections: the open ones, then the saved log with its destinations.
 function relayFlowsCard(name) {
@@ -878,12 +878,11 @@ function rejectionsTable(list, withName) {
 }
 // A one-time link just made: its QR code, what to do with it, the link and the copy buttons.
 function shareResult(r) {
-  const copy = (text, what) => navigator.clipboard.writeText(text).then(() => toast(what + ' copied', 'ok'), () => toast('Copying needs HTTPS. Select the link instead.', 'err'));
   return [h('div', { class: 'qr' }, h('div', { class: 'code' }, h('img', { src: 'data:image/svg+xml;base64,' + btoa(r.qr_svg), alt: 'QR code of the link' })),
     h('div', { class: 'stack', style: 'flex:1;min-width:220px;gap:8px' },
       h('p', { style: 'margin:0' }, `${{ relay: 'Scan with the iPhone or iPad camera. Safari offers the profile.', xray: 'Scan with the phone camera. The page adds the Xray link to the app.', openvpn: 'Scan with the phone camera. OpenVPN Connect imports the profile.' }[r.kind]} Or send the link. Link previews do not use it up. One download, expires ${fmtDateTime(r.expires_at)}.`),
       h('div', { class: 'uri mono muted' }, r.url),
-      h('div', { class: 'row' }, h('button', { class: 'btn sm', onClick: () => copy(r.url, 'Link') }, 'Copy link'), r.import_url ? h('button', { class: 'btn sm', onClick: () => copy(r.import_url, 'Import link') }, 'Copy import link') : null))),
+      h('div', { class: 'row' }, h('button', { class: 'btn sm', onClick: () => copyText(r.url, 'Link') }, 'Copy link'), r.import_url ? h('button', { class: 'btn sm', onClick: () => copyText(r.import_url, 'Import link') }, 'Copy import link') : null))),
     r.public ? '' : warnings(['No website hostname in Settings → Public addresses or OVPN_PROFILE_BASE_URL. The link uses this admin address and works only where it is reachable.'])];
 }
 function shareDialog(name, relayAvailable, xrayAvailable, preset) {

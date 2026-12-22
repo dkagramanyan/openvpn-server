@@ -66,14 +66,15 @@ def bot_link(name: str, kind: str, label: str | None = None) -> dict:
 def bot_configs(name: str) -> dict:
     """The client's relay devices and Xray keys for "Мои устройства", oldest first. key: what the
     bot's buttons carry (64 bytes at most): the device id, or the part of the Xray key after "~".
-    online: connected now (None: unknown); label: the device's name, if it has one."""
+    online: connected now (None: unknown); label: the device's name, if it has one. last_seen: None for
+    Xray, where only the last load of the link is known, which is no connection."""
     relay_on = set(next((c.get("credentials") or [] for c in collector.snapshot().get("relay", []) if c["client"] == name), []))
     xray_on = xray.online_keys() if xray.enabled(db) else None
     items = [{"kind": "relay", "id": d["id"], "key": d["id"], "state": d["state"], "label": d["label"],
               "since": d["enrolled_at"] or d["created_at"], "last_seen": d["last_seen"], "online": "device:" + d["id"] in relay_on}
              for d in relay_devices.listing(db, name) if d["state"] in ("active", "waiting")]
     items += [{"kind": "xray", "id": k["id"], "key": k["id"].partition("~")[2] or "-", "state": "active", "label": k["label"],
-               "since": k["created_at"], "last_seen": k["last_seen"], "online": None if xray_on is None else k["id"] in xray_on}
+               "since": k["created_at"], "last_seen": None, "online": None if xray_on is None else k["id"] in xray_on}
               for k in xray.keys(db, name)]
     items.sort(key=lambda item: item["since"])
     return {"used": configs.used(db, name), "limit": configs.limit(db, name), "items": items}

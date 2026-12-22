@@ -157,7 +157,7 @@ function networkForm(saved, relay, general, shown) {
       group(null, 'Empty fields use the grey value.',
         h('div', { class: 'form cols' },
           field('Domain', domain),
-          field('Website hostname', website, 'One-time links and device enrolment (/p/, /acme/). OVPN_PROFILE_BASE_URL overrides it.')))),
+          field('Website hostname', website, 'One-time links, Xray links and device enrolment (/p/, /s/, /acme/). OVPN_PROFILE_BASE_URL overrides it.')))),
     remote: h('div', { class: 'stack' },
       group(null, 'Empty: the domain from Settings → Public addresses.',
         h('div', { class: 'form cols' },
@@ -414,18 +414,19 @@ function xuiView(el) {
 
 // Xray through 3x-ui: the protocols (inbounds) every client's link holds, and new ones made here.
 const XRAY_PRESETS = [['reality', 'VLESS REALITY', 8445, 'TCP', 'The usual choice. Looks like a visit to a known website.'],
-  ['xhttp', 'VLESS XHTTP', 8446, 'TCP', 'For networks that cut REALITY over plain TCP.'],
+  ['xhttp', 'VLESS XHTTP', 8447, 'TCP', 'For networks that cut REALITY over plain TCP.'],
   ['hysteria2', 'Hysteria2', 8446, 'UDP', 'Fast on weak Wi-Fi and mobile. Uses the relay certificate.']];
 function xrayCard() {
   const body = h('div', { class: 'stack' }, h('div', { class: 'small muted' }, 'Loading…'));
   const udp = i => ['hysteria', 'tuic', 'wireguard'].includes(i.protocol);
-  const load = async () => {
+  // keep: what is set on the page but not saved yet ({ on, boxes: { id: on } }), when a protocol was added.
+  const load = async keep => {
     let info;
     try { info = await api('/api/xray/settings'); } catch (e) { setChildren(body, h('div', { class: 'notice', role: 'alert' }, e.message)); return; }
-    const on = h('input', { type: 'checkbox', checked: info.enabled });
-    const rows = info.inbounds.map(i => ({ i, box: h('input', { type: 'checkbox', checked: info.inbound_ids.includes(i.id) }) }));
-    // The order chosen before stays; new ones go to the end.
-    const chosen = () => info.inbound_ids.filter(id => rows.some(r => r.i.id === id && r.box.checked))
+    const on = h('input', { type: 'checkbox', checked: keep ? keep.on : info.enabled });
+    const rows = info.inbounds.map(i => ({ i, box: h('input', { type: 'checkbox', checked: keep?.boxes[i.id] ?? info.inbound_ids.includes(i.id) }) }));
+    // The order chosen before stays; new ones go to the end. Without an answer of 3x-ui there are no toggles.
+    const chosen = () => info.error ? info.inbound_ids : info.inbound_ids.filter(id => rows.some(r => r.i.id === id && r.box.checked))
       .concat(rows.filter(r => r.box.checked && !info.inbound_ids.includes(r.i.id)).map(r => r.i.id));
     const kind = h('select', { class: 'input' }, XRAY_PRESETS.map(([v, l]) => h('option', { value: v }, l)));
     const port = h('input', { class: 'input', type: 'number', min: 1, max: 65535 }), help = h('div', { class: 'help' });
@@ -434,7 +435,7 @@ function xrayCard() {
     const add = h('button', { class: 'btn', disabled: !!info.error, onClick: async () => {
       if (!port.reportValidity()) return;
       add.disabled = true;
-      try { await withToast(api('/api/xray/protocols', { method: 'POST', body: { kind: kind.value, port: Number(port.value) } }), 'Protocol added'); await load(); }
+      try { await withToast(api('/api/xray/protocols', { method: 'POST', body: { kind: kind.value, port: Number(port.value) } }), 'Protocol added'); await load({ on: on.checked, boxes: Object.fromEntries(rows.map(r => [r.i.id, r.box.checked])) }); }
       catch (_) { add.disabled = false; }
     } }, 'Add');
     setChildren(body,

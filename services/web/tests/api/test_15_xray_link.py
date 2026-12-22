@@ -1,6 +1,7 @@
 """The client's one Xray link (/s/<token>) and the protocols behind it (5.9)."""
 import base64
 import json
+import socket
 import threading
 from urllib.parse import unquote
 
@@ -29,7 +30,7 @@ def three(panel, monkeypatch, tmp_path):
     monkeypatch.setattr(xray, "ensure_rule", lambda tags: False)
     (tmp_path / "fullchain.pem").touch()
     monkeypatch.setattr(xray, "CERT_SEEN", tmp_path / "fullchain.pem")
-    for kind, port in (("xhttp", 8446), ("hysteria2", 8446)):
+    for kind, port in (("xhttp", 8447), ("hysteria2", 8446)):
         xray.add_protocol(db, kind, port, "relay.example.com")
     return panel
 
@@ -70,7 +71,7 @@ def test_every_device_gets_its_own_key_on_every_protocol(client, three):
     assert "phone-0001" not in stored                                # only a hash of the ID is kept
     # Both places are taken: the third device is told so in the app, and gets no key.
     third = load(client, path, "tablet-0003")
-    assert servers(third) == ["Все места заняты: 2 из 2. Удалите старое устройство в боте"]
+    assert servers(third) == ["Все места заняты: 2 из 2. Удалите старое устройство в боте и получите там новую ссылку"]
     assert third.headers["x-hwid-limit"] == "true" and len(three.clients) == 2
     assert load(client, path, "phone-0001").text == first.text       # the others are not disturbed
 
@@ -104,7 +105,7 @@ def test_an_app_without_a_device_id_gets_a_message_and_a_browser_the_page(client
     assert page.headers["content-type"].startswith("text/html") and "happ://add/" in page.text and "vless://" not in page.text
     assert client.get(path, headers={"accept": "text/html", "X-OpenVPN-Portal-Only": "1"}).status_code == 200      # the public website host
     assert not three.clients
-    assert load(client, "/s/nothing", "phone-0001").status_code == 404
+    assert load(client, "/s/nothing", "phone-0001").status_code == load(client, "/s/%00", "phone-0001").status_code == 404
 
 
 def test_no_access_and_no_panel_give_no_list(client, three, monkeypatch):
@@ -190,3 +191,94 @@ def test_protocols_are_made_from_the_page(client, panel, monkeypatch, tmp_path):
     assert rule["outboundTag"] == "blocked" and rule["inboundTag"] == [row["tag"] for row in panel.inbounds]   # no LAN on any of them
     for bad in ({"kind": "trojan", "port": 1}, {"kind": "xhttp", "port": 0}):
         assert client.post("/api/xray/protocols", json=bad, headers=H).status_code == 422
+
+
+@pytest.mark.parametrize("moment", ["before the lock", "after it"])
+def test_a_device_removed_while_it_loads_the_link_stays_out(client, three, monkeypatch, moment):
+    """The removal lands inside the request: before the key is looked up again, or after."""
+    from app import xray, xray_link
+    path = link_path(client)
+    load(client, path, "phone-0001")
+    (email,) = three.clients
+    row = xray_link.find(db, path.removeprefix("/s/"))
+    real, done = xray.key_links, []
+
+    def removing(*args):
+        if not done:
+            done.append(xray_link.remove(db, "alice", email))
+        return real(*args)
+    if moment == "after it":
+        monkeypatch.setattr(xray, "key_links", removing)
+    else:                           # the row was read before the removal, the lock was waited for
+        xray_link.remove(db, "alice", email)
+    text, _ = xray_link.content(db, row, {"x-hwid": "phone-0001"})
+    assert unquote(text).endswith(xray_link.NOTES["closed"]) and not three.clients
+
+
+def test_a_known_device_gets_a_new_key_through_its_closed_link(client, three):
+    """The certificate expired and was renewed: the keys were deleted meanwhile."""
+    from app import xray
+    path = link_path(client)
+    load(client, path, "phone-0001")
+    link_path(client, renew=True)
+    three.clients.clear()
+    xray.sync(db)
+    assert not devices(client)
+    assert len(servers(load(client, path, "phone-0001"))) == 3 and len(three.clients) == 1
+    assert servers(load(client, path, "laptop-0002"))[0].startswith("Эта ссылка закрыта")
+    # Removed in the UI it is known no more.
+    (key,) = devices(client)
+    client.delete(f"/api/clients/alice/xray-keys/{key['id']}", headers=H)
+    assert servers(load(client, path, "phone-0001"))[0].startswith("Эта ссылка закрыта") and not three.clients
+
+
+def test_a_key_made_half_way_takes_no_place(client, three, monkeypatch):
+    from app import xray
+    real = xray.call
+
+    def failing(method, path, **kwargs):
+        answer = real(method, path, **kwargs)
+        if path == "panel/api/clients/add":
+            raise xray.PkiError("3x-ui: one inbound failed")
+        return answer
+    path = link_path(client)
+    with monkeypatch.context() as m:
+        m.setattr(xray, "call", failing)
+        assert load(client, path, "phone-0001").status_code == 503 and len(three.clients) == 1
+    assert len(servers(load(client, path, "phone-0001"))) == 3
+    assert len(three.clients) == len(devices(client)) == 1 and len(xray.keys(db, "alice")) == 1
+
+
+def test_a_link_with_another_public_port_is_kept(client, three, monkeypatch):
+    """An inbound with a Host in 3x-ui: its link has the Host's port."""
+    from app import xray
+    real = xray.call
+    monkeypatch.setattr(xray, "call", lambda method, path, **kwargs: [l.replace(":8445?", ":443?") for l in real(method, path, **kwargs)]
+                        if "/clients/links/" in path else real(method, path, **kwargs))
+    r = load(client, link_path(client), "phone-0001")
+    assert servers(r) == ["VLESS REALITY", "VLESS REALITY XHTTP", "Hysteria2"]
+    assert ":443?" in base64.b64decode(r.text).decode().splitlines()[0]
+
+
+def test_a_port_in_use_is_refused(client, panel):
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        port = taken.getsockname()[1]
+        r = client.post("/api/xray/protocols", json={"kind": "xhttp", "port": port}, headers=H)
+    assert r.status_code == 400 and f"TCP port {port} is already in use" in r.json()["detail"] and len(panel.inbounds) == 1
+    assert client.post("/api/xray/protocols", json={"kind": "xhttp", "port": port}, headers=H).status_code == 200
+
+
+def test_ipv6_networks_of_the_host(monkeypatch):
+    import io
+    from app import xray
+    zero, lan = "0" * 32, "2a00000100020003" + "0" * 16
+    rows = [(lan, "40", zero, "00000001", "eth0"),                                      # the LAN
+            ("2a000001000200030000000000000010", "80", zero, "80200001", "eth0"),       # this host's address
+            (lan, "80", zero, "80100001", "eth0"),                                      # anycast
+            ("fe80" + "0" * 28, "40", zero, "00000001", "eth0"), ("ff" + "0" * 30, "08", zero, "00000001", "eth0"),
+            (zero, "00", "fe80" + "0" * 27 + "1", "00000003", "eth0"), (zero[:-1] + "1", "80", zero, "00000001", "lo")]
+    text = "".join(f"{d} {n} {zero} 00 {hop} 00000100 00000001 00000000 {flags} {dev}\n" for d, n, hop, flags, dev in rows)
+    monkeypatch.setattr(xray, "open", lambda path: io.StringIO(text), raising=False)
+    assert xray._host_networks6() == {"2a00:1:2:3::/64"}

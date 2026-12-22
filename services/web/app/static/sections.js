@@ -70,7 +70,7 @@ function routerCard() {
   const address = h('input', { class: 'input', placeholder: 'root@192.168.1.1', autocomplete: 'off', 'aria-label': 'Router SSH address' });
   const status = h('div', { class: 'stack', style: 'gap:6px' });
   const line = h('div', { class: 'uri mono small', style: 'word-break:break-all' });
-  const copy = () => navigator.clipboard.writeText(line.textContent).then(() => toast('Command copied', 'ok'), () => toast('Copying needs HTTPS. Select the command instead.', 'err'));
+  const copy = () => copyText(line.textContent, 'Command');
   const lineBox = h('div', { class: 'stack', style: 'gap:6px', hidden: true },
     h('span', { class: 'small' }, 'Run once in the router\'s terminal as root. The key can only run the section lookup and replaces this server\'s older key:'),
     line, h('div', null, h('button', { class: 'btn sm', onClick: copy }, 'Copy command')));

@@ -9,6 +9,7 @@ services/xui/start.sh writes the panel's base path and an API token to xui/openv
 """
 from __future__ import annotations
 
+import errno
 import ipaddress
 import json
 import logging
@@ -171,6 +172,19 @@ def _reality() -> dict:
             "settings": {"publicKey": pair["publicKey"], "fingerprint": "chrome", "serverName": "", "spiderX": "/"}}
 
 
+def _check_port(port: int, udp: bool) -> None:
+    """The port is free on this host (this service is on the host network, as Xray is). 3x-ui looks at its
+    own inbounds only, and Xray refuses its whole configuration when one port is taken."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM if udp else socket.SOCK_STREAM) as probe:
+        if not udp:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)     # old connections do not count
+        try:
+            probe.bind(("0.0.0.0", port))
+        except OSError as exc:
+            if exc.errno == errno.EADDRINUSE:
+                raise PkiError(f"{'UDP' if udp else 'TCP'} port {port} is already in use on this server") from None
+
+
 def add_protocol(db, kind: str, port: int, certificate_name: str | None) -> dict:
     """A new inbound in 3x-ui, chosen for the clients too. certificate_name: the relay certificate's name."""
     if kind == "hysteria2":
@@ -189,6 +203,7 @@ def add_protocol(db, kind: str, port: int, certificate_name: str | None) -> dict
         stream = {"network": "tcp", "tcpSettings": {"header": {"type": "none"}}} if kind == "reality" else \
             {"network": "xhttp", "xhttpSettings": {"path": "/" + secrets.token_hex(6), "host": "", "mode": "auto"}}
         stream.update(security="reality", realitySettings=_reality())
+    _check_port(port, udp=kind == "hysteria2")
     name = {"reality": "REALITY", "xhttp": "XHTTP", "hysteria2": "Hysteria2"}[kind]
     made = call("POST", "panel/api/inbounds/add", body={
         "enable": True, "remark": name, "listen": "", "port": port, "protocol": protocol, "total": 0, "expiryTime": 0,
@@ -294,10 +309,14 @@ def key_links(db, name: str, email: str) -> list[tuple[dict, str]]:
     if not host:
         raise PkiError("Set the public host of profiles in Settings first")
     links = call("GET", f"panel/api/clients/links/{urllib.parse.quote(email)}", host=host) or []
-    out = []
+    out, schemes = [], {"hysteria": "hysteria2", "shadowsocks": "ss"}
+    ports = {t["port"] for t in offered}
     for target in offered:
-        scheme = {"hysteria": "hysteria2", "shadowsocks": "ss"}.get(target["protocol"], target["protocol"])
-        out += [(target, l) for l in links if l.startswith(scheme + "://") and _port(l) in (target["port"], None)]
+        own = [l for l in links if l.startswith(schemes.get(target["protocol"], target["protocol"]) + "://")]
+        # An inbound with a Host in 3x-ui has another public port in its link.
+        mine = [l for l in own if _port(l) in (target["port"], None)] or [l for l in own if _port(l) not in ports]
+        links = [l for l in links if l not in mine]
+        out += [(target, l) for l in mine]
     if not out:
         raise PkiError("3x-ui gave no link for this client (does the inbound have a protocol with links?)")
     return out
@@ -335,7 +354,9 @@ def issue(db, name: str, label: str | None = None, hwid: str | None = None) -> s
             client = {**_fields(email, expiry, offered), "limitIp": 0, "totalGB": 0}
             call("POST", "panel/api/clients/add", body={"client": client, "inboundIds": [t["id"] for t in offered]})
         except BaseException:
-            db.execute("DELETE FROM xray_keys WHERE email = ?", (email,))
+            with db.tx() as conn:       # 3x-ui may have made it all the same (on some inbounds, or late): the next check removes it
+                conn.execute("DELETE FROM xray_keys WHERE email = ?", (email,))
+                conn.execute("INSERT INTO xray_removals (client_name) VALUES (?) ON CONFLICT DO NOTHING", (name,))
             raise
     return email
 
@@ -379,6 +400,7 @@ def forget(db, name: str) -> None:
         with db.tx() as conn:
             conn.execute("DELETE FROM xray_keys WHERE client_name = ?", (name,))
             conn.execute("DELETE FROM xray_links WHERE client_name = ?", (name,))
+            conn.execute("DELETE FROM xray_devices WHERE client_name = ?", (name,))
             if conn.execute("SELECT 1 FROM settings WHERE key = 'xray'").fetchone() is None:
                 return          # Xray was never set up: 3x-ui has no key of ours
             conn.execute("INSERT INTO xray_removals (client_name) VALUES (?) ON CONFLICT DO NOTHING", (name,))
@@ -389,8 +411,11 @@ def forget(db, name: str) -> None:
 
 
 # -- the routing rule and the periodic check ------------------------------------------
+NOT_A_NETWORK = 0x80000000 | 0x01000000 | 0x00100000    # flags of an IPv6 route: an own address, a cached one, anycast
+
+
 def host_networks() -> list[str]:
-    """The networks this host reaches directly (LAN, Docker bridges, the VPN subnet), from /proc/net/route."""
+    """The networks this host reaches directly (LAN, Docker bridges, the VPN subnet), IPv4 and IPv6."""
     nets = set()
     try:
         lines = open("/proc/net/route").read().splitlines()[1:]
@@ -403,7 +428,23 @@ def host_networks() -> list[str]:
         dest = socket.inet_ntoa(struct.pack("<L", int(fields[1], 16)))
         mask = socket.inet_ntoa(struct.pack("<L", int(fields[7], 16)))
         nets.add(str(ipaddress.ip_network(f"{dest}/{mask}", strict=False)))
-    return sorted(nets)
+    return sorted(nets | _host_networks6())
+
+
+def _host_networks6() -> set[str]:
+    try:
+        lines = open("/proc/net/ipv6_route").read().splitlines()
+    except OSError:                 # no IPv6 here
+        return set()
+    nets = set()
+    for line in lines:              # network, its length, source, its length, next hop, metric, references, use, flags, interface
+        fields = line.split()
+        if len(fields) < 10 or int(fields[4], 16) or fields[1] == "00" or fields[9] == "lo" or int(fields[8], 16) & NOT_A_NETWORK:
+            continue
+        net = ipaddress.IPv6Network((bytes.fromhex(fields[0]), int(fields[1], 16)), strict=False)
+        if not net.is_link_local and not net.is_multicast:
+            nets.add(str(net))
+    return nets
 
 
 def blocked_networks() -> list[str]:

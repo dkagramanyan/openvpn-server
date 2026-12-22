@@ -30,7 +30,7 @@ def scenario(browser):
     block_save = [False]
     xray = dict(enabled=True, inbound_ids=[2], error=None, inbounds=[
         dict(id=1, title='VLESS REALITY', port=8445, protocol='vless', remark='REALITY', enable=True),
-        dict(id=2, title='VLESS REALITY XHTTP', port=8446, protocol='vless', remark='XHTTP', enable=True)])
+        dict(id=2, title='VLESS REALITY XHTTP', port=8447, protocol='vless', remark='XHTTP', enable=True)])
     xray_sent = []
     debug_puts = []
     def handle(route):
@@ -169,10 +169,10 @@ def scenario(browser):
     page.reload()
     page.get_by_label('Type',exact=True).select_option('hysteria2')
     assert page.get_by_label('Port',exact=True).input_value()=='8446'
+    page.locator('.check-card',has_text='TCP port 8445').click()            # not saved yet: stays through Add
     page.get_by_role('button',name='Add',exact=True).click()
     page.get_by_text('UDP port 8446',exact=False).wait_for()
     assert xray_sent==[{'kind':'hysteria2','port':8446}]
-    page.locator('.check-card',has_text='TCP port 8445').click()
     page.get_by_role('button',name='Save',exact=True).click()
     page.get_by_text('Xray settings saved',exact=False).wait_for()
     assert xray_sent[-1]=={'enabled':True,'inbound_ids':[2,3,1]}         # the order chosen before stays
