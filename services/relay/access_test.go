@@ -50,7 +50,7 @@ func devicePolicy(fx *relayFixture, fingerprints map[string]string, revoked *syn
 
 // A device-bound credential works with its own certificate over the relay's TLS
 // (HTTP/2 and HTTP/3), TCP and UDP, and not without it, with another device's
-// certificate or after revocation (README, One device per profile).
+// certificate or after revocation (docs/guide.md, One device per profile).
 func TestDeviceCredentialOnEachTransport(t *testing.T) {
 	fx := newRelayFixture(t, nil)
 	phone, phoneID := deviceIdentity(t, "phone")
