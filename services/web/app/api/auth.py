@@ -6,11 +6,12 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from .. import __version__, auth, network, xray
+from .. import __version__, auth, xray
 from ..core import COOKIE, db, limiter
 from ..schemas import LoginBody, PasswordBody
 from ..settings import settings
 from ..web import Authed, Csrf, client_ip, cookie_secure, event, portal_only
+from ..xui_proxy import PANEL_COOKIE, end_sessions
 
 router = APIRouter()
 
@@ -43,26 +44,22 @@ def login(body: LoginBody, request: Request, response: Response):
     db.add_event("login", None, row["username"], client_ip(request))
     response.set_cookie(COOKIE, token, max_age=settings.session_ttl, httponly=True, samesite="strict",
                         secure=cookie_secure(request), path="/")
-    return {"username": row["username"], "guest_sub": settings.guest_sub, "role": "admin", "xui_url": xui_url()}
-
-
-def xui_url() -> str | None:
-    """Where the gateway serves the 3x-ui panel (next to this website), for the admin sidebar."""
-    xui = xray.panel(network.get_settings(db)["gateway"])
-    return xui["url"] if xui else None
+    return {"username": row["username"], "guest_sub": settings.guest_sub, "role": "admin", "xui_url": xray.panel()}
 
 
 @router.post("/api/logout", dependencies=[Csrf])
 def logout(request: Request, response: Response):
     auth.delete_session(db, request.cookies.get(COOKIE))
     response.delete_cookie(COOKIE, path="/")
+    if xray.panel():
+        response.delete_cookie(PANEL_COOKIE, path=xray.panel())         # the 3x-ui panel too
     return {"ok": True}
 
 
 @router.get("/api/me")
 def me(user: dict[str, Any] = Authed):
     return {"username": user["username"], "version": __version__, "guest_sub": settings.guest_sub,
-            "role": "admin", "xui_url": xui_url()}
+            "role": "admin", "xui_url": xray.panel()}
 
 
 @router.post("/api/me/password", dependencies=[Csrf])
@@ -72,5 +69,6 @@ def change_password(body: PasswordBody, request: Request, user: dict[str, Any] =
         raise HTTPException(400, "Current password is incorrect")
     db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (auth.hash_password(body.new), user["id"]))
     auth.delete_user_sessions(db, user["id"], keep_token=request.cookies.get(COOKIE))
+    end_sessions()
     event("password_changed", user)
     return {"ok": True}

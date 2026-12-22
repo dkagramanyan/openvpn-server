@@ -23,15 +23,14 @@ def clean():
 
 @pytest.fixture
 def three(panel, monkeypatch, tmp_path):
-    """3x-ui with all three protocols, all chosen."""
+    """3x-ui with all three protocols, all on."""
     from app import xray
     from app.settings import settings
     monkeypatch.setattr(settings, "relay_cert_domain", "relay.example.com")
     monkeypatch.setattr(xray, "ensure_rule", lambda tags: False)
     (tmp_path / "fullchain.pem").touch()
     monkeypatch.setattr(xray, "CERT_SEEN", tmp_path / "fullchain.pem")
-    for kind, port in (("xhttp", 8447), ("hysteria2", 8446)):
-        xray.add_protocol(db, kind, port, "relay.example.com")
+    assert xray.add_missing("relay.example.com") == ["VLESS XHTTP, port 8448", "Hysteria2, port 8446"]
     return panel
 
 
@@ -151,46 +150,59 @@ def test_one_device_asking_twice_at_once_is_one_device(client, three):
     assert len(out) == 4 and len(set(out)) == 1 and len(three.clients) == 1
 
 
-def test_keys_follow_the_chosen_protocols(client, three):
+def test_keys_follow_the_protocols_that_are_on_in_3x_ui(client, three):
     from app import xray
     path = link_path(client)
     load(client, path, "phone-0001")
     (email,) = three.clients
-    saved = client.put("/api/xray/settings", json={"enabled": True, "inbound_ids": [3, 1]}, headers=H)
-    assert saved.status_code == 200 and saved.json()["inbound_ids"] == [3, 1]
-    assert sorted(three.on[email]) == [1, 3]
-    assert servers(load(client, path, "phone-0001")) == ["Hysteria2", "VLESS REALITY"]
-    assert client.put("/api/xray/settings", json={"enabled": True, "inbound_ids": [9]}, headers=H).status_code == 400
-    # One deleted in the panel is left out; settings saved before 5.9 name one.
-    three.inbounds = [row for row in three.inbounds if row["id"] != 3]
-    assert servers(load(client, path, "phone-0001")) == ["VLESS REALITY"]
-    db.set_setting("xray", json.dumps({"enabled": True, "inbound_id": 1}))
-    assert xray.get_settings(db) == {"enabled": True, "inbound_ids": [1]}
+    three.inbounds[1]["enable"] = False
+    three.inbounds.append({"id": 9, "remark": "mine", "port": 1080, "protocol": "mixed", "tag": "in-1080", "enable": True})     # no share links
+    assert servers(load(client, path, "phone-0001")) == ["VLESS REALITY", "Hysteria2"] and sorted(three.on[email]) == [1, 3]
+    three.inbounds[1]["enable"] = True
+    xray.reconcile(db)              # the hourly check does the same for every key
+    assert sorted(three.on[email]) == [1, 2, 3]
+    info = client.get("/api/xray/settings").json()
+    assert [i["title"] for i in info["inbounds"]] == ["VLESS REALITY", "VLESS REALITY XHTTP", "Hysteria2"] and info["missing"] == []
+    for row in three.inbounds:
+        row["enable"] = False
+    refused = client.put("/api/xray/settings", json={"enabled": True}, headers=H)
+    assert refused.status_code == 400 and "no protocol for clients that is on" in refused.json()["detail"] and sorted(three.on[email]) == [1, 2, 3]
+    db.set_setting("xray", json.dumps({"enabled": True, "inbound_id": 1}))         # saved before 5.9
+    assert xray.get_settings(db) == {"enabled": True}
 
 
-def test_protocols_are_made_from_the_page(client, panel, monkeypatch, tmp_path):
+def test_an_empty_3x_ui_gets_ready_made_protocols(client, panel, monkeypatch, tmp_path):
     from app import xray
     from app.settings import settings
     monkeypatch.setattr(settings, "relay_cert_domain", "")
-    refused = client.post("/api/xray/protocols", json={"kind": "hysteria2", "port": 8446}, headers=H)
-    assert refused.status_code == 400 and "RELAY_CERT_DOMAIN" in refused.json()["detail"] and len(panel.inbounds) == 1
-    monkeypatch.setattr(settings, "relay_cert_domain", "relay.example.com")
-    refused = client.post("/api/xray/protocols", json={"kind": "hysteria2", "port": 8446}, headers=H)
-    assert refused.status_code == 400 and "not there yet" in refused.json()["detail"] and len(panel.inbounds) == 1
-    (tmp_path / "fullchain.pem").touch()
     monkeypatch.setattr(xray, "CERT_SEEN", tmp_path / "fullchain.pem")
-    for kind, port in (("xhttp", 8447), ("hysteria2", 8446)):
-        r = client.post("/api/xray/protocols", json={"kind": kind, "port": port}, headers=H)
-        assert r.status_code == 200, r.text
-    assert r.json()["inbound_ids"] == [1, 2, 3]
-    xhttp, hysteria = panel.inbounds[1:]
+    panel.inbounds.clear()
+    db.execute("DELETE FROM settings WHERE key = 'xray'")
+    with socket.socket() as taken:                          # another service has the port: the next one is used
+        taken.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        taken.bind(("127.0.0.1", 8448))
+        taken.listen()
+        assert client.put("/api/xray/settings", json={"enabled": True}, headers=H).json() == {"enabled": True}
+    assert [(row["remark"], row["port"]) for row in panel.inbounds] == [("REALITY", 8445), ("XHTTP", 8449)]
+    info = client.get("/api/xray/settings").json()
+    assert "RELAY_CERT_DOMAIN" in info["note"] and info["missing"] == []
+    monkeypatch.setattr(settings, "relay_cert_domain", "relay.example.com")
+    assert "not there yet" in client.get("/api/xray/settings").json()["note"]
+    (tmp_path / "fullchain.pem").touch()
+    info = client.get("/api/xray/settings").json()
+    assert info["note"] is None and info["missing"] == ["Hysteria2"]
+    assert client.post("/api/xray/protocols", json={}, headers=H).json() == {"added": ["Hysteria2, port 8446"]}
+    _, xhttp, hysteria = panel.inbounds
     reality = xhttp["stream"]["realitySettings"]
     assert reality["serverNames"] == ["site.example"] and reality["privateKey"] == "private"
     assert hysteria["stream"]["tlsSettings"]["certificates"][0]["keyFile"] == "/etc/xui-tls/privkey.pem"
     rule = next(r for r in panel.template["routing"]["rules"] if r.get("ruleTag"))
     assert rule["outboundTag"] == "blocked" and rule["inboundTag"] == [row["tag"] for row in panel.inbounds]   # no LAN on any of them
-    for bad in ({"kind": "trojan", "port": 1}, {"kind": "xhttp", "port": 0}):
-        assert client.post("/api/xray/protocols", json=bad, headers=H).status_code == 422
+    # Off and on again, or one deleted in the panel: nothing is added by itself.
+    del panel.inbounds[0]
+    for on in (False, True):
+        assert client.put("/api/xray/settings", json={"enabled": on}, headers=H).status_code == 200
+    assert len(panel.inbounds) == 2 and client.get("/api/xray/settings").json()["missing"] == ["VLESS REALITY"]
 
 
 @pytest.mark.parametrize("moment", ["before the lock", "after it"])
@@ -260,16 +272,6 @@ def test_a_link_with_another_public_port_is_kept(client, three, monkeypatch):
     assert ":443?" in base64.b64decode(r.text).decode().splitlines()[0]
 
 
-def test_a_port_in_use_is_refused(client, panel):
-    with socket.socket() as taken:
-        taken.bind(("127.0.0.1", 0))
-        taken.listen()
-        port = taken.getsockname()[1]
-        r = client.post("/api/xray/protocols", json={"kind": "xhttp", "port": port}, headers=H)
-    assert r.status_code == 400 and f"TCP port {port} is already in use" in r.json()["detail"] and len(panel.inbounds) == 1
-    assert client.post("/api/xray/protocols", json={"kind": "xhttp", "port": port}, headers=H).status_code == 200
-
-
 def test_ipv6_networks_of_the_host(monkeypatch):
     import io
     from app import xray
@@ -282,3 +284,31 @@ def test_ipv6_networks_of_the_host(monkeypatch):
     text = "".join(f"{d} {n} {zero} 00 {hop} 00000100 00000001 00000000 {flags} {dev}\n" for d, n, hop, flags, dev in rows)
     monkeypatch.setattr(xray, "open", lambda path: io.StringIO(text), raising=False)
     assert xray._host_networks6() == {"2a00:1:2:3::/64"}
+
+
+def test_one_ready_made_protocol_that_fails_does_not_stop_the_others(client, panel, monkeypatch, tmp_path):
+    from app import xray
+    from app.settings import settings
+    monkeypatch.setattr(settings, "relay_cert_domain", "relay.example.com")
+    monkeypatch.setattr(xray, "CERT_SEEN", tmp_path / "fullchain.pem")
+
+    def no_website():
+        raise pki.PkiError("3x-ui found no website for REALITY")
+    monkeypatch.setattr(xray, "_reality", no_website)
+    panel.inbounds.clear()
+    refused = client.post("/api/xray/protocols", json={}, headers=H)            # nothing could be added: the reason
+    assert refused.status_code == 400 and "no website" in refused.json()["detail"]
+    (tmp_path / "fullchain.pem").touch()
+    assert client.post("/api/xray/protocols", json={}, headers=H).json() == {"added": ["Hysteria2, port 8446"]}
+    assert client.get("/api/xray/settings").json()["missing"] == ["VLESS REALITY", "VLESS XHTTP"]
+
+
+def test_a_client_is_suspended_while_all_protocols_are_off(client, three, monkeypatch):
+    from app import xray
+    load(client, link_path(client), "phone-0001")
+    (email,) = three.clients
+    for row in three.inbounds:
+        row["enable"] = False
+    monkeypatch.setattr(pki, "is_suspended", lambda name: True)
+    xray.apply_suspension(db, "alice")
+    assert three.clients[email]["enable"] is False and three.clients[email]["flow"] == "xtls-rprx-vision"

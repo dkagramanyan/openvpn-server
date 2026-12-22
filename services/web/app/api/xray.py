@@ -5,10 +5,10 @@ from typing import Any
 
 from fastapi import APIRouter
 
-from .. import network, xray
+from .. import xray
 from ..core import db
 from ..pki import PkiError
-from ..schemas import XrayBody, XrayProtocolBody
+from ..schemas import XrayBody
 from ..settings import settings
 from ..web import Authed, Csrf, event
 
@@ -17,27 +17,32 @@ router = APIRouter()
 
 @router.get("/api/xray/settings")
 def get_xray_settings(user: dict[str, Any] = Authed):
-    """The saved choice, and what 3x-ui offers (or why it cannot be asked)."""
+    """On or off, and what 3x-ui has for clients (or why it cannot be asked). missing: ready-made
+    protocols it does not have; note: why Hysteria2 is not among those that can be added."""
     try:
-        inbounds, error = [{**row, "title": xray.title(row)} for row in xray.inbounds()], None
+        rows, error = xray.inbounds(), None
     except PkiError as exc:
-        inbounds, error = [], str(exc)
-    xui = xray.panel(network.get_settings(db)["gateway"])
-    return {**xray.get_settings(db), "inbounds": inbounds, "error": error, "panel_url": xui["url"] if xui else None}
+        rows, error = [], str(exc)
+    missing = [] if error else xray.missing(rows)
+    note = xray.no_certificate(settings.relay_cert_domain) if "hysteria2" in missing else None
+    return {**xray.get_settings(db), "error": error, "note": note,
+            "inbounds": [{**row, "title": xray.title(row)} for row in rows if row["protocol"] in xray.SHARED],
+            "missing": [xray.READY_MADE[kind][0] for kind in missing if not (kind == "hysteria2" and note)]}
 
 
 @router.put("/api/xray/settings", dependencies=[Csrf])
 def set_xray_settings(body: XrayBody, user: dict[str, Any] = Authed):
-    saved = xray.save_settings(db, body.enabled, body.inbound_ids)
+    saved = xray.save_settings(db, body.enabled, settings.relay_cert_domain)
     xray.reconcile(db)          # the routing rule now, not in an hour
     event("xray_settings_changed", user, None, "on" if body.enabled else "off")
     return saved
 
 
 @router.post("/api/xray/protocols", dependencies=[Csrf])
-def add_xray_protocol(body: XrayProtocolBody, user: dict[str, Any] = Authed):
-    """A new inbound in 3x-ui with keys and settings made here, given to every client."""
-    saved = xray.add_protocol(db, body.kind, body.port, settings.relay_cert_domain)
+def add_missing_protocols(user: dict[str, Any] = Authed):
+    """The ready-made protocols 3x-ui does not have."""
+    added = xray.add_missing(settings.relay_cert_domain)
     xray.reconcile(db)          # the routing rule first, then the clients' keys
-    event("xray_protocol_added", user, None, f"{body.kind}, port {body.port}")
-    return saved
+    for text in added:
+        event("xray_protocol_added", user, None, text)
+    return {"added": added}

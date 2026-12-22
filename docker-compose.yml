@@ -118,14 +118,14 @@ services:
     container_name: access-xui
     image: ghcr.io/mhsanaei/3x-ui:v3.12.0
     network_mode: host
-    entrypoint: [/bin/sh, /opt/xui-start.sh]
+    entrypoint: [/bin/sh, /opt/xui/start.sh]
     environment:
       XUI_PORT: ${XUI_PORT:-2053}
       XUI_LISTEN: ${XUI_LISTEN:-127.0.0.1}   # panel address: the web UI serves it at its path on the website hostname
       XUI_ENABLE_FAIL2BAN: "false"           # it would write iptables rules into the host
       XUI_SKIP_HSTS: "true"                  # HTTPS is the reverse proxy's; no HSTS for the shared hostname
     volumes:
-      - ./services/xui/start.sh:/opt/xui-start.sh:ro
+      - ./services/xui:/opt/xui:ro
       - { type: bind, source: ./data/xui, target: /etc/x-ui, bind: { create_host_path: false } }
       - xui-tls:/etc/xui-tls:ro              # the relay's certificate, for Hysteria2 (relay-cert keeps it)
     cap_drop: [ALL]

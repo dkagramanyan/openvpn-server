@@ -28,9 +28,9 @@ def scenario(browser):
     network = copy.deepcopy(BASE_NETWORK)
     relay = dict(enabled=True, url='https://example.test:9444', transport='http2')
     block_save = [False]
-    xray = dict(enabled=True, inbound_ids=[2], error=None, inbounds=[
+    xray = dict(enabled=False, error=None, note=None, missing=['Hysteria2'], inbounds=[
         dict(id=1, title='VLESS REALITY', port=8445, protocol='vless', remark='REALITY', enable=True),
-        dict(id=2, title='VLESS REALITY XHTTP', port=8447, protocol='vless', remark='XHTTP', enable=True)])
+        dict(id=2, title='VLESS REALITY XHTTP', port=8448, protocol='vless', remark='XHTTP', enable=False)])
     xray_sent = []
     debug_puts = []
     def handle(route):
@@ -49,7 +49,7 @@ def scenario(browser):
                 xray_sent.append(route.request.post_data_json)
                 if path.endswith('protocols'):
                     xray['inbounds'].append(dict(id=3, title='Hysteria2', port=8446, protocol='hysteria', remark='Hysteria2', enable=True))
-                    xray['inbound_ids'].append(3)
+                    xray['missing'].clear()
                 else:
                     xray.update(xray_sent[-1])
                 route.fulfill(content_type='application/json', body='{}')
@@ -163,19 +163,17 @@ def scenario(browser):
     assert calls.count(('POST','/api/network/discovery'))==detections   # none on this page
     assert page.locator('.nav a.active').inner_text().strip()=='Relay'
     page.screenshot(path=os.path.join(SHOTS,'relay-desktop.png'),full_page=True)
-    # The 3x-ui page: protocols with a toggle each; one that is added is on at once.
+    # The 3x-ui page: one switch for clients, what 3x-ui has, and a missing protocol added.
     page.set_viewport_size({'width':390,'height':844})
     page.goto('http://example.test/#/xui')
     page.reload()
-    page.get_by_label('Type',exact=True).select_option('hysteria2')
-    assert page.get_by_label('Port',exact=True).input_value()=='8446'
-    page.locator('.check-card',has_text='TCP port 8445').click()            # not saved yet: stays through Add
-    page.get_by_role('button',name='Add',exact=True).click()
-    page.get_by_text('UDP port 8446',exact=False).wait_for()
-    assert xray_sent==[{'kind':'hysteria2','port':8446}]
-    page.get_by_role('button',name='Save',exact=True).click()
-    page.get_by_text('Xray settings saved',exact=False).wait_for()
-    assert xray_sent[-1]=={'enabled':True,'inbound_ids':[2,3,1]}         # the order chosen before stays
+    page.get_by_text('No, off in 3x-ui',exact=True).wait_for()
+    page.get_by_role('button',name='Add Hysteria2',exact=True).click()
+    page.get_by_text('8446 UDP',exact=True).wait_for()
+    assert page.get_by_role('button',name='Add Hysteria2',exact=True).count()==0
+    page.get_by_label('Offer Xray to clients',exact=True).check()
+    page.get_by_text('Xray is on for clients',exact=True).wait_for()
+    assert xray_sent==[{},{'enabled':True}] and page.get_by_label('Offer Xray to clients',exact=True).is_checked()
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     page.screenshot(path=os.path.join(SHOTS,'xui-mobile.png'),full_page=True)
     assert not errors,errors

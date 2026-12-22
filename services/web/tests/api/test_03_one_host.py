@@ -175,3 +175,92 @@ def test_the_3x_ui_panel_is_served_at_its_path_through_the_ui(client, monkeypatc
         client.cookies.delete("3x-ui")
         state.unlink(missing_ok=True)
         panel.close()
+
+
+class LoginPanel:
+    """3x-ui's start page, CSRF token and login, as xui_proxy asks them (shapes of 3.12)."""
+    def __init__(self, password):
+        self.password, self.logins = password, []
+
+    def __call__(self, method, url, headers, body):
+        path, sent = url.split("/AbC123xyz/")[1], dict(headers)
+        if path == "csrf-token":
+            return 200, [("Set-Cookie", "3x-ui=anonymous; Path=/AbC123xyz/; HttpOnly")], b'{"success":true,"obj":"csrf"}'
+        if path == "login":
+            assert sent["x-csrf-token"] == "csrf" and sent["cookie"] == "3x-ui=anonymous" and sent["x-forwarded-for"]
+            self.logins.append(json.loads(body))
+            ok = self.logins[-1] == {"username": "admin-x", "password": self.password}
+            return 200, [("Set-Cookie", "3x-ui=signed-in; Path=/AbC123xyz/; HttpOnly")] if ok else [], json.dumps({"success": ok}).encode()
+        if path == "" and "3x-ui=signed-in" in sent.get("cookie", ""):
+            return 307, [("Location", "/AbC123xyz/panel/")], b""
+        return 200, [("Content-Type", "text/html")], b"login page" if path == "" else b"panel page"
+
+
+def test_an_administrator_is_signed_in_to_the_3x_ui_panel(client, monkeypatch):
+    from app import xui_proxy
+    panel = LoginPanel("right")
+    monkeypatch.setattr(xui_proxy, "_forward", panel)
+    monkeypatch.setattr(xui_proxy, "_refused", (None, 0.0))
+    state = TMP / "xui" / "openvpn-ui.json"
+    state.parent.mkdir(exist_ok=True)
+
+    def login(password):
+        state.write_text(json.dumps({"base_path": "/AbC123xyz/", "token": "t", "username": "admin-x", **password}))
+    try:
+        login({"password": "right"})
+        r = client.get("/AbC123xyz/", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/AbC123xyz/panel/" and r.headers["cache-control"] == "no-store"
+        assert "3x-ui=signed-in" in r.headers["set-cookie"] and "anonymous" not in r.headers["set-cookie"]
+        assert client.get("/AbC123xyz/", follow_redirects=False).status_code == 307 and len(panel.logins) == 1      # a session: the panel's own answer
+        client.cookies.delete("3x-ui")
+        # Without a session of this UI: the login page, and no attempt.
+        stranger = TestClient(app)
+        for cookies in ({}, {"ovpn_session": "made-up"}):
+            r = stranger.get("/AbC123xyz/", cookies=cookies)
+            assert r.text == "login page" and "set-cookie" not in r.headers and len(panel.logins) == 1
+        # The login was changed in the panel: one attempt, then the login page (3x-ui blocks an address after a few).
+        panel.password = "changed"
+        for _ in range(3):
+            assert client.get("/AbC123xyz/").text == "login page"
+        assert len(panel.logins) == 2
+        monkeypatch.setattr(xui_proxy, "_refused", (xui_proxy._refused[0], xui_proxy._refused[1] - xui_proxy.REFUSED_WAIT))
+        assert client.get("/AbC123xyz/").text == "login page" and len(panel.logins) == 3        # later once more: it may have been a block
+        login({})                       # two-factor login: start.sh kept none
+        assert client.get("/AbC123xyz/").text == "login page" and len(panel.logins) == 3
+        # Signing out here ends the panel's session in this browser too.
+        other = TestClient(app)
+        out = other.post("/api/logout", headers=H).headers.get_list("set-cookie")
+        assert any(c.startswith('3x-ui=""') and "Path=/AbC123xyz/" in c and "Max-Age=0" in c for c in out)
+    finally:
+        client.cookies.delete("3x-ui") if "3x-ui" in client.cookies else None
+        state.unlink(missing_ok=True)
+
+
+def test_a_new_password_ends_the_sessions_of_the_3x_ui_panel(client, monkeypatch):
+    from app import pki, xray
+    state, sent = TMP / "xui" / "openvpn-ui.json", []
+    state.parent.mkdir(exist_ok=True)
+
+    def call(method, path, body=None, **kwargs):
+        sent.append((path, body))
+        if body["oldPassword"] == "changed in the panel":
+            raise pki.PkiError("3x-ui: wrong password")
+
+    def change():
+        assert client.post("/api/me/password", json={"current": "test-password", "new": "test-password"}, headers=H).status_code == 200
+        return json.loads(state.read_text())
+    monkeypatch.setattr(xray, "call", call)
+    try:
+        kept = {"base_path": "/AbC123xyz/", "token": "t", "username": "admin-x"}
+        state.write_text(json.dumps({**kept, "password": "old"}))
+        new = change()
+        assert {k: v for k, v in new.items() if k != "password"} == kept and len(new["password"]) == 24
+        assert sent == [("panel/api/setting/updateUser", {"oldUsername": "admin-x", "oldPassword": "old", "newUsername": "admin-x", "newPassword": new["password"]})]
+        assert state.stat().st_mode & 0o777 == 0o600 and not state.with_suffix(".tmp").exists()
+        # A login that is not ours to change: the password of this UI changes all the same.
+        for password in ("changed in the panel", ""):
+            state.write_text(json.dumps({**kept, "password": password}))
+            assert change()["password"] == password
+        assert len(sent) == 2
+    finally:
+        state.unlink(missing_ok=True)

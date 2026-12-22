@@ -1,11 +1,11 @@
 """Xray through 3x-ui (the xui service): one 3x-ui client per issued key, on every inbound
-(protocol) chosen on the 3x-ui page. A device gets its key through the client's link
+(protocol) that is on in 3x-ui, where the protocols are configured. A device gets its key through the client's link
 (xray_link.py); a single key is for apps that cannot use the link. The email of a key starts with
 the client name and its comment is MARK, so clients made in the 3x-ui panel by hand are never
 touched. Xray gives internet access only: a routing rule of ours sends private ranges and the
 networks of this host to "blocked", for guests and everyone else.
 
-services/xui/start.sh writes the panel's base path and an API token to xui/openvpn-ui.json.
+services/xui/start.sh writes the panel's base path, its login and an API token to xui/openvpn-ui.json.
 """
 from __future__ import annotations
 
@@ -45,23 +45,16 @@ _lock = threading.RLock()
 
 
 def get_settings(db) -> dict:
-    saved = json.loads(db.get_setting("xray", "{}"))
-    ids = saved.get("inbound_ids")
-    if ids is None:                 # saved before 5.9: one inbound
-        ids = [saved["inbound_id"]] if saved.get("inbound_id") else []
-    return {"enabled": bool(saved.get("enabled")), "inbound_ids": ids}
+    return {"enabled": bool(json.loads(db.get_setting("xray", "{}")).get("enabled"))}
 
 
-def save_settings(db, enabled: bool, inbound_ids: list[int]) -> dict:
-    ids = list(dict.fromkeys(inbound_ids))
+def save_settings(db, enabled: bool, certificate_name: str | None = None) -> dict:
+    """On for the first time, with nothing in 3x-ui yet: the ready-made protocols are added."""
     if enabled:
-        if not ids:
-            raise PkiError("Choose at least one protocol")
-        known = {row["id"] for row in inbounds()}       # they exist, and the panel answers
-        missing = [i for i in ids if i not in known]
-        if missing:
-            raise PkiError(f"3x-ui has no inbound {missing[0]}")
-    db.set_setting("xray", json.dumps({"enabled": enabled, "inbound_ids": ids}))
+        if not any(row["protocol"] in SHARED for row in inbounds()):
+            add_missing(certificate_name)
+        targets()                   # one is on, and the panel answers
+    db.set_setting("xray", json.dumps({"enabled": enabled}))
     return get_settings(db)
 
 
@@ -78,14 +71,12 @@ def _state() -> dict:
     return state
 
 
-def panel(gateway: dict) -> dict | None:
-    """{"path", "url"} of the 3x-ui panel, or None before 3x-ui has started. The UI serves it at
-    its base path on the website hostname (xui_proxy.py, trusted networks only)."""
+def panel() -> str | None:
+    """The path of the 3x-ui panel on this website (xui_proxy.py), or None before 3x-ui has started."""
     try:
-        base = _state()["base_path"]
+        return _state()["base_path"]
     except PkiError:
         return None
-    return {"path": base, "url": f"https://{gateway['openvpn_host']}{base}" if gateway.get("openvpn_host") else None}
 
 
 def call(method: str, path: str, body: dict | None = None, form: dict | None = None, host: str | None = None):
@@ -124,12 +115,15 @@ def inbounds() -> list[dict]:
             for row in call("GET", "panel/api/inbounds/options") or []]
 
 
-def targets(config: dict) -> list[dict]:
-    """The chosen inbounds that 3x-ui still has, in the order they were chosen."""
-    rows = {row["id"]: row for row in inbounds()}
-    found = [rows[i] for i in config["inbound_ids"] if i in rows]
+# The protocols of 3x-ui that a client can have a key and a share link for.
+SHARED = ("vless", "vmess", "trojan", "shadowsocks", "hysteria")
+
+
+def targets() -> list[dict]:
+    """What clients get: every such inbound that is on in 3x-ui, in its order."""
+    found = [row for row in inbounds() if row["enable"] and row["protocol"] in SHARED]
     if not found:
-        raise PkiError("3x-ui has none of the chosen protocols (3x-ui → Settings)")
+        raise PkiError("3x-ui has no protocol for clients that is on")
     return found
 
 
@@ -154,7 +148,7 @@ def managed_clients() -> dict[str, dict]:
 
 
 # -- protocols made here ---------------------------------------------------------------
-# What the 3x-ui page can add without the panel. REALITY borrows the TLS handshake of a real website;
+# Ready-made protocols with random keys, a start for an empty 3x-ui. REALITY borrows the TLS handshake of a real website;
 # Hysteria2 needs a certificate of our own: the relay's, which relay-cert copies to CERT_DIR.
 CERT_DIR = "/etc/xui-tls"           # in the xui container (docker-compose.yml)
 CERT_SEEN = Path("/xui-tls/fullchain.pem")      # the same volume in this one
@@ -172,26 +166,66 @@ def _reality() -> dict:
             "settings": {"publicKey": pair["publicKey"], "fingerprint": "chrome", "serverName": "", "spiderX": "/"}}
 
 
-def _check_port(port: int, udp: bool) -> None:
-    """The port is free on this host (this service is on the host network, as Xray is). 3x-ui looks at its
-    own inbounds only, and Xray refuses its whole configuration when one port is taken."""
+READY_MADE = {"reality": ("VLESS REALITY", 8445), "xhttp": ("VLESS XHTTP", 8448), "hysteria2": ("Hysteria2", 8446)}   # the first port tried
+OWN_PORTS = {8446, 8447}            # TCP: the relay's status listener and relay-policy, also while they are down
+
+
+def _port_free(port: int, udp: bool) -> bool:
+    """On this host (this service is on the host network, as Xray is). 3x-ui looks at its own
+    inbounds only, and Xray refuses its whole configuration when one port is taken."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM if udp else socket.SOCK_STREAM) as probe:
         if not udp:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)     # old connections do not count
         try:
             probe.bind(("0.0.0.0", port))
         except OSError as exc:
-            if exc.errno == errno.EADDRINUSE:
-                raise PkiError(f"{'UDP' if udp else 'TCP'} port {port} is already in use on this server") from None
+            return exc.errno != errno.EADDRINUSE
+    return True
 
 
-def add_protocol(db, kind: str, port: int, certificate_name: str | None) -> dict:
-    """A new inbound in 3x-ui, chosen for the clients too. certificate_name: the relay certificate's name."""
+def missing(rows: list[dict]) -> list[str]:
+    """The ready-made protocols that 3x-ui has no inbound like."""
+    have = {"hysteria2" if r["protocol"] == "hysteria" else "xhttp" if r.get("network") == "xhttp" else
+            "reality" if r.get("security") == "reality" else "" for r in rows if r["protocol"] in ("vless", "hysteria")}
+    return [kind for kind in READY_MADE if kind not in have]
+
+
+def no_certificate(certificate_name: str | None) -> str | None:
+    """Why Hysteria2 cannot be added, or None. certificate_name: the relay certificate's name."""
+    if not certificate_name:
+        return "Hysteria2 uses the relay's certificate: set RELAY_CERT_DOMAIN and ACME_EMAIL in .env first"
+    if not CERT_SEEN.exists():      # Xray does not start at all without the file: every protocol would be down
+        return "Hysteria2 uses the relay's certificate, which is not there yet: docker compose logs relay-cert"
+    return None
+
+
+def add_missing(certificate_name: str | None) -> list[str]:
+    """Add the ready-made protocols 3x-ui does not have, each on a free port: what was added."""
+    with _lock:
+        rows, added, failed = inbounds(), [], None
+        for kind in missing(rows):
+            if kind == "hysteria2" and no_certificate(certificate_name):
+                continue
+            udp, first = kind == "hysteria2", READY_MADE[kind][1]
+            taken = {row["port"] for row in rows} | (set() if udp else OWN_PORTS)
+            port = next((p for p in range(first, first + 50) if p not in taken and _port_free(p, udp)), None)
+            if port is None:
+                raise PkiError(f"No free port from {first} for {READY_MADE[kind][0]}")
+            try:
+                _add(kind, port, certificate_name)
+            except PkiError as exc:         # no website for REALITY says nothing about Hysteria2
+                log.warning("xray: %s not added: %s", READY_MADE[kind][0], exc)
+                failed = exc
+                continue
+            rows.append({"port": port})
+            added.append(f"{READY_MADE[kind][0]}, port {port}")
+    if failed and not added:
+        raise failed
+    return added
+
+
+def _add(kind: str, port: int, certificate_name: str | None) -> None:
     if kind == "hysteria2":
-        if not certificate_name:
-            raise PkiError("Hysteria2 uses the relay's certificate: set RELAY_CERT_DOMAIN and ACME_EMAIL in .env first")
-        if not CERT_SEEN.exists():      # Xray does not start at all without the file: every protocol would be down
-            raise PkiError("The relay's certificate is not there yet: docker compose logs relay-cert")
         protocol, inbound_settings = "hysteria", {"version": 2, "clients": []}
         stream = {"network": "hysteria", "security": "tls", "hysteriaSettings": {"version": 2, "auth": "", "udpIdleTimeout": 60},
                   "tlsSettings": {"serverName": certificate_name, "alpn": ["h3"], "minVersion": "1.3", "maxVersion": "1.3",
@@ -203,14 +237,10 @@ def add_protocol(db, kind: str, port: int, certificate_name: str | None) -> dict
         stream = {"network": "tcp", "tcpSettings": {"header": {"type": "none"}}} if kind == "reality" else \
             {"network": "xhttp", "xhttpSettings": {"path": "/" + secrets.token_hex(6), "host": "", "mode": "auto"}}
         stream.update(security="reality", realitySettings=_reality())
-    _check_port(port, udp=kind == "hysteria2")
     name = {"reality": "REALITY", "xhttp": "XHTTP", "hysteria2": "Hysteria2"}[kind]
-    made = call("POST", "panel/api/inbounds/add", body={
+    call("POST", "panel/api/inbounds/add", body={
         "enable": True, "remark": name, "listen": "", "port": port, "protocol": protocol, "total": 0, "expiryTime": 0,
         "settings": json.dumps(inbound_settings), "streamSettings": json.dumps(stream), "sniffing": json.dumps(SNIFFING)})
-    config = get_settings(db)
-    db.set_setting("xray", json.dumps({**config, "inbound_ids": config["inbound_ids"] + [made["id"]]}))
-    return get_settings(db)
 
 
 # -- keys ---------------------------------------------------------------------------
@@ -239,7 +269,7 @@ def _update(email: str, expiry_ms: int, offered: list[dict]) -> None:
 
 
 def _follow(client: dict, expiry_ms: int, offered: list[dict]) -> None:
-    """The key is on the chosen inbounds and no others, with the client's end date and suspension."""
+    """The key is on the inbounds that are on and no others, with the client's end date and suspension."""
     path = f"panel/api/clients/{urllib.parse.quote(client['email'])}"
     want, have = [t["id"] for t in offered], client.get("inboundIds") or []
     missing, extra = [i for i in want if i not in have], [i for i in have if i not in want]
@@ -252,14 +282,13 @@ def _follow(client: dict, expiry_ms: int, offered: list[dict]) -> None:
 
 
 def _target(db, name: str) -> tuple[list[dict], int]:
-    """(the chosen inbounds, the end of the client's certificate in ms)."""
-    config = get_settings(db)
-    if not config["enabled"]:
+    """(the inbounds that are on, the end of the client's certificate in ms)."""
+    if not enabled(db):
         raise PkiError("Xray is off (3x-ui → Settings)")
     cert = relay.eligible(name)
     if not cert:
         raise PkiError("Xray access requires a valid client certificate")
-    return targets(config), int(cert["not_after"]) * 1000
+    return targets(), int(cert["not_after"]) * 1000
 
 
 def _drop_forgotten(db, managed: dict[str, dict]) -> None:
@@ -299,7 +328,7 @@ def keys(db, name: str) -> list[dict]:
 
 
 def key_links(db, name: str, email: str) -> list[tuple[dict, str]]:
-    """[(inbound, share link)] of one key, a link per chosen protocol, with the public host in it."""
+    """[(inbound, share link)] of one key, a link per protocol, with the public host in it."""
     offered, expiry = _target(db, name)
     existing = managed_clients().get(email)
     if existing is None:
@@ -331,7 +360,7 @@ def _port(link: str) -> int | None:
 
 
 def key_link(db, name: str, email: str) -> str:
-    """The share link (vless://… etc.) of a single key: the first chosen protocol."""
+    """The share link (vless://… etc.) of a single key: the first protocol."""
     if owner(email) != name or not db.one("SELECT 1 AS x FROM xray_keys WHERE email = ? AND client_name = ?", (email, name)):
         raise PkiError("No such Xray key")
     return key_links(db, name, email)[0][1]
@@ -375,7 +404,7 @@ def apply_suspension(db, name: str) -> None:
     """Switch the client's keys off (suspended) or on again now; the hourly check repeats it."""
     if not enabled(db):
         return
-    offered = targets(get_settings(db))
+    offered = [row for row in inbounds() if row["protocol"] in SHARED]      # also while all are off in 3x-ui
     with _lock:
         managed = managed_clients()
         for email in [k["id"] for k in keys(db, name)]:
@@ -621,16 +650,15 @@ class OnlineWatcher(threading.Thread):
 def reconcile(db) -> None:
     """Every hour and after settings change: the rule is in place, and clients whose certificate
     ended lose their Xray access; renewed ones get the new end date."""
-    config = get_settings(db)
     if db.one("SELECT 1 AS x FROM xray_removals LIMIT 1"):
         try:
             sync(db)        # keys of revoked clients go first, also while Xray is off
         except PkiError as exc:
             log.warning("xray: keys of revoked clients not removed yet: %s", exc)
-    if not config["enabled"]:
+    if not enabled(db):
         return
     try:
-        offered = targets(config)
+        offered = targets()
         ensure_rule([t["tag"] for t in offered])        # before any key is on them
         with _lock:
             managed = managed_clients()

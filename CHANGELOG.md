@@ -1,6 +1,27 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 5.10.0 - 2026-12-23
+
+Nothing changes in `.env` or the database. The web image is rebuilt, and the web
+UI and 3x-ui restart once. OpenVPN and the relay keep running.
+
+* **Signed in here, signed in to 3x-ui.** The button **Open the 3x-ui panel ↗** opens the
+  panel without its login page. Signing out of this UI ends both. Changing the password of
+  this UI ends all open panel sessions: the panel gets a new random password then.
+  The panel still answers only the trusted networks.
+* **The panel gets a new password, once**, at the first start of this version: the
+  old one was never stored. `sudo docker compose logs xui` shows it. The user name
+  stays. A panel with two-factor login is left alone and keeps asking.
+* **Ready-made protocols.** Turning on *Offer Xray to clients* with an empty 3x-ui
+  adds VLESS REALITY, VLESS XHTTP and Hysteria2 with random keys, each on a free
+  port. Protocols you have stay as they are. XHTTP starts at port 8448: the 8447 of
+  5.9.0 belongs to `relay-policy`.
+* **Protocols are configured in 3x-ui only.** The 3x-ui page keeps the switch, a
+  list of the protocols with the ports to forward, and the log. **Clients get every
+  protocol that is on in 3x-ui**, so switch off there what you do not want to
+  give. Until now the page had a toggle for each.
+
 ## 5.9.0 - 2026-12-22
 
 Nothing changes in `.env`. The database gets two new tables and two columns by

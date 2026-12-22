@@ -406,55 +406,42 @@ function appearanceCard() {
 // The 3x-ui page: the Xray settings and the panel log. The panel opens in a new tab.
 function xuiView(el) {
   el.append(topbar('3x-ui', 'Xray for clients',
-    state.user.xui_url ? h('a', { class: 'btn', href: state.user.xui_url, target: '_blank', rel: 'noopener', title: 'Trusted networks only' }, 'Open the 3x-ui panel ↗') : null),
+    state.user.xui_url ? h('a', { class: 'btn', href: state.user.xui_url, target: '_blank', rel: 'noopener', title: 'Signs you in. Trusted networks only.' }, 'Open the 3x-ui panel ↗') : null),
     h('div', { class: 'stack' }, card('Settings', xrayCard()),
       logsCard([{ label: '3x-ui', source: 'xui' }], 'The 3x-ui panel log, with the warnings and errors of Xray. The Xray access log is off. Times are when this service read the lines.')));
   return null;
 }
 
-// Xray through 3x-ui: the protocols (inbounds) every client's link holds, and new ones made here.
-const XRAY_PRESETS = [['reality', 'VLESS REALITY', 8445, 'TCP', 'The usual choice. Looks like a visit to a known website.'],
-  ['xhttp', 'VLESS XHTTP', 8447, 'TCP', 'For networks that cut REALITY over plain TCP.'],
-  ['hysteria2', 'Hysteria2', 8446, 'UDP', 'Fast on weak Wi-Fi and mobile. Uses the relay certificate.']];
+// Xray through 3x-ui: on or off for clients, and what 3x-ui has. The protocols are configured there.
 function xrayCard() {
   const body = h('div', { class: 'stack' }, h('div', { class: 'small muted' }, 'Loading…'));
   const udp = i => ['hysteria', 'tuic', 'wireguard'].includes(i.protocol);
-  // keep: what is set on the page but not saved yet ({ on, boxes: { id: on } }), when a protocol was added.
-  const load = async keep => {
+  const load = async () => {
     let info;
     try { info = await api('/api/xray/settings'); } catch (e) { setChildren(body, h('div', { class: 'notice', role: 'alert' }, e.message)); return; }
-    const on = h('input', { type: 'checkbox', checked: keep ? keep.on : info.enabled });
-    const rows = info.inbounds.map(i => ({ i, box: h('input', { type: 'checkbox', checked: keep?.boxes[i.id] ?? info.inbound_ids.includes(i.id) }) }));
-    // The order chosen before stays; new ones go to the end. Without an answer of 3x-ui there are no toggles.
-    const chosen = () => info.error ? info.inbound_ids : info.inbound_ids.filter(id => rows.some(r => r.i.id === id && r.box.checked))
-      .concat(rows.filter(r => r.box.checked && !info.inbound_ids.includes(r.i.id)).map(r => r.i.id));
-    const kind = h('select', { class: 'input' }, XRAY_PRESETS.map(([v, l]) => h('option', { value: v }, l)));
-    const port = h('input', { class: 'input', type: 'number', min: 1, max: 65535 }), help = h('div', { class: 'help' });
-    const preset = () => { const p = XRAY_PRESETS.find(x => x[0] === kind.value); port.value = p[2]; help.textContent = `${p[4]} Forward this port (${p[3]}) on the router.`; };
-    kind.addEventListener('change', preset); preset();
-    const add = h('button', { class: 'btn', disabled: !!info.error, onClick: async () => {
-      if (!port.reportValidity()) return;
-      add.disabled = true;
-      try { await withToast(api('/api/xray/protocols', { method: 'POST', body: { kind: kind.value, port: Number(port.value) } }), 'Protocol added'); await load({ on: on.checked, boxes: Object.fromEntries(rows.map(r => [r.i.id, r.box.checked])) }); }
-      catch (_) { add.disabled = false; }
-    } }, 'Add');
+    // One click, one request. The first time it makes the protocols, which takes some seconds.
+    const send = async (control, request, done) => {
+      control.disabled = true;
+      try { await withToast(request, done); } catch (_) {}
+      await load();
+    };
+    const on = h('input', { type: 'checkbox', checked: info.enabled, onChange: () =>
+      send(on, api('/api/xray/settings', { method: 'PUT', body: { enabled: on.checked } }), on.checked ? 'Xray is on for clients' : 'Xray is off for clients') });
+    const add = info.missing.length ? h('button', { class: 'btn sm', onClick: () => send(add, api('/api/xray/protocols', { method: 'POST', body: {} }), 'Added') }, 'Add ' + info.missing.join(', ')) : null;
     setChildren(body,
       info.error ? h('div', { class: 'notice', role: 'alert' }, info.error) : null,
       h('label', { class: 'check' }, on, 'Offer Xray to clients'),
-      h('p', { class: 'small muted', style: 'margin:0' }, 'Each client has one link for Happ, INCY or v2RayTun. It holds the protocols below. Xray gives internet only: private ranges and this server’s networks are blocked.'),
-      h('div', { class: 'field' }, h('span', { class: 'label' }, 'Protocols'),
-        rows.length ? h('div', { class: 'check-list' }, rows.map(({ i, box }) => h('label', { class: 'check-card' }, box, h('span', null, h('b', null, i.title),
-          h('span', { class: 'small muted' }, `${udp(i) ? 'UDP' : 'TCP'} port ${i.port}${i.remark && !i.title.includes(i.remark) ? ' · ' + i.remark : ''}${i.enable === false ? ' · off in 3x-ui' : ''}`)))))
-          : h('div', { class: 'small muted' }, 'None yet. Add one below.')),
-      h('div', { class: 'row' }, h('button', { class: 'btn primary', onClick: async () => {
-        try {
-          await withToast(api('/api/xray/settings', { method: 'PUT', body: { enabled: on.checked, inbound_ids: chosen() } }), 'Xray settings saved');
-          await load();
-        } catch (_) {}
-      } }, 'Save')),
-      h('div', { class: 'field' }, h('span', { class: 'label' }, 'Add a protocol'),
-        h('div', { class: 'row', style: 'align-items:flex-end' }, field('Type', kind), field('Port', port), add), help),
-      h('p', { class: 'small muted', style: 'margin:0' }, 'Panel login: printed once in docker compose logs xui. Address: XUI_LISTEN, port XUI_PORT.'));
+      h('p', { class: 'small muted', style: 'margin:0' }, 'Each client has one link for Happ, INCY or v2RayTun with every protocol that is on in 3x-ui. Xray gives internet only: private ranges and this server’s networks are blocked.'),
+      info.error ? null : h('div', { class: 'field' }, h('span', { class: 'label' }, 'Protocols in 3x-ui'),
+        info.inbounds.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'tbl' },
+          h('thead', null, h('tr', null, h('th', null, 'Protocol'), h('th', null, 'Port to forward on the router'), h('th', null, 'Clients get it'))),
+          h('tbody', null, info.inbounds.map(i => h('tr', null,
+            h('td', null, i.title, i.remark && !i.title.includes(i.remark) ? h('span', { class: 'muted' }, ' · ' + i.remark) : null),
+            h('td', null, `${i.port} ${udp(i) ? 'UDP' : 'TCP'}`), h('td', null, i.enable ? 'Yes' : h('span', { class: 'muted' }, 'No, off in 3x-ui')))))))
+          : h('div', { class: 'small muted' }, info.enabled ? 'None yet.' : 'None yet. The switch above adds them with random keys.')),
+      (info.enabled || info.inbounds.length) && add ? h('div', null, add) : null,
+      info.note ? h('p', { class: 'small muted', style: 'margin:0' }, info.note) : null,
+      h('p', { class: 'small muted', style: 'margin:0' }, 'Change, add or switch off protocols in the 3x-ui panel. Apps follow within 6 hours, or at once when the person updates the link in the app.'));
   };
   load();
   return body;

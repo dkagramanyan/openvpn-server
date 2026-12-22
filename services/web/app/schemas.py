@@ -71,12 +71,6 @@ class TelegramSettingsBody(BaseModel):
 
 class XrayBody(BaseModel):
     enabled: bool
-    inbound_ids: list[int] = Field(default=[], max_length=20)
-
-
-class XrayProtocolBody(BaseModel):
-    kind: Literal["reality", "xhttp", "hysteria2"]
-    port: int = Field(ge=1, le=65535)
 
 
 class XrayLinkBody(BaseModel):

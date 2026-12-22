@@ -1,5 +1,5 @@
 """The client's one Xray link (/s/<token>): Happ, INCY or v2RayTun adds it once and loads it again every
-few hours. Each device that adds it gets a key of its own on every chosen protocol, and takes one of the
+few hours. Each device that adds it gets a key of its own on every protocol, and takes one of the
 client's configs, so removing a device ends that device only.
 
 A device is told apart by the X-HWID header these apps send; its hash is stored. Removing a device

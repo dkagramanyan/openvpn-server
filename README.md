@@ -647,35 +647,46 @@ records the keys already in use (and all existing Xray keys) without events.
 The `xui` service runs [3x-ui](https://github.com/MHSanaei/3x-ui) (Xray with
 a panel) next to OpenVPN and the relay. It is for networks that block
 OpenVPN. Every client has **one link** for Happ, INCY or v2RayTun. The app shows
-all protocols (inbounds) that you choose, and the person can switch between
+all protocols (inbounds) that are on in 3x-ui, and the person can switch between
 them. Each device gets keys of its own.
 
-1. Run `sudo docker compose up -d xui`, then `sudo docker compose logs xui`.
-   The first start prints the panel login and its random path once. The web
-   UI serves the panel to the trusted networks at
-   `https://<website hostname>/<panel path>/` (WebSockets included), and as
-   **Open the 3x-ui panel ↗** on the **3x-ui** page. The panel keeps its own login. It listens on
-   `XUI_LISTEN` (default `127.0.0.1`, port `XUI_PORT=2053`). The value
-   `0.0.0.0` also opens it on the LAN. The first start switches off its
-   subscription server.
-2. In this UI, open the **3x-ui** page. Under *Add a protocol*, choose a type and
-   press **Add**:
+1. Run `sudo docker compose up -d xui`.
+2. In this UI, open the **3x-ui** page and turn on **Offer Xray to clients**. If
+   3x-ui has no protocols yet, this adds three with random keys. It takes some
+   seconds:
 
-   | Type | Port | When |
+   | Protocol | Port | When |
    | --- | --- | --- |
    | VLESS REALITY | 8445 TCP | The usual choice |
-   | VLESS XHTTP | 8447 TCP | The network cuts REALITY over plain TCP |
+   | VLESS XHTTP | 8448 TCP | The network cuts REALITY over plain TCP |
    | Hysteria2 | 8446 UDP | Weak Wi-Fi and mobile networks |
 
-   REALITY needs a website to borrow its TLS handshake from. 3x-ui picks the
-   first of its list that this server can use. Hysteria2 uses the
-   relay's certificate, so `RELAY_CERT_DOMAIN` must be set and that name must
+   When a port is in use on this server, the next free one is taken: the page
+   shows the real ports. REALITY needs a website to borrow its TLS handshake
+   from. 3x-ui picks the first of its list that this server can use. Hysteria2 uses
+   the relay's certificate, so `RELAY_CERT_DOMAIN` must be set and that name must
    point at this server. `relay-cert` keeps a copy for 3x-ui in the volume
-   `xui-tls`. An inbound made in the panel by hand can be chosen too.
+   `xui-tls`. Without the certificate only the other two are added, and
+   the page says why. When 3x-ui misses one of the three later, the page
+   has a button that adds it.
 3. On the router, forward the port of each protocol to this server.
-4. Turn on *Offer Xray to clients*, turn on the protocols and save. The page also
-   shows the 3x-ui panel log (start-up lines, Xray warnings and errors, see
-   *Logs*). The Xray access log stays off.
+
+**Configure the protocols in the 3x-ui panel** (**Open the 3x-ui panel ↗** on the
+page): change, add, delete or switch them off there. Clients get every protocol
+that is on and has share links (VLESS, VMess, Trojan, Shadowsocks,
+Hysteria2), also those made by hand. Switch off what they must not get. The page
+lists them and shows the 3x-ui panel log (start-up lines, Xray warnings and errors, see
+*Logs*). The Xray access log stays off.
+
+**The panel** is at `https://<website hostname>/<panel path>/`, for the trusted
+networks only (WebSockets included). An administrator who is signed in to this UI
+is signed in to the panel too, and signing out here ends both. A new password for this UI also
+gives the panel a new random password, which ends all its open sessions. The UI uses
+the panel login in `data/xui/openvpn-ui.json`. The first start also prints it once in
+`sudo docker compose logs xui`. If you change the login in the panel or turn on its two-factor
+login, the panel asks for it again. The panel listens on `XUI_LISTEN` (default
+`127.0.0.1`, port `XUI_PORT=2053`). The value `0.0.0.0` also opens it on the LAN. The
+first start switches off its subscription server.
 
 The link is `https://.../s/<token>`. A client gets it from **Share link** (profile
 *Xray*), by email or from the **Xray** button of the bot: a one-time page shows
@@ -684,7 +695,7 @@ page. The keys in it carry the public host of profiles (Settings).
 
 * **Devices.** The app sends an ID of the device (header `X-HWID`) when it loads
   the link. The UI stores only its hash. A new device gets a 3x-ui client of its
-  own (`<name>~<suffix>`) on every chosen protocol and takes one of the client's
+  own (`<name>~<suffix>`) on every protocol and takes one of the client's
   configs (below). The app loads the link again every 6 hours, so protocols that
   you add or remove reach the devices by themselves. When all places are taken, the
   app shows a message in place of the servers.
@@ -695,7 +706,7 @@ page. The keys in it carry the public host of profiles (Settings).
   the link got into wrong hands.
 * An app that sends no device ID (v2rayNG, Streisand, or an app with this
   switched off) gets a message and no keys. For such an app, make a **Single key
-  for another app** in the dialog: one device, the first chosen protocol.
+  for another app** in the dialog: one device, the first protocol.
 * The link does not stop a person from copying a key out of an app to another
   device. Each key belongs to one device in the list, so you see its traffic in
   the panel. End it with **Remove** in this UI. A device that you delete or switch
@@ -716,8 +727,8 @@ page. The keys in it carry the public host of profiles (Settings).
   OpenVPN for the LAN.
 * The 3x-ui panel shows the traffic per client. The charts of this UI count
   OpenVPN and the relay.
-* `data/xui/` holds the 3x-ui database and the UI's API token
-  (`openvpn-ui.json`). It is part of the backups. To get a new panel login and
+* `data/xui/` holds the 3x-ui database and the UI's API token and
+  panel login (`openvpn-ui.json`). It is part of the backups. To get a new panel login and
   token at the next start, delete `data/xui/openvpn-ui.json`.
 
 ## Configs per client
@@ -1194,7 +1205,7 @@ both, and the split shows next to each number.
   status with a **Back up now** button, and the audit log. The audit log shows what admins did. VPN connections are sessions, not
   audit events.
 * **Relay**: the relay's state, settings, profile signing, activity and log.
-* **3x-ui**: the Xray settings, the 3x-ui panel log and the link to the panel.
+* **3x-ui**: Xray on or off for clients, the protocols 3x-ui has, its log and the link to the panel.
 
 ### Logs
 
