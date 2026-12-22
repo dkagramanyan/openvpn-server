@@ -8,7 +8,7 @@ import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
 
-from .. import configs, core, mail, pki, relay, relay_devices, sections, telegram_bot, xray
+from .. import configs, core, mail, pki, relay, relay_devices, sections, telegram_bot, xray, xray_link
 from ..clients_view import clients_payload, drop_share_links, find_client, merged_sessions, release_telegram
 from ..core import db, log, mgmt
 from ..mgmt import ManagementError
@@ -48,7 +48,8 @@ def telegram_account(name: str, user: dict[str, Any] = Authed):
 
 @router.put("/api/clients/{name}/telegram", dependencies=[Csrf])
 def set_telegram(name: str, body: TelegramBody, user: dict[str, Any] = Authed):
-    """The client's Telegram username; empty removes it. A new username unbinds the old account."""
+    """The client's Telegram username; empty removes it. A new username unbinds the old account
+    and closes the Xray link, which that account has in its chat: devices already added keep working."""
     row = find_client(name)
     try:
         username = telegram_bot.normalize(body.username) if body.username.strip() else None
@@ -62,12 +63,15 @@ def set_telegram(name: str, body: TelegramBody, user: dict[str, Any] = Authed):
             taken = conn.execute("SELECT name FROM clients WHERE telegram = ? AND name != ?", (username, name)).fetchone() if username else None
             if taken:
                 raise HTTPException(400, f"@{username} is already set for {taken['name']}")
+            old = conn.execute("SELECT telegram FROM clients WHERE name = ? AND telegram_id IS NOT NULL", (name,)).fetchone()
             conn.execute("INSERT INTO clients (name, created_at, telegram) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET "
                          "telegram_id = CASE WHEN clients.telegram IS NOT DISTINCT FROM excluded.telegram THEN clients.telegram_id END, "
                          "telegram_name = CASE WHEN clients.telegram IS NOT DISTINCT FROM excluded.telegram THEN clients.telegram_name END, "
                          "telegram = excluded.telegram", (name, int(time.time()), username))
     except psycopg.errors.UniqueViolation:      # the same username saved for another client at the same moment
         raise HTTPException(400, f"@{username} is already set for another client")
+    if old and old["telegram"] != username:
+        xray_link.close(db, name)
     event("telegram_set", user, name, f"@{username}" if username else "removed")
     return telegram_account(name, user)
 

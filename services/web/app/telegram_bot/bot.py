@@ -67,6 +67,7 @@ class Bot(ClientScreens, AdminClients, ClientRequests, OwnerScreens, AddUser):
         self._wizards: dict[int, dict] = {}         # chat -> an admin's unfinished "add a user"
         self._asks: dict[int, dict] = {}            # chat -> what the bot asked to type (a device's name)
         self._links: dict[int, tuple] = {}          # chat -> (the last link shown, when): for its QR code
+        self._keys: dict[int, str] = {}             # chat -> the Xray link shown last: the event log has it once
         self._made: dict[tuple, tuple] = {}         # (chat, client, kind, label) -> (its one-time link, when)
         self._full: dict[str, float] = {}           # client -> when its admin was told all its places are taken
         self._confirms: dict[int, tuple] = {}       # owner's chat -> (what to restart, nonce, when asked)

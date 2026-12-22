@@ -16,6 +16,10 @@ web UI and the relay policy restart. OpenVPN, the relay and 3x-ui keep running.
   button gives the profile at once.
 * The check answers over the same screen, so the link stays in sight.
 * A one-time link that nobody has used is shown again instead of a new one.
+* **A new Telegram username closes the client's Xray link**, because the old account has
+  it in its chat. Devices already added keep working; a new device needs the new link.
+* A relay profile that was downloaded but not installed can be removed and reissued. The
+  bot said *Уже удалено* and gave no new link, and the client page said *No such device*.
 * Titles are bold, and a tap on a link copies it. Buttons of older menus keep working.
 * The screens of bot admins and of the owner did not change.
 * **Docs**: a short README; the manual is now `docs/guide.md`.

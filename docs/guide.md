@@ -719,10 +719,12 @@ their devices.
 3. The first message from that username links its Telegram account to the
    client. From then on, only that account gets answers, even if the username
    changes later or someone else takes it. A new username from the admin
-   unlinks the old account.
+   unlinks the old account and closes the Xray link it has in its chat: devices
+   already added keep working, and a new device needs the new link.
 
 The bot answers only private chats and only linked accounts, with at most 20
-links an hour per account. Links work once and for one hour. They need the
+one-time links an hour per account. The links to OpenVPN and relay profiles work
+once, for one hour at most. The Xray link is permanent and does not count. All need the
 link address (see [One-time profile links](#one-time-profile-links)). The
 event log records everything the bot does, with the actor `telegram`.
 
@@ -764,7 +766,8 @@ person goes back.
 * When all places are taken, the bot names the device unused for the longest
   time, with a button to delete it. *Попросить ещё место* asks the admin who
   added the person (below) for one more place. A person whose device has the Xray
-  link still sees the link, with a note that a new device will not connect.
+  link still sees the link, with a note that a new device will not connect and
+  the button *Попросить ещё место*.
 * **A device's card** (its button in the main menu) shows the type, when it was
   installed or issued, and when it was last seen. It has *Переименовать* (the person
   types the name as an answer), *Перевыпустить* and *Удалить*. *Перевыпустить* is for

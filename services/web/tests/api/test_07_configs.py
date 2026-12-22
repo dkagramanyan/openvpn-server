@@ -128,9 +128,48 @@ def test_bot_says_when_the_number_is_used_up(client, panel, telegram):
     db.execute("UPDATE xray_keys SET hwid = 'x' WHERE email = (SELECT min(email) FROM xray_keys)")
     bot.handle_button(press("st:-:xray"))
     assert "/s/" in api.screen["text"] and "Все места заняты: 2 из 2. Новое устройство не подключится" in api.screen["text"]
+    assert "Попросить ещё место" in labels(api.screen)
     db.execute("UPDATE clients SET config_limit = 0 WHERE name = 'alice'")
     bot.handle_button(press("st:-:xray"))
     assert "вам не выданы" in api.screen["text"] and labels(api.screen) == ["Подключить через OpenVPN", "Главное меню"]
+
+
+def test_an_unused_relay_link_is_shown_again_only_while_it_works(client, panel, telegram, monkeypatch):
+    from app.settings import settings
+    bot, api = telegram
+    client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
+
+    def link():
+        bot.handle_button(press("st:-:relay"))
+        found = re.search(r"https://\S+/p/\S+", api.screen["text"])
+        return found and found.group(0)
+
+    url = link()
+    made = next(iter(bot._made.values()))[1]
+    assert url and link() == url and bot._links[1001] == (url, made)      # its QR code ends with the link
+    monkeypatch.setattr(settings, "profile_base_url", "https://new.example.test")
+    moved = link()
+    assert moved.startswith("https://new.example.test/p/") and link() == moved
+    for _ in range(2):
+        assert client.post("/api/clients/alice/xray-keys", json={}, headers=H).status_code == 200
+    assert link() is None and "Все места заняты: 2 из 2" in api.screen["text"]
+
+
+def test_a_relay_profile_not_installed_yet_can_be_removed_and_reissued(client, panel, telegram, monkeypatch):
+    from app.settings import settings
+    monkeypatch.setattr(settings, "profile_base_url", ACME_BASE)     # the telegram fixture sets its own
+    bot, api = telegram
+    client.put("/api/clients/alice/telegram", json={"username": "@alice_tg"}, headers=H)
+    left = lambda: client.get("/api/clients/alice/relay-devices").json()["devices"]
+    device = bound_download(client)[2]
+    bot.handle_button(press(f"re:relay:{device}:y"))
+    assert left() == [] and "новый профиль" in api.screen["text"] and "/p/" in api.screen["text"] and api.notes[-1] == "Старый удалён"
+    device = bound_download(client)[2]
+    bot.handle_button(press(f"rm:relay:{device}"))
+    assert left() == [] and api.notes[-1] == "Удалено"
+    device = bound_download(client)[2]
+    assert client.delete(f"/api/clients/alice/relay-devices/{device}", headers=H).status_code == 200 and left() == []
+    assert client.delete(f"/api/clients/alice/relay-devices/{device}", headers=H).status_code == 404
 
 
 def test_bot_lists_configs_and_removes_one_after_asking(client, panel, telegram, tmp_path, monkeypatch):

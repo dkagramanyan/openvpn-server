@@ -52,7 +52,7 @@ def bot_info(name: str) -> dict:
     return {"valid": bool(cert), "guest": relay.is_guest(name), "expires_at": cert["not_after"] if cert else None,
             "suspended": pki.is_suspended(name),
             "relay": config["enabled"], "xray": xray.enabled(db), "configs": (config["enabled"] and config["devices"]) or xray.enabled(db),
-            "online": online_now(name), "used": configs.used(db, name), "limit": configs.limit(db, name)}
+            "site": share_base()[0], "online": online_now(name), "used": configs.used(db, name), "limit": configs.limit(db, name)}
 
 
 def bot_link(name: str, kind: str, label: str | None = None) -> dict:
@@ -72,8 +72,9 @@ def bot_xray_link(name: str) -> dict:
 def bot_configs(name: str) -> dict:
     """The client's relay devices and Xray keys for the main menu, oldest first. key: what the
     bot's buttons carry (64 bytes at most): the device id, or the part of the Xray key after "~".
-    device: it has the client's Xray link (a single key has not). online: connected now (None: unknown); label: the device's name, if it has one. last_seen: None for
-    Xray, where only the last load of the link is known, which is no connection."""
+    device: it has the client's Xray link (a single key has not). online: connected now (None:
+    unknown); label: the device's name, if it has one. last_seen: None for Xray, where only the
+    last load of the link is known, which is no connection."""
     relay_on = set(next((c.get("credentials") or [] for c in collector.snapshot().get("relay", []) if c["client"] == name), []))
     xray_on = xray.online_keys() if xray.enabled(db) else None
     items = [{"kind": "relay", "id": d["id"], "key": d["id"], "state": d["state"], "label": d["label"],

@@ -151,11 +151,12 @@ class ClientScreens:
             link = self.xray_link(ctx["name"])
             steps = KEY_STEPS + ("" if info["guest"] else NO_LAN)
             if full:
-                steps += (f"\n\nВсе места заняты: {data['used']} из {data['limit']}. Новое устройство не подключится, "
-                          "пока вы не удалите старое.")
+                steps += (f"\n\nВсе места заняты: {data['used']} из {data['limit']}. Новое устройство не подключится. Сначала "
+                          "удалите старое в главном меню и снова откройте «Ключ Xray»: ссылка может смениться.")
+                back = [[("Попросить ещё место", "more")]] + back
         else:
             try:
-                link = self.one_time_link(ctx, kind, (label or PLATFORM_LABELS.get(platform)) if kind == "relay" else None)
+                link = self.one_time_link(ctx, info, kind, (label or PLATFORM_LABELS.get(platform)) if kind == "relay" else None)
             except ConfigLimit:
                 return self.limit_view(ctx, info, platform)
             if link is None:
@@ -165,9 +166,11 @@ class ClientScreens:
             return "Ссылки пока не работают: администратор не указал адрес сайта.", back, "connect"
         with self._lock:
             self._prune(self._links, time.monotonic() - 3600, lambda entry: entry[1])
-            shown = self._links.get(ctx["chat"], (None, 0))[0]
-            self._links[ctx["chat"]] = (link["url"], time.monotonic())
-        if kind == "xray" and shown != link["url"]:
+            self._links[ctx["chat"]] = (link["url"], link.get("at", time.monotonic()))
+            new_key = kind == "xray" and self._keys.get(ctx["chat"]) != link["url"]
+            if new_key:
+                self._keys[ctx["chat"]] = link["url"]
+        if new_key:
             self.db.add_event("xray_link_shown", ctx["name"], "telegram")
         app = APPS.get((kind, platform), APPS.get((kind, "-")))
         buttons = [[{"text": app[0], "url": app[1]}]] if app else []
@@ -177,15 +180,17 @@ class ClientScreens:
         others = [("Через " + KINDS[other], f"st:{platform}:{other}") for other in self.methods(info, platform) if other != kind]
         return f"{title}\n\n{link['url']}\n\n{steps}", buttons + ([others] if where and others else []) + back, "link"
 
-    def one_time_link(self, ctx: dict, kind: str, label: str | None) -> dict | None:
+    def one_time_link(self, ctx: dict, info: dict, kind: str, label: str | None) -> dict | None:
         """A one-time link to a profile; None: too many this hour. The one made for this chat before is
-        shown again while nobody has used it: going back and forth makes no new links."""
+        shown again while nobody has used it: going back and forth makes no new links. Not when the places
+        are taken since (a relay profile needs one) or the website has another address now."""
         key = (ctx["chat"], ctx["name"], kind, label)
         with self._lock:
-            url = self._made.get(key, (None, 0))[0]
-        if url and self.db.one("SELECT 1 AS x FROM share_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
-                               (token_hash(url.rsplit("/", 1)[1]), int(time.time()) + 1800)):
-            return {"url": url, "public": True}
+            url, at = self._made.get(key, ("", 0))
+        good = url.startswith(info["site"] + "/") and (kind != "relay" or info["used"] < info["limit"])
+        if good and self.db.one("SELECT 1 AS x FROM share_tokens WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
+                                (token_hash(url.rsplit("/", 1)[1]), int(time.time()) + 1800)):
+            return {"url": url, "public": True, "at": at}
         if not self.allowed(ctx["sender"]["id"]):
             return None
         try:
@@ -241,7 +246,7 @@ class ClientScreens:
             kind = self.methods(info, platform)[0]
         if kind not in KINDS:
             return "Кнопка устарела"
-        if step != "3":
+        if step != "3" or not self.offered(info, kind):
             self.render(ctx, *self.setup_view(ctx, info, platform, kind))
             return None if self.offered(info, kind) else "Этот способ сейчас не работает"
         online = (info.get("online") or {}).get(kind)
@@ -296,7 +301,7 @@ class ClientScreens:
         kind, _, key = rest.partition(":")
         key, _, sure = key.partition(":")
         info = self.info(ctx["name"])
-        if kind == "openvpn" and usable(info):      # its card, in menus sent before 5.11
+        if kind == "openvpn":      # its card, in menus sent before 5.11
             self.render(ctx, *self.home_view(ctx, info))
             return None
         if kind not in ("relay", "xray"):

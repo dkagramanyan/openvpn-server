@@ -119,12 +119,12 @@ def listing(db, client: str) -> list[dict]:
 
 
 def revoke(db, client: str, device: str | None = None) -> int:
-    """Revoke one device of a client, or all of them. Waiting profiles are deleted."""
+    """Revoke one device of a client, or all of them; how many there were. Waiting profiles are deleted."""
     with db.tx() as conn:
         where, args = ("client_name = ?", [client]) if device is None else ("client_name = ? AND id = ?", [client, device])
-        conn.execute(f"DELETE FROM relay_devices WHERE {where} AND enrolled_at IS NULL", args)
-        return conn.execute(f"UPDATE relay_devices SET revoked_at = ? WHERE {where} AND revoked_at IS NULL",
-                            [now(), *args]).rowcount
+        waiting = conn.execute(f"DELETE FROM relay_devices WHERE {where} AND enrolled_at IS NULL", args).rowcount
+        return waiting + conn.execute(f"UPDATE relay_devices SET revoked_at = ? WHERE {where} AND revoked_at IS NULL",
+                                      [now(), *args]).rowcount
 
 
 def expire_inactive(db, days: int, at: int | None = None) -> list[tuple[str, str, int]]:

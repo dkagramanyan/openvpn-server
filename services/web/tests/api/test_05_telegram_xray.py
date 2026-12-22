@@ -200,12 +200,13 @@ def test_telegram_bot_shows_the_xray_key_in_one_tap(client, telegram, xray_on, m
     bot, api = telegram
     assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
     bot.handle(tg("/start"))
+    bot.handle_button(press("st:-:openvpn"))
     bot.handle_button(press("home"))
     db.execute("DELETE FROM events WHERE kind = 'xray_link_shown'")
     before = db.one("SELECT count(*) AS n FROM share_tokens")["n"]
     key = data_of(api.screen, "Ключ Xray")
-    for _ in range(2):
-        bot.handle_button(press(key))
+    for data in (key, key, "st:-:openvpn", key):                # another link in between is not a new showing
+        bot.handle_button(press(data))
     token = db.one("SELECT token FROM xray_links WHERE client_name = 'alice' AND closed_at IS NULL")["token"]
     url, screen = "https://vpn.example.test/s/" + token, api.screen
     assert screen["text"].startswith("Ключ Xray\n\n" + url + "\n") and "без локальной сети" in screen["text"] and "одноразовая" not in screen["text"]
@@ -223,6 +224,40 @@ def test_telegram_bot_shows_the_xray_key_in_one_tap(client, telegram, xray_on, m
     monkeypatch.setattr(relay, "is_guest", lambda name: True)
     bot.handle_button(press(key))
     assert "без локальной сети" not in api.screen["text"]
+
+
+def test_a_new_telegram_username_closes_the_xray_link_of_the_old_account(client, telegram, xray_on):
+    """The old account has the link in its chat; the same username saved again changes nothing."""
+    bot, api = telegram
+    opened = lambda: db.one("SELECT token FROM xray_links WHERE client_name = 'alice' AND closed_at IS NULL")
+    save = lambda username: client.put("/api/clients/alice/telegram", json={"username": username}, headers=H)
+    save("alice_tg")
+    bot.handle(tg("/start"))
+    bot.handle_button(press("st:-:xray"))
+    token = opened()["token"]
+    assert token in api.screen["text"] and save("@Alice_TG").status_code == 200 and opened()["token"] == token
+    assert save("bob_tg").status_code == 200 and opened() is None
+    bot.handle(tg("/start", sender=3003, username="bob_tg"))
+    bot.handle_button(press("st:-:xray", sender=3003, username="bob_tg"))
+    assert opened()["token"] != token and save("").status_code == 200 and opened() is None
+    # A link sent before anyone was linked (by email) stays open.
+    from app import xray_link
+    token = xray_link.current(db, "alice")
+    assert save("alice_tg").status_code == 200 and opened()["token"] == token
+
+
+def test_a_way_turned_off_and_a_suspended_client_are_told_so(client, telegram, xray_on, monkeypatch):
+    from app import pki, xray
+    bot, api = telegram
+    assert client.put("/api/clients/alice/telegram", json={"username": "alice_tg"}, headers=H).status_code == 200
+    bot.handle(tg("/start"))
+    with monkeypatch.context() as off:
+        off.setattr(xray, "enabled", lambda db: False)
+        bot.handle_button(press("st:-:xray:3"))
+    assert api.notes[-1] == "Этот способ сейчас не работает" and api.screen["text"].startswith("Этот способ сейчас не работает")
+    monkeypatch.setattr(pki, "is_suspended", lambda name: True)
+    bot.handle_button(press("dv:openvpn:-"))
+    assert api.notes[-1] != "Кнопка устарела" and "приостановил ваш доступ" in api.screen["text"]
 
 
 def test_buttons_of_menus_sent_before_5_11_still_work(client, telegram, xray_on):
