@@ -52,7 +52,8 @@ func serveHTTP2Context(ctx context.Context, listener net.Listener, handler http.
 			server.MaxConcurrentStreams = uint32(relay.maxH2Streams)
 		}
 	}
-	base := &http.Server{ErrorLog: log.New(protocolLogs, "", 0), MaxHeaderBytes: 8192, ReadHeaderTimeout: 10 * time.Second}
+	base := &http.Server{ErrorLog: log.New(protocolLogs, "", 0), MaxHeaderBytes: 8192, ReadHeaderTimeout: 10 * time.Second,
+		DisableClientPriority: true} // flows take turns, as before Go 1.27
 	// Register HTTP/2's shutdown hook even though ServeConn takes the connections
 	// directly. It sends GOAWAY so clients know to open a new connection.
 	if err := http2.ConfigureServer(base, server); err != nil {

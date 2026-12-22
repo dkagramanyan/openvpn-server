@@ -1537,7 +1537,7 @@ container for a look at the UI.
 More checks:
 
 ```shell
-cd services/relay && GODEBUG=http2xconnect=1 go test -race ./...   # relay
+cd services/relay && GODEBUG=http2xconnect=1 go test -tags http2legacy -race ./...   # relay
 python tests/relay-stack.py           # UI + policy + relay + signer containers, device certificates
 python tests/browser-settings.py      # Settings pages in Chrome with a mocked API (Playwright)
 bash tests/guest-portal-network.sh    # the guest firewall rules in throwaway network namespaces

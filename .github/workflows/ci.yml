@@ -9,6 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GODEBUG: http2xconnect=1
+      GOFLAGS: -tags=http2legacy
     defaults:
       run:
         working-directory: services/relay

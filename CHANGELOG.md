@@ -48,6 +48,10 @@ open connections end.
 * 3x-ui 3.12 logs everyone out of its panel once. Its Xray no longer starts with
   an unencrypted VLESS or Trojan *outbound* to 100.64.0.0/10 or 198.18.0.0/15: if
   you added one in the panel, change it before the update.
+* **Relay**: Go 1.27.5, quic-go 0.67.0, masque-go 0.7.0, golang.org/x/net 0.65.0.
+  The relay behaves as before. It is built with the tag `http2legacy`: on Go 1.27
+  the HTTP/2 library otherwise no longer tells phones that the relay is
+  stopping. To build or test the relay by hand, add `-tags http2legacy`.
 
 ## 5.8.2 - 2026-12-22
 

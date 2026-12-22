@@ -27,7 +27,7 @@ if ! docker exec "$NAME" docker info >/dev/null 2>&1; then
         -e DOCKER_TLS_CERTDIR= docker:dind >/dev/null
     for _ in $(seq 60); do docker exec "$NAME" docker info >/dev/null 2>&1 && break; sleep 1; done
     # Base images from this machine when it has them (registries drop out at times).
-    for image in golang:1.26.11-alpine alpine:3.25.1 python:3.14-alpine3.25 postgres:18.7-alpine; do
+    for image in golang:1.27.5-alpine alpine:3.25.1 python:3.14-alpine3.25 postgres:18.7-alpine; do
         if docker image inspect "$image" >/dev/null 2>&1; then docker save "$image" | docker exec -i "$NAME" docker load >/dev/null; fi
     done
 fi

@@ -34,7 +34,7 @@ if [ -z "${RELAY_SPEED_INSIDE:-}" ]; then
     trap 'docker rm -f "$name" >/dev/null 2>&1' EXIT
     for _ in $(seq 60); do docker exec "$name" docker info >/dev/null 2>&1 && break; sleep 1; done
     # Base images from this host when present (Docker Hub drops out at times).
-    for image in golang:1.26.11-alpine alpine:3.24.4; do
+    for image in golang:1.27.5-alpine alpine:3.25.1; do
         if docker image inspect "$image" >/dev/null 2>&1; then docker save "$image" | docker exec -i "$name" docker load >/dev/null; fi
     done
     # Not per network namespace: the host's values apply to the relay's QUIC socket.
