@@ -210,7 +210,22 @@ textarea.code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, mono
 .form.cols { grid-template-columns: 1fr 1fr; }
 .form .full { grid-column: 1 / -1; }
 .check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
-.check input { width: 16px; height: 16px; accent-color: var(--accent); }
+/* On/off choices are toggles. Only the row marks of the client list (.pick) stay checkboxes. */
+input[type="checkbox"]:not(.pick) {
+  appearance: none; flex: none; position: relative; width: 34px; height: 20px; margin: 0; cursor: pointer;
+  border: 1px solid var(--muted); border-radius: 999px; background: var(--surface-2); transition: background .12s, border-color .12s;
+}
+input[type="checkbox"]:not(.pick)::before {
+  content: ''; position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%;
+  background: var(--muted); transition: transform .12s, background .12s;
+}
+input[type="checkbox"]:not(.pick):checked { background: var(--accent); border-color: var(--accent); }
+input[type="checkbox"]:not(.pick):checked::before { background: var(--accent-ink); transform: translateX(14px); }
+.check.small input[type="checkbox"]:not(.pick) { width: 26px; height: 16px; }
+.check.small input[type="checkbox"]:not(.pick)::before { top: 2px; left: 2px; width: 10px; height: 10px; }
+.check.small input[type="checkbox"]:not(.pick):checked::before { transform: translateX(10px); }
+input[type="checkbox"]:not(.pick):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (forced-colors: active) { input[type="checkbox"]:not(.pick) { appearance: auto; } input[type="checkbox"]:not(.pick)::before { content: none; } }
 .search { max-width: 280px; }
 
 /* ---- badges, chips and status dots ---------------------------------- */
@@ -436,7 +451,6 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .check-card { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: start; padding: 9px 12px; border: 1px solid var(--border-strong); border-radius: 8px; cursor: pointer; font-size: 13px; }
 .field .check-card { font-weight: 400; color: var(--ink); font-size: 13px; }
 .check-card > span { display: flex; flex-direction: column; gap: 2px; }
-.check-card input { width: 16px; height: 16px; margin: 1px 0 0; accent-color: var(--accent); }
 .check-card:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .new-client .advanced > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink-2); padding: 2px 0; }
 .new-client .advanced[open] > summary { margin-bottom: 10px; }

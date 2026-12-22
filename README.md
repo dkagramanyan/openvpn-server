@@ -193,7 +193,7 @@ Setup:
 1. The relay's certificate and ports: see
    [HTTP/3 and HTTP/2 straight to this server](#http3-and-http2-straight-to-this-server).
 2. In **Relay → Settings**, set the relay URL (e.g.
-   `https://relay.example.com:8443`), tick **Offer Apple relay profiles** and
+   `https://relay.example.com:8443`), turn on **Offer Apple relay profiles** and
    save.
 3. **Profile signing** works by itself. The `profile-signer` service signs
    with the certificate that relay-cert puts in `data/relay-tls/`. The UI calls
@@ -659,7 +659,7 @@ issued link. It removes the keys together with the certificate.
 2. In the panel, add an inbound: VLESS, TCP, security REALITY (pick a target
    with *Scan* and generate the keys), on a free port such as 8445. On the
    router, forward that TCP port to this server.
-3. In this UI, open the **3x-ui** page, tick *Offer Xray keys*, choose the
+3. In this UI, open the **3x-ui** page, turn on *Offer Xray keys*, choose the
    inbound and save. The page also shows the 3x-ui panel log (start-up lines,
    Xray warnings and errors, see *Logs*). The Xray access log stays off.
 
@@ -1152,7 +1152,7 @@ both, and the split shows next to each number.
   * *closed*: a TCP connection ended.
 
   Reconnects of one client from one address at most 15 minutes apart show as
-  one *visit*. To see every connection, untick **Merge reconnects**.
+  one *visit*. To see every connection, turn off **Merge reconnects**.
   **Connection quality** sums it up per client for the selected range:
   sessions, median length, share under a minute, endings and share over TCP.
   See [Phones](#phones-many-short-sessions).

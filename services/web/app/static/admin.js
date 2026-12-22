@@ -436,7 +436,7 @@ function clientsView(el) {
   } };
 }
 
-// What a new client can be sent, and how. The certificate is always issued; the ticked
+// What a new client can be sent, and how. The certificate is always issued; the chosen
 // profiles are the ones delivered. Relay and Xray are offered only while they are set up.
 const PROFILE_KINDS = [['openvpn', 'OpenVPN profile', 'OpenVPN Connect, any device'], ['relay', 'Apple relay', 'iPhone, iPad, Mac, no app'], ['xray', 'Xray key', 'One key per device']];
 const DELIVERIES = [['telegram', 'Telegram bot', 'The client takes them in the bot'], ['link', 'One-time link', 'One link per profile, opens once'], ['email', 'Email', 'One-time links by email'], ['download', 'Download now', 'Files to this computer']];
@@ -466,7 +466,7 @@ async function newClientDialog(after) {
   const picked = () => offered.map(([k]) => k).filter(k => ticks[k].checked);
   function summarize() {
     const kinds = picked().map(kindName).join(' + '), who = `${name.value.trim() || 'the client'} ${guest ? 'as a guest' : 'with full access'}`;
-    summary.textContent = via !== 'telegram' && !kinds ? 'Tick at least one profile.'
+    summary.textContent = via !== 'telegram' && !kinds ? 'Choose at least one profile.'
       : `Creates ${who}` + ({ telegram: ` and links Telegram ${tgUser.value.trim() || '@…'}.`,
         link: ` and makes one-time links for ${kinds}, valid ${hours.selectedOptions[0].textContent}.`,
         email: ` and emails one-time links for ${kinds} to ${to.value.trim() || '…'}.`,
@@ -505,7 +505,7 @@ async function newClientDialog(after) {
     for (const input of [name, days, limit].concat(via === 'telegram' ? [tgUser] : via === 'email' ? [to] : [])) {
       if (!input.checkValidity()) { input.closest('details')?.setAttribute('open', ''); input.reportValidity(); return false; }
     }
-    if (via !== 'telegram' && !kinds.length) { toast('Tick at least one profile', 'err'); return false; }
+    if (via !== 'telegram' && !kinds.length) { toast('Choose at least one profile', 'err'); return false; }
     busy = true;
     let r;
     try { r = await api('/api/clients', { method: 'POST', body: { name: name.value.trim(), days: days.value ? Number(days.value) : null, passphrase: pass.value || null, static_ip: ip.value.trim() || null, guest, tfa: tfa.checked, note: note.value } }); }
@@ -879,13 +879,13 @@ function emailDialog(name, relayAvailable, xrayAvailable, only) {
   const kinds = [['openvpn', 'OpenVPN', true], ['relay', 'Apple relay', relayAvailable], ['xray', 'Xray', xrayAvailable]].filter(o => o[2])
     .map(([v, l]) => [v, h('input', { type: 'checkbox', checked: !only || only === v, 'aria-label': l }), l]);
   dialog({ title: `Send by email · ${name}`, body: h('div', { class: 'form' },
-    h('p', { class: 'small muted', style: 'margin:0' }, 'One one-time link per ticked profile, plus a bot invitation if Telegram is not linked.'),
+    h('p', { class: 'small muted', style: 'margin:0' }, 'One one-time link per chosen profile, plus a bot invitation if Telegram is not linked.'),
     field('Email address', to),
     h('div', { class: 'row', style: 'gap:14px' }, kinds.map(([, box, label]) => h('label', { class: 'row', style: 'gap:6px;align-items:center' }, box, label))),
     field('Links valid for', hours)),
     buttons: [{ label: 'Cancel', value: null }, { label: 'Send', cls: 'primary', onClick: async () => {
       const picked = kinds.filter(([, box]) => box.checked).map(([v]) => v);
-      if (!picked.length) { toast('Tick at least one profile', 'err'); return false; }
+      if (!picked.length) { toast('Choose at least one profile', 'err'); return false; }
       try {
         const r = await api(`/api/clients/${encodeURIComponent(name)}/email`, { method: 'POST', body: { to: to.value.trim(), kinds: picked, hours: Number(hours.value) } });
         toast(`Sent to ${r.to}` + (r.skipped.length ? ` · not sent: ${r.skipped.map(x => x.kind + ' (' + x.reason + ')').join(', ')}` : ''), r.skipped.length ? 'err' : 'ok');

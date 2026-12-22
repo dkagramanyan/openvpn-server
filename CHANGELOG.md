@@ -27,6 +27,8 @@ not restart. Installed profiles keep working as they are.
   with a local address: the phone does not ask them for it. The signer signs no
   DNS settings any more. The **Phone DNS** counter is gone from the Relay page
   (`/metrics` still has it).
+* The on/off checkboxes of the web UI are toggles now. The boxes that mark clients
+  in the client list stay checkboxes.
 
 ## 5.8.1 - 2026-12-22
 
