@@ -9,7 +9,7 @@
 # F554A3687412CFFEBDEFE0A312F5F7B42F2B01E7, easy-rsa maintainer key
 # 6F4056821152F03B6B24F2FCF8489F839D7367F3).
 
-ARG ALPINE_VERSION=3.24.4
+ARG ALPINE_VERSION=3.25.1
 
 # --------------------------------------------------------------------------
 # Build stage: compile OpenVPN, unpack easy-rsa

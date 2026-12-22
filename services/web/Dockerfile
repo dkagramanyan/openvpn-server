@@ -3,8 +3,8 @@
 # OpenVPN web UI image. Build context is the repository root:
 #   docker build -f services/web/Dockerfile .
 
-ARG ALPINE_VERSION=3.24.4
-ARG PYTHON_IMAGE=python:3.14-alpine3.24
+ARG ALPINE_VERSION=3.25.1
+ARG PYTHON_IMAGE=python:3.14-alpine3.25
 
 # --------------------------------------------------------------------------
 # easy-rsa (same pinned release as the server image)

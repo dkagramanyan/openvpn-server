@@ -1,4 +1,4 @@
-FROM python:3.14-alpine3.24
+FROM python:3.14-alpine3.25
 RUN apk add --no-cache openssl ca-certificates
 WORKDIR /app
 COPY services/signer/service.py ./service.py

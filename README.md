@@ -6,7 +6,7 @@ statistics and a Telegram bot. Clients use the bot to get and manage their own
 access. Clients have no website. They use the bot, or one-time links that an
 administrator sends by email.
 
-* **OpenVPN 2.7.10** and **easy-rsa 3.2.7**, built on Alpine 3.24 from the
+* **OpenVPN 2.7.10** and **easy-rsa 3.2.7**, built on Alpine 3.25 from the
   signed upstream release tarballs.
 * **Apple Network Relay** (`services/relay/`): the relay built into iOS/iPadOS
   17+ and macOS 14+. Each client gets it as a `.mobileconfig` profile next to

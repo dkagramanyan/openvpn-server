@@ -18,14 +18,14 @@ docker build -q -t access-relay:e2e -f "$ROOT/services/relay/Dockerfile" "$ROOT"
 docker build -q -t access-signer:e2e -f "$ROOT/services/signer/Dockerfile" "$ROOT" >/dev/null
 
 docker pull postgres:18.7-alpine >/dev/null
-docker pull goacme/lego:v5.6.0 >/dev/null     # relay-cert: idle here (no RELAY_CERT_DOMAIN)
+docker pull goacme/lego:v5.10.3 >/dev/null     # relay-cert: idle here (no RELAY_CERT_DOMAIN)
 
 docker rm -f -v "$NAME" >/dev/null 2>&1 || true
 docker run -d --privileged --name "$NAME" -e DOCKER_TLS_CERTDIR= docker:dind >/dev/null
 [[ -n ${E2E_KEEP:-} ]] || trap 'docker rm -f -v "$NAME" >/dev/null' EXIT
 for _ in $(seq 60); do docker exec "$NAME" docker info >/dev/null 2>&1 && break; sleep 1; done
 
-docker save access-openvpn:e2e access-web:e2e access-relay:e2e access-signer:e2e postgres:18.7-alpine goacme/lego:v5.6.0 | docker exec -i "$NAME" docker load >/dev/null
+docker save access-openvpn:e2e access-web:e2e access-relay:e2e access-signer:e2e postgres:18.7-alpine goacme/lego:v5.10.3 | docker exec -i "$NAME" docker load >/dev/null
 # The repository as git sees it: none of a real deployment's keys, database or .env.
 git -C "$ROOT" ls-files -co --exclude-standard -z | tar -C "$ROOT" --ignore-failed-read --null -T - -cf - \
     | docker exec -i "$NAME" sh -c 'mkdir -p /srv/openvpn && tar -C /srv/openvpn -xf -'
