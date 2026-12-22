@@ -21,7 +21,7 @@ ITEMS = ("server.conf", "config", "pki", "clients", "staticclients", "guests", "
 HOST_FILES = ("docker-compose.yml", ".env")       # in the checkout, next to data/: see settings.host_dir
 PREFIX, SUFFIX = "openvpn-backup-", ".tar.gz"
 MAX_AGE = 86400
-RECIPIENT_RE = re.compile(r"age1[a-z0-9]{58}")
+RECIPIENT_RE = re.compile(r"age1[a-z0-9]{58}|age1pq1[a-z0-9]{1900,2000}")      # the second: post-quantum, the default of age 1.4
 
 
 def archives() -> list[Path]:

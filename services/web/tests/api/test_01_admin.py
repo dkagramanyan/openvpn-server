@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 
+import pytest
 from app.core import db
 
 from .env import TMP, H
@@ -416,7 +417,8 @@ def test_backup_archive(client):
     assert any(e["kind"] == "backup_created" for e in client.get("/api/events").json()["events"])
 
 
-def test_backup_archive_encrypted(client, monkeypatch, tmp_path):
+@pytest.mark.parametrize("key", ["age1" + "q" * 58, "age1pq1" + "q" * 1952], ids=["classic", "post-quantum"])
+def test_backup_archive_encrypted(client, monkeypatch, tmp_path, key):
     from app import backup
     from app.settings import settings
     # A stand-in for age (the real one runs in the end-to-end test): marks its output, fails on request.
@@ -426,7 +428,6 @@ def test_backup_archive_encrypted(client, monkeypatch, tmp_path):
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     monkeypatch.setenv("FAIL", str(tmp_path / "fail"))
-    key = "age1" + "q" * 58
     before = {a.name for a in backup.archives()}
     monkeypatch.setattr(settings, "backup_recipient", key)
     new = backup.create()

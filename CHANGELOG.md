@@ -50,6 +50,9 @@ open connections end.
 * Alpine 3.25.1, 3x-ui 3.12.0 (Xray 26.11.9), lego 5.10.3, FastAPI 0.168.3,
   uvicorn 0.58.0, psycopg 3.3.10. PostgreSQL stays at 18.7. The relay's
   certificate keeps its key and key type (EC256).
+* age 1.4 (backup encryption) makes post-quantum keys, which are about 1960
+  characters long. `OVPN_BACKUP_RECIPIENT` takes them now. Keys made before keep
+  working. An archive for a new key needs age 1.3 or later to open.
 * 3x-ui 3.12 logs everyone out of its panel once. Its Xray no longer starts with
   an unencrypted VLESS or Trojan *outbound* to 100.64.0.0/10 or 198.18.0.0/15: if
   you added one in the panel, change it before the update.
