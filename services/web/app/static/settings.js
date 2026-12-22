@@ -175,7 +175,7 @@ function networkForm(saved, relay, general, shown) {
           field('DNS servers', relayDNS, 'The relay asks the first one for every name. Empty: the resolver of this server.'),
           field('Networks guests cannot reach', relayBlocked, 'Guests get the internet only. Private networks are always closed to them.')),
         checkField(relayPhoneDNS, 'Phones look up names through the relay',
-          'New profiles only. The phone then does not use the DNS of its Wi-Fi or mobile network. On iOS before 26, names do not resolve while the relay is down.'))),
+          'New profiles only. The phone sends the relay site names, and the DNS servers above answer them. Some apps that do not use TLS, such as SSH apps, may then need an IP address in place of a name.'))),
     relay: h('div', { class: 'stack' },
       group(null, null,
         h('div', { class: 'form' },

@@ -90,7 +90,8 @@ func dnsFlow(ctx context.Context) bool {
 // DNS over HTTPS (RFC 8484) for the phone's own lookups. On mobile data a phone
 // resolves a name with the carrier's DNS before it relays the connection, and a
 // carrier that refuses a name stops that connection before the relay sees it.
-// A profile with DNS settings (the Relay page's phone DNS switch) asks here
+// A profile with DNS settings (the Relay page's phone DNS switch, 2.13.6 to 5.8.1;
+// later profiles use synthetic addresses, sni.go) asks here
 // instead and gets the answers of OpenVPN's DNS servers (dnsCache.exchange), as over
 // OpenVPN. The credential is the last part of the path, what follows "Bearer "
 // in a CONNECT, and is checked the same way, the device's certificate

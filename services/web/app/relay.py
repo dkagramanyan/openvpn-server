@@ -14,7 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 import ssl
 from urllib.error import URLError
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 from urllib.request import HTTPSHandler, ProxyHandler, build_opener
 
 from pydantic import BaseModel, Field
@@ -37,8 +37,8 @@ class RelaySettings(BaseModel):
     # 2.13: a device-bound profile not used for this many days is removed (iOS reports nothing when
     # a profile is deleted). 0 = never.
     inactive_days: int = Field(default=30, ge=0, le=365)
-    # 5.5: new profiles send the phone's own lookups to the relay (DNS over HTTPS), which answers
-    # with the relay's DNS servers. Until saved once, APPLE_RELAY_DNS decides.
+    # 5.5: new profiles make the phone ask the relay for every name (names_through_relay), so the
+    # relay's DNS servers answer. Until saved once, APPLE_RELAY_DNS decides.
     phone_dns: bool = Field(default_factory=lambda: settings.relay_dns)
     # 5.6: the relay's own network settings. None: OpenVPN's (its DNS servers, and its pushed
     # routes as the networks closed to guests), until the Relay page saves its own.
@@ -170,11 +170,23 @@ def acme_base(db) -> str:
     return "https://" + host if host else ""
 
 
-def dns_settings(config, credential: str) -> dict:
-    """The phone's own lookups go to the relay as DNS over HTTPS (APPLE_RELAY_DNS), with the
-    profile's credential in the path; the relay answers with this server's resolver."""
-    return {"DNSProtocol": "HTTPS", "AllowFailover": True,
-            "ServerURL": config["url"] + "/dns-query/" + quote(credential, safe="")}
+# The addresses a phone gives its apps instead of looking a name up. Documentation ranges, where
+# nothing real is; the relay knows them (syntheticRanges in services/relay/sni.go).
+SYNTHETIC_DNS = {"SyntheticDNSAnswerIPv4Prefix": "192.0.2.0/24", "SyntheticDNSAnswerIPv6Prefix": "2001:db8::/32"}
+
+
+def names_through_relay(config, relay: dict) -> None:
+    """The phone answers its apps' lookups itself and asks the relay for the name, which the relay
+    looks up with its DNS servers. The keys are not in Apple's profile reference (NERelay has
+    them), tested on an iPhone with iOS 26. A DNS settings payload (up to 5.8.1) stopped the relay
+    there: iOS most likely asks its URL on port 443, whatever port it names."""
+    relay["Relays"][0].update(SYNTHETIC_DNS)
+    # The relay itself is reached directly. That exact name only (iOS 18.4, macOS 15.4): ExcludedDomains
+    # also takes its subdomains off the relay, which are the local websites when the relay is at the bare domain.
+    relay["ExcludedFQDNs"] = [urlsplit(config["url"]).hostname]
+    # Without MatchDomains everything is relayed too; next to a list, Apple says an excluded
+    # name must be under one of its domains to have any effect.
+    del relay["MatchDomains"]
 
 
 def profile(db, name: str, label: str | None = None) -> bytes:
@@ -231,26 +243,13 @@ def profile(db, name: str, label: str | None = None) -> bytes:
         urls = {"HTTP2RelayURL": template}
     relay.update({"Relays": [{**urls, "AdditionalHTTPHeaderFields": {"Authorization": "Bearer " + token}}],
                   "MatchDomains": []})   # everything goes through the relay
-    content = [relay]
     if config["phone_dns"]:
-        # The DNS server is this relay's own address: reached directly, never through the relay.
-        # That exact name only (iOS 18.4, macOS 15.4): ExcludedDomains also takes its subdomains off the relay,
-        # which are the local websites when the relay is at the bare domain.
-        relay["ExcludedFQDNs"] = [urlsplit(config["url"]).hostname]
-        # Without MatchDomains everything is relayed too; next to a list, Apple says an excluded
-        # name must be under one of its domains to have any effect.
-        del relay["MatchDomains"]
-        dns = payload("com.apple.dnsSettings.managed", ".dns", title)
-        dns["DNSSettings"] = dns_settings(config, token)
-        content.append(dns)
+        names_through_relay(config, relay)
     result = payload("Configuration", "", title)
-    result.update({"PayloadContent": content, "PayloadDescription":
+    result.update({"PayloadContent": [relay], "PayloadDescription":
                    ("Internet access through your server, without your local network. " if guest
                     else "Internet and LAN access through your server. ")
                    + "This profile contains a personal access credential."})
-    if config["phone_dns"]:
-        # macOS takes DNS settings only from a profile for the whole Mac (iOS ignores this key).
-        result["PayloadScope"] = "System"
     return sign_profile(plistlib.dumps(result, sort_keys=False), urlsplit(config["url"]).hostname, db=db)
 
 
@@ -322,20 +321,13 @@ def bound_profile(db, name: str, config: dict, *, device: str, code: str) -> byt
     relay.update({"Relays": [{**relay_urls(config), "PayloadCertificateUUID": acme["PayloadUUID"],
                               "AdditionalHTTPHeaderFields": {"Authorization": "Bearer device:" + device}}],
                   "MatchDomains": []})
-    content = [acme, relay]
     if config["phone_dns"]:
-        relay["ExcludedFQDNs"] = [urlsplit(config["url"]).hostname]     # as in profile()
-        del relay["MatchDomains"]
-        dns = payload("com.apple.dnsSettings.managed", ".dns", str(uuid.uuid5(uuid.NAMESPACE_URL, identifier + ".dns")).upper())
-        dns["DNSSettings"] = {**dns_settings(config, "device:" + device), "PayloadCertificateUUID": acme["PayloadUUID"]}
-        content.append(dns)
+        names_through_relay(config, relay)
     result = payload("Configuration", "", str(uuid.uuid5(uuid.NAMESPACE_URL, identifier)).upper())
-    result.update({"PayloadContent": content, "PayloadDescription":
+    result.update({"PayloadContent": [acme, relay], "PayloadDescription":
                    ("Internet access through your server, without your local network. " if guest
                     else "Internet and LAN access through your server. ")
                    + "This profile works on one device only."})
-    if config["phone_dns"]:
-        result["PayloadScope"] = "System"     # as in profile()
     return plistlib.dumps(result, sort_keys=False)
 
 

@@ -53,9 +53,9 @@ func TestBytesAfterTheClientHelloArrive(t *testing.T) {
 		fx                        *relayFixture
 	}{
 		{"name", net.JoinHostPort("echo.test", port), "echo.test", "", byName},
-		{"IPv4 by name", net.JoinHostPort("192.0.2.1", port), "proxied.test", "sni=proxied.test", byName},
+		{"IPv4 by name", net.JoinHostPort("203.0.113.1", port), "proxied.test", "sni=proxied.test", byName},
 		{"IPv4 as asked", target, "normal.test", "", asAsked},
-		{"IPv6 by name", net.JoinHostPort("2001:db8::1", port), "echo.test", "sni=echo.test", byName},
+		{"IPv6 by name", net.JoinHostPort("3fff::1", port), "echo.test", "sni=echo.test", byName},
 	} {
 		hello := helloBytes(t, c.sni)
 		for _, path := range []string{"h2", "h3"} {

@@ -250,8 +250,8 @@ How it behaves:
   Until you change the list there, these are the DNS servers of OpenVPN
   (**OpenVPN → VPN network**), so the relay asks what an OpenVPN phone asks.
   With an empty list, it asks this server's resolver (the first `nameserver` in
-  `/etc/resolv.conf`). This applies to the phone's DNS over HTTPS and to the
-  relay's own lookups for a connection by name. The relay does not read this
+  `/etc/resolv.conf`). This applies to the
+  relay's own lookups for a connection by name and to DNS over HTTPS. The relay does not read this
   server's `/etc/hosts` for them, except with an empty list or for a name
   without a dot. DNS to port 53 at any address (8.8.8.8, an IPv6
   server, a name), over UDP or TCP, goes to the first server in that order.
@@ -264,27 +264,36 @@ How it behaves:
   the network's DNS before it relays the connection. Apple does not document
   when it does. On another Wi-Fi or on mobile data, a network that refuses
   or redirects a name thus breaks the connection before the relay sees it.
-  With the switch on, every new relay profile also carries DNS settings
-  (`com.apple.dnsSettings.managed`). The phone then asks the relay over HTTPS
-  (`<relay URL>/dns-query/<credential>`, RFC 8484) and gets the answers of
-  the same DNS server, as over OpenVPN. Until the relay settings are saved
-  once, `APPLE_RELAY_DNS=1` in `.env` turns the switch on. No public DNS server is
-  involved. The profile takes the relay's own name, and no other, off the relay
-  (`ExcludedFQDNs`, iOS 18.4 or macOS 15.4 and later), so the phone reaches this
-  DNS directly.
-  The credential is the profile's own, and the relay checks it as
-  for a connection (a device-bound profile needs its certificate). The Relay
-  page's list does not show the queries. `/metrics` counts them
-  (`relay_doh_queries_total`, `..._failures_total`, `..._denied_total`). On a
-  Mac, such a profile is for the whole Mac (`PayloadScope`), so it asks for an
-  administrator's password. macOS takes DNS settings in no other way.
+  With the switch on, the phone does not look names up for its apps. It gives
+  an app a made-up address and sends the relay the name, and the relay asks its
+  DNS servers. The made-up addresses are in `192.0.2.0/24` and `2001:db8::/32`,
+  two ranges for documentation where nothing real is
+  (`SyntheticDNSAnswerIPv4Prefix`, `SyntheticDNSAnswerIPv6Prefix`). Do not use
+  either range in your network. Until the relay settings are saved once,
+  `APPLE_RELAY_DNS=1` in `.env` turns the switch on. The profile takes the
+  relay's own name, and no other, off the relay (`ExcludedFQDNs`, iOS 18.4 or
+  macOS 15.4 and later). The phone looks that name up with the network's DNS.
+  Some lookups of the system itself may also go there.
 
-  The profile sets `AllowFailover`, so the phone uses the network's DNS when
-  the relay's DNS does not work. Apple lists this key for iOS 26 and later. An
-  earlier iOS has no such fallback. There, names do not resolve while the
-  relay is unreachable or refuses the profile. This is not tested on a phone
-  yet. Profiles installed before keep working unchanged. Download a new
-  profile to get the DNS settings.
+  Some apps open their own sockets (Instagram, Facebook), and the relay gets the
+  made-up address from them. It then connects to the server name in the app's
+  TLS hello, on any port, and waits up to 5 seconds for it. The Relay page shows
+  `sni=<name>`. The relay refuses UDP to a made-up address at once, and the app
+  goes to TCP. An app that opens its own sockets without TLS (some SSH apps) cannot
+  reach a server by name: enter its IP address in the app, or make the profile
+  with the switch off.
+
+  Apple does not list these two keys in its profile reference, so an iOS update may
+  change them. They work on an iPhone, on Wi-Fi and on mobile data. They are not
+  tested on a Mac. Installed profiles do not change: download a new one.
+
+  Profiles made with the switch on by versions 2.13.6 to 5.8.1 carry DNS settings
+  instead (`com.apple.dnsSettings.managed`, DNS over HTTPS at
+  `<relay URL>/dns-query/<credential>`). On an iPhone this stopped the relay.
+  Replace such a profile, or choose **Automatic** on the iPhone in Settings >
+  General > VPN & Device Management > DNS. The relay still answers these queries;
+  `/metrics` counts them (`relay_doh_queries_total`, `..._failures_total`,
+  `..._denied_total`).
 * **IPv4 addresses on 443**: on a relay phone with the carrier's DNS, apps
   that resolve names themselves connect to the real address of a server. A VPN
   phone gets the router's FakeIP and the router's route for the name instead.
@@ -486,8 +495,8 @@ The **Relay** page shows which listeners are open, and the names and days left
 of the certificate. Every relay session shows `h3` or `h2`.
 `APPLE_RELAY_TRANSPORT=http2` or `http3` serves one transport only.
 `APPLE_RELAY_HTTP2_TLS_BIND=off` turns HTTP/2 off (HTTP/3 only). Profiles that
-know only HTTP/2 then stop working. The switch **Phones look up names through the relay** adds DNS settings to
-new profiles (see "The phone's own DNS" above).
+know only HTTP/2 then stop working. The switch **Phones look up names through the relay** changes
+new profiles only (see "The phone's own DNS" above).
 
 ### One device per profile
 

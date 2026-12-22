@@ -81,10 +81,10 @@ func TestIPv6LiteralGoesByServerName(t *testing.T) {
 		name, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		return 200, policy{Client: name, URL: fx.origin, Guest: name == "guest:secret", CIDRs: []string{"0.0.0.0/0"}}
 	})
-	literal := net.JoinHostPort("2001:db8::1", echoPort)
+	literal := net.JoinHostPort("3fff::1", echoPort)
 	// A port where TLS does not come first: refused at once, so the app takes IPv4.
 	for _, path := range []string{"h2", "h3"} {
-		flow := fx.connect(path, "[2001:db8::1]:22", false, "Bearer full:secret", nil)
+		flow := fx.connect(path, "[3fff::1]:22", false, "Bearer full:secret", nil)
 		flow.close()
 		if flow.status != 502 {
 			t.Fatalf("%s: IPv6 on port 22 gets %d", path, flow.status)
@@ -152,7 +152,7 @@ func TestIPv6LiteralGoesByServerName(t *testing.T) {
 	}
 	// A policy with IPv6 on a host without an IPv6 route: the dial fails at once
 	// and the flow goes by name too.
-	if probe, err := net.Dial("udp", "[2001:db8::1]:9"); err == nil {
+	if probe, err := net.Dial("udp", "[3fff::1]:9"); err == nil {
 		probe.Close()
 		t.Log("this host has an IPv6 route: the no-route case is not tested")
 		return
@@ -215,7 +215,7 @@ func TestIPv4LiteralGoesByProxiedName(t *testing.T) {
 	literalPort = echoPort // before the relay starts: its handlers read it
 	fx := newRelayFixture(t, func(s *relayServer) { s.proxied = []netip.Prefix{netip.MustParsePrefix(ip + "/32")} })
 	byName(t, fx)
-	literal := net.JoinHostPort("192.0.2.1", echoPort)
+	literal := net.JoinHostPort("203.0.113.1", echoPort)
 	hello := helloBytes(t, "proxied.test")
 	for _, path := range []string{"h2", "h3"} {
 		t.Run(path+"/proxied name", func(t *testing.T) {
@@ -322,5 +322,89 @@ func TestIPv4LiteralGoesByProxiedName(t *testing.T) {
 				t.Fatal("no echo after the banner")
 			}
 		})
+	}
+}
+
+// An address the phone's own DNS made up (syntheticRanges) is never dialled:
+// TCP goes by the TLS server name on any port, also a name the router does not
+// proxy, and UDP is refused at once.
+func TestSyntheticAddressGoesByServerName(t *testing.T) {
+	savedWait, savedLookup := syntheticWait, lookup
+	t.Cleanup(func() { syntheticWait, lookup = savedWait, savedLookup }) // after the relay below has stopped
+	syntheticWait = 400 * time.Millisecond
+	fx := newRelayFixture(t, func(s *relayServer) { s.proxied = []netip.Prefix{netip.MustParsePrefix("198.18.0.0/15")} })
+	echoIP, echoPort, _ := net.SplitHostPort(fx.tcp)
+	lookup = &dnsCache{query: func(_ context.Context, _ netip.AddrPort, host string) ([]netip.Addr, error) {
+		if host == "echo.test" {
+			return []netip.Addr{netip.MustParseAddr(echoIP)}, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
+	}}
+	fx.setPolicy(func(r *http.Request) (int, policy) {
+		name, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		return 200, policy{Client: name, URL: fx.origin, Guest: name == "guest:secret", CIDRs: []string{"0.0.0.0/0", "::/0"}}
+	})
+	hello := helloBytes(t, "echo.test")
+	var last uint64 // the events of earlier flows look the same
+	for _, path := range []string{"h2", "h3"} {
+		for _, host := range []string{"192.0.2.87", "2001:db8:a23a::c666"} {
+			target := net.JoinHostPort(host, echoPort)
+			t.Run(path+"/"+host, func(t *testing.T) {
+				flow := fx.connect(path, target, false, "Bearer full:secret", nil)
+				defer flow.close()
+				if flow.status != 200 || flow.send(hello) != nil {
+					t.Fatalf("status %d", flow.status)
+				}
+				if err := returned(flow, hello); err != nil {
+					t.Fatal(err)
+				}
+				flow.close()
+				e := fx.finished(func(e flowEvent) bool { return e.ID > last && e.Target == target && e.Kind == "closed" })
+				last = e.ID
+				if e.UpstreamError != "sni=echo.test" || e.Address != fx.tcp {
+					t.Fatalf("event %+v", e)
+				}
+			})
+			for _, c := range []struct {
+				name, role string
+				payload    []byte
+				status     int
+				reason     string
+			}{
+				{"nothing sent", "full", nil, 502, "destination_unreachable"},
+				{"not TLS", "full", []byte("SSH-2.0-client\r\n"), 502, "destination_unreachable"},
+				{"no name", "full", helloBytes(t, ""), 502, "destination_unreachable"},
+				{"name not in DNS", "full", helloBytes(t, "missing.test"), 502, "dns_failed"},
+				{"guest, local name", "guest", hello, 403, "destination_denied"},
+			} {
+				t.Run(path+"/"+host+"/"+c.name, func(t *testing.T) {
+					flow := fx.connect(path, target, false, "Bearer "+c.role+":secret", nil)
+					defer flow.close()
+					if flow.status != 200 || c.payload != nil && flow.send(c.payload) != nil {
+						t.Fatalf("status %d", flow.status)
+					}
+					if !flow.endsWithin(syntheticWait + time.Second) {
+						t.Fatal("the flow stays open")
+					}
+					e := fx.finished(func(e flowEvent) bool {
+						return e.ID > last && e.Target == target && e.Guest == (c.role == "guest") && e.Status == c.status && e.Reason == c.reason
+					})
+					last = e.ID
+					if e.Address != "" {
+						t.Fatalf("event %+v", e)
+					}
+				})
+			}
+			t.Run(path+"/"+host+"/UDP", func(t *testing.T) {
+				flow := fx.connect(path, target, true, "Bearer full:secret", nil)
+				flow.close()
+				if flow.status != 502 {
+					t.Fatalf("status %d", flow.status)
+				}
+				last = fx.finished(func(e flowEvent) bool {
+					return e.ID > last && e.Target == target && e.Protocol == "UDP" && e.Reason == "udp_unavailable"
+				}).ID
+			})
+		}
 	}
 }

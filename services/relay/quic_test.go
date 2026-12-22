@@ -217,7 +217,7 @@ func TestQUICToLiteralByServerName(t *testing.T) {
 	// This host's address is the proxied range.
 	fx := newRelayFixture(t, func(s *relayServer) { s.proxied = []netip.Prefix{netip.MustParsePrefix(ip + "/32")} })
 	fx.allow(false, "full")
-	literal := net.JoinHostPort("192.0.2.1", literalPort)
+	literal := net.JoinHostPort("203.0.113.1", literalPort)
 	for _, path := range []string{"h2", "h3"} {
 		t.Run(path+"/proxied name", func(t *testing.T) {
 			started := time.Now()

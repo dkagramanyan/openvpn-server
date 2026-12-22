@@ -215,6 +215,8 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ctx = context.WithValue(ctx, dnsFlowKey{}, true)
 		addresses = []netip.AddrPort{p.dnsAt()}
 		s.metrics.observe("dns_local", time.Time{})
+	} else if syntheticTarget(target) {
+		err = errSynthetic
 	} else {
 		resolved := time.Now()
 		addresses, err = resolveAll(ctx, target, p)
@@ -225,10 +227,15 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// TCP to an IPv6 literal that cannot be used goes by its TLS server name (sni.go);
 	// unusable is the refusal that is logged when there is no such name.
 	byName, unusable := false, "ipv6_unavailable"
-	if errors.Is(err, errNoIPv6) && udpReq == nil && ipv6Literal(target) {
+	synthetic := errors.Is(err, errSynthetic)
+	if synthetic && udpReq == nil {
+		byName, unusable = true, "destination_unreachable"
+	} else if errors.Is(err, errNoIPv6) && udpReq == nil && ipv6Literal(target) {
 		byName = true
 	} else if err != nil {
 		switch {
+		case synthetic: // the app goes to TCP, as with the proxied range below
+			reject(w, r, 502, "udp_unavailable", "UDP unavailable for this destination", "destination_ip_unroutable")
 		case errors.Is(err, errInvalidTarget):
 			reject(w, r, 400, "invalid_target", "Invalid target", "http_request_error")
 		case errors.Is(err, errDNSFailed):
@@ -325,6 +332,8 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		wait := helloWait
 		if literal {
 			wait = literalWait
+		} else if synthetic {
+			wait = syntheticWait
 		}
 		waited := time.Now()
 		name, upload = helloWithin(upload, wait)
@@ -344,7 +353,7 @@ func (s *relayServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			ctx, conn, addr, err = s.connectByName(ctx, name, port, p)
-			if err != nil && literal {
+			if err != nil && (literal || synthetic && name != "") {
 				status, reason, proxyError = refusal(err)
 			}
 		}

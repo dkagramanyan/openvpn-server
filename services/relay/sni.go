@@ -35,6 +35,27 @@ func ipv6Literal(target string) bool {
 	return err == nil && addr.Is6() && !addr.Is4In6() && slices.Contains(tlsPorts, port)
 }
 
+// With "Phones look up names through the relay" in its profile a phone answers
+// its apps' lookups itself, with made-up addresses from these ranges
+// (SYNTHETIC_DNS in relay.py), and asks the relay for the name. Apps that open
+// their own sockets (Meta's) still arrive with the made-up address. Nothing is
+// there, and the app has no other address to try: TCP goes by the TLS server
+// name on every port, whatever range the name is in, and UDP is refused at
+// once. Both ranges are for documentation (RFC 5737, RFC 3849), so no real
+// destination is in them.
+var syntheticRanges = []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("2001:db8::/32")}
+
+// syntheticWait is longer than the other waits: there is no address to fall back to.
+var syntheticWait = 5 * time.Second
+
+var errSynthetic = errors.New("made-up address of the phone's own DNS")
+
+func syntheticTarget(target string) bool {
+	host, _, _ := net.SplitHostPort(target)
+	addr, err := netip.ParseAddr(host)
+	return err == nil && slices.ContainsFunc(syntheticRanges, func(p netip.Prefix) bool { return p.Contains(addr.Unmap()) })
+}
+
 // helloConn lets crypto/tls parse the client's first bytes and keeps them for
 // the destination. Nothing is ever written back.
 type helloConn struct {

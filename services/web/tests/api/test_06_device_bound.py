@@ -44,21 +44,16 @@ def test_bound_profile_works_on_one_device_only(client, bound, tmp_path):
     assert client.get("/api/clients/alice/relay-devices").json()["devices"][0]["state"] == "revoked"
 
 
-def test_bound_profile_dns_settings_use_the_device_identity(client, bound):
-    assert len(bound_download(client)[0]["PayloadContent"]) == 2
+def test_bound_profile_names_go_through_the_relay(client, bound):
+    assert "ExcludedFQDNs" not in bound_download(client)[0]["PayloadContent"][1]
     assert client.put("/api/relay/settings", json={"phone_dns": True}, headers=H).status_code == 200
-    response = client.post("/api/clients/alice/relay.mobileconfig", headers=H)
-    assert response.status_code == 200, response.text
-    profile = plistlib.loads(response.content)
-    identity, relay_payload, dns = profile["PayloadContent"]
-    assert profile["PayloadScope"] == "System"
-    device = relay_payload["Relays"][0]["AdditionalHTTPHeaderFields"]["Authorization"].removeprefix("Bearer device:")
-    assert dns["PayloadType"] == "com.apple.dnsSettings.managed"
-    assert dns["DNSSettings"] == {"DNSProtocol": "HTTPS", "AllowFailover": True, "PayloadCertificateUUID": identity["PayloadUUID"],
-                                  "ServerURL": bound["url"] + "/dns-query/device%3A" + device}
+    profile = bound_download(client)[0]
+    identity, relay_payload = profile["PayloadContent"]
+    entry = relay_payload["Relays"][0]
+    assert entry.items() >= relay.SYNTHETIC_DNS.items() and entry["PayloadCertificateUUID"] == identity["PayloadUUID"]
     # Only the relay's own name goes past the relay; its subdomains (local websites) do not.
     assert relay_payload["ExcludedFQDNs"] == [bound["url"].removeprefix("https://").partition(":")[0]]
-    assert "ExcludedDomains" not in relay_payload and "MatchDomains" not in relay_payload
+    assert "ExcludedDomains" not in relay_payload and "MatchDomains" not in relay_payload and "PayloadScope" not in profile
 
 
 def test_bound_profiles_stop_at_the_device_limit(client, bound, tmp_path):

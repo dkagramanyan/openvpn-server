@@ -1,6 +1,33 @@
 <!-- Network addresses in examples are synthetic; deployment-specific notes are omitted. -->
 # Changelog
 
+## 5.8.2 - 2026-12-22
+
+Nothing changes in `.env` or the database. The relay, web and signer images are
+rebuilt. The relay restarts once, and open relay connections end. OpenVPN does
+not restart. Installed profiles keep working as they are.
+
+* **Phones look up names through the relay** works on an iPhone now. Until 5.8.1
+  the switch put DNS settings into new profiles, and with them an iPhone did not
+  connect to the relay at all. iOS most likely asks such a DNS address on port 443
+  only, and the relay listens on 8443. New profiles carry two settings of the relay
+  itself instead: the phone gives its apps made-up addresses and sends the relay
+  the names, and the relay's DNS servers look them up. Tested on one iPhone, on
+  Wi-Fi and on mobile data. Not tested on a Mac. Apple does not list the two
+  settings in its profile reference.
+* **To use it**: turn the switch on, then make a new profile for each phone. Remove
+  the old device and delete the old profile on the phone first. A phone that has
+  a profile with the old DNS settings needs a new profile too.
+* **Made-up addresses at the relay**: some apps send the relay the made-up address
+  instead of the name. The relay now connects to the server name in the app's TLS
+  hello, on any port. Without a name it closes the connection, and it refuses UDP
+  at once, so the app goes to TCP. An app that uses no TLS (some SSH apps) then
+  needs an IP address in place of a name.
+* The relay settings no longer refuse DNS servers that answer the relay's own name
+  with a local address: the phone does not ask them for it. The signer signs no
+  DNS settings any more. The **Phone DNS** counter is gone from the Relay page
+  (`/metrics` still has it).
+
 ## 5.8.1 - 2026-12-22
 
 Fixes from a check of the relay against Apple's documentation and the RFCs.

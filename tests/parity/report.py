@@ -50,7 +50,7 @@ SLOW = {("udp 1500 bytes", role): "a dropped packet gets no answer" for role in 
 # Rule 3.
 LOCAL = ("LAN tcp IPv4", "LAN tcp name (LAN DNS)", "LAN udp IPv4", "LAN tcp IPv6 (ULA)", "LAN tcp IPv4-mapped IPv6",
          "LAN tcp 6to4 of LAN IPv4", "host, LAN address", "host, tunnel address", "host, another address", "host, IPv6 address",
-         "tls IPv6 literal, name of a LAN device")
+         "tls IPv6 literal, name of a LAN device", "tls made-up IPv4 of the phone's DNS, LAN device")
 
 
 def main(folder):

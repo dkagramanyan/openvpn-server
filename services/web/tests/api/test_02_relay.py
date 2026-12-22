@@ -53,22 +53,18 @@ def test_profile_transport_follows_service_mode(client, configured, monkeypatch)
     assert "HTTP3RelayURL" in endpoint and "HTTP2RelayURL" not in endpoint
 
 
-def test_dns_settings_in_the_profile_only_when_switched_on(client, configured):
-    from urllib.parse import quote
+def test_names_go_through_the_relay_only_when_switched_on(client, configured):
+    from urllib.parse import urlsplit
 
     profile, token = download(client)
-    assert len(profile["PayloadContent"]) == 1 and "ExcludedFQDNs" not in profile["PayloadContent"][0]
-    assert "PayloadScope" not in profile
+    relay_payload, = profile["PayloadContent"]
+    assert "ExcludedFQDNs" not in relay_payload and not relay.SYNTHETIC_DNS.keys() & relay_payload["Relays"][0].keys()
     assert client.put("/api/relay/settings", json={"phone_dns": True}, headers=H).status_code == 200
     profile, new_token = download(client)
-    relay_payload, dns = profile["PayloadContent"]
-    assert profile["PayloadScope"] == "System"      # macOS takes DNS settings in no other profile
-    assert new_token == token and relay_payload["PayloadType"] == "com.apple.relay.managed"
-    assert dns["PayloadType"] == "com.apple.dnsSettings.managed" and dns["PayloadIdentifier"] == profile["PayloadIdentifier"] + ".dns"
-    assert dns["DNSSettings"] == {"DNSProtocol": "HTTPS", "AllowFailover": True, "ServerURL":
-                                  configured["url"] + "/dns-query/" + quote(token.removeprefix("Bearer "), safe="")}
-    assert ":" not in dns["DNSSettings"]["ServerURL"].rpartition("/")[2]
-    from urllib.parse import urlsplit
+    relay_payload, = profile["PayloadContent"]              # no DNS settings payload: it stopped the relay on iPhones
+    assert new_token == token and relay_payload["PayloadType"] == "com.apple.relay.managed" and "PayloadScope" not in profile
+    entry = relay_payload["Relays"][0]
+    assert entry["SyntheticDNSAnswerIPv4Prefix"] == "192.0.2.0/24" and entry["SyntheticDNSAnswerIPv6Prefix"] == "2001:db8::/32"
     # The relay's own name only: ExcludedDomains would also take its subdomains (local websites) off the relay.
     assert relay_payload["ExcludedFQDNs"] == [urlsplit(configured["url"]).hostname]
     assert "ExcludedDomains" not in relay_payload and "MatchDomains" not in relay_payload
@@ -82,11 +78,10 @@ def test_phone_dns_switch_on_the_relay_page_wins_over_the_environment(client, co
     db.set_setting("apple_relay", json.dumps(saved))
     assert client.get("/api/relay/settings").json()["phone_dns"] is True      # never saved: APPLE_RELAY_DNS
     assert client.put("/api/relay/settings", json={"phone_dns": False}, headers=H).json()["phone_dns"] is False
-    assert len(download(client)[0]["PayloadContent"]) == 1
+    assert "ExcludedFQDNs" not in download(client)[0]["PayloadContent"][0]
     monkeypatch.setattr(settings, "relay_dns", False)
     assert client.put("/api/relay/settings", json={"phone_dns": True}, headers=H).status_code == 200
-    relay_payload, dns = download(client)[0]["PayloadContent"]
-    assert dns["PayloadType"] == "com.apple.dnsSettings.managed" and relay_payload["ExcludedFQDNs"]
+    assert download(client)[0]["PayloadContent"][0]["ExcludedFQDNs"]
 
 
 def test_auth_and_csrf(client, configured):
@@ -464,13 +459,6 @@ def test_relay_settings_that_would_cut_phones_off_are_refused(client, configured
     saved = db.get_setting("apple_relay")
     put = lambda body: client.put("/api/relay/settings", json=body, headers=H)
     try:
-        # Phone DNS: the relay's DNS servers must answer the relay's own name with a public address.
-        for answer, words in (((0, ["192.168.1.10"]), "192.168.1.10"), ((0, ["198.18.0.5"]), "198.18.0.5"),
-                              ((3, []), "does not know relay.example.com")):
-            relay_dns["192.0.2.53"] = answer
-            response = put({"phone_dns": True, "dns_servers": ["192.0.2.53"]})
-            assert response.status_code == 400 and words in response.json()["detail"], response.text
-            assert db.get_setting("apple_relay") == saved
         relay_dns["192.0.2.53"] = None                       # silent: the next one answers
         assert put({"phone_dns": True, "dns_servers": ["192.0.2.53", "192.0.2.54"]}).status_code == 200
         # A DNS server that stops answering later does not block an unrelated save.
@@ -478,16 +466,9 @@ def test_relay_settings_that_would_cut_phones_off_are_refused(client, configured
         assert put({"inactive_days": 20}).status_code == 200
         response = put({"dns_servers": ["192.0.2.54"]})
         assert response.status_code == 400 and "No DNS server answers" in response.json()["detail"]
-        # Phone DNS off: only whether a server answers counts.
+        # What it answers for the relay's own name does not matter: phones look that up directly.
         relay_dns["192.0.2.55"] = (0, ["10.0.0.1"])
-        assert put({"phone_dns": False, "dns_servers": ["192.0.2.55"]}).status_code == 200
-        response = put({"phone_dns": True})
-        assert response.status_code == 400 and "10.0.0.1" in response.json()["detail"]
-        # No DNS servers: this server's resolver.
-        relay_dns["system"] = (0, ["172.16.0.9"])
-        monkeypatch.setattr(relay, "vpn_dns_servers", lambda db: [])
-        response = put({"phone_dns": True, "dns_servers": None})
-        assert response.status_code == 400 and "This server's resolver" in response.json()["detail"]
+        assert put({"dns_servers": ["192.0.2.55"]}).status_code == 200
         # The relay certificate must name the profile address, once the relay runs with one.
         assert put({"phone_dns": False, "dns_servers": None}).status_code == 200
         monkeypatch.setattr(relay_services, "runtime_status", lambda: {"ready": True, "tls": {"names": ["relay.example.com", "*.example.net"]}})
@@ -510,10 +491,10 @@ def test_network_save_checks_the_relay_with_openvpn_dns(client, configured, rela
         body = client.get("/api/network/settings").json()
         body["relay"] = {**configured, "phone_dns": True, "dns_servers": None}
         body["dns_servers"] = ["192.0.2.60"]                 # the relay follows OpenVPN's DNS
-        relay_dns["192.0.2.60"] = (0, ["192.168.0.2"])
+        relay_dns["192.0.2.60"] = None
         before = server_conf.read_bytes()
         response = client.put("/api/network/settings", json=body, headers=H)
-        assert response.status_code == 400 and "192.0.2.60 answers" in response.json()["detail"], response.text
+        assert response.status_code == 400 and "No DNS server answers: 192.0.2.60" in response.json()["detail"], response.text
         assert server_conf.read_bytes() == before and db.get_setting("apple_relay") == saved
     finally:
         db.set_setting("apple_relay", saved)

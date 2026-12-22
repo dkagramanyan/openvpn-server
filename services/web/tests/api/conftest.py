@@ -28,7 +28,6 @@ def relay_dns(monkeypatch):
     answers = {}
     public = (0, ["93.184.215.14"])
     monkeypatch.setattr(relay_checks, "ask", lambda server, name: answers.get(server, public))
-    monkeypatch.setattr(relay_checks, "system_lookup", lambda host: answers.get("system", public))
     return answers
 
 
